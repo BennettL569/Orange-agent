@@ -170,6 +170,20 @@ def test_chat_sees_what_the_reasoning_check_covers(ctx: ToolContext, services: T
     assert card["status_text"] == revised and card["revision_pending"] is True
 
 
+def test_what_the_chat_learns_of_the_users_judgement(ctx: ToolContext, services: ToolServices) -> None:
+    """The archive reason, held back or not, and nothing of a rating: what PRIVACY.md and the guide (12.1) say."""
+    points = services.points
+    point = points.create_candidate(title="Idea", problem="p", hypothesis="h")
+    points.rate(
+        point.id, "not_worth", digest=card_digest(point), seen_before=True, reason="RATED so", known_work="NAMED work"
+    )
+    points.archive(point.id, "ARCHIVED for this")
+    points.withhold_notes([point.id], True)
+    told = str(tools.get_point(ctx, point.id))
+    assert "ARCHIVED for this" in told
+    assert not any(word in told for word in ("RATED", "NAMED", "not_worth"))
+
+
 # --- adding --------------------------------------------------------------------------------------------
 
 

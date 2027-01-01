@@ -91,6 +91,22 @@ describe('start window: what the explorers are told', () => {
     await waitFor(() => expect(started(backend)).toEqual([undefined]));
   });
 
+  it('does not announce what "not this time" holds back', async () => {
+    const backend = withReasons();
+    const { user, dialog } = await openStart(backend);
+    await user.click(button(dialog, 'Show the text'));
+    await within(dialog).findByText(LINE);
+    const promises = ['Orange tells the explorers what you think of', 'This exact text goes to', 'Passed on: the reasons you gave'];
+    for (const text of promises) expect(dialog.textContent).toContain(text);
+    await user.click(within(dialog).getByLabelText('Not this time'));
+    expect(dialog.textContent).toContain('This exploration gets none of your reasons.');
+    for (const text of promises) expect(dialog.textContent).not.toContain(text);
+    expect(within(dialog).getByText(LINE)).toBeTruthy(); // can still be read
+    await user.click(within(dialog).getByLabelText('Not this time'));
+    for (const text of promises) expect(dialog.textContent).toContain(text);
+    expect(dialog.textContent).not.toContain('This exploration gets none');
+  });
+
   it('is silent without a reason, and says when the project passes nothing on', async () => {
     const none = createMockBackend();
     none.state.jobs = none.state.jobs.filter((j) => j.id !== 'J0003');
@@ -188,6 +204,7 @@ describe('start window: what the explorers are told', () => {
     await user.click(within(dialog).getByRole('button', { name: 'They are mine' }));
     await waitFor(() => expect(backend.state.imported?.mine).toBe(true));
     await waitFor(() => expect(within(dialog).queryByRole('button', { name: 'They are mine' })).toBeNull());
+    expect(dialog.textContent).toContain('You said they are yours.');
     unmount();
 
     const settings = renderApp(wsPath('/settings'), { backend });
@@ -197,6 +214,28 @@ describe('start window: what the explorers are told', () => {
     await settings.user.click(within(text).getByRole('button', { name: "Someone else's" }));
     await waitFor(() => expect(text.textContent).toContain("You said they are someone else's, so Orange does not use them."));
     expect(requestsTo(backend, 'POST', /\/judgement:claim$/).map((r) => r.body)).toEqual([{ mine: true }, { mine: false }]);
+  });
+
+  it('keeps the answer about an import in the window, so that a wrong click can be undone', async () => {
+    const backend = withReasons(); // also a sentence from after the import
+    backend.state.imported = { ratings: 1, reasons: 3, mine: null };
+    const { user, dialog, unmount } = await openStart(backend);
+    await user.click(button(dialog, "Someone else's"));
+    await waitFor(() => expect(dialog.textContent).toContain("You said they are someone else's, so Orange does not use them."));
+    await waitFor(() => expect(document.activeElement).toBe(within(dialog).getByText(/^From before the import/)));
+    await user.click(button(dialog, 'Show the text')); // said once: the text has the same line
+    await within(dialog).findByText(LINE);
+    expect(within(dialog).getAllByText(/^From before the import/)).toHaveLength(1);
+    await user.click(button(dialog, 'Hide the text'));
+    await user.click(button(dialog, 'They are mine'));
+    await waitFor(() => expect(backend.state.imported?.mine).toBe(true));
+    await waitFor(() => expect(dialog.textContent).toContain('You said they are yours.'));
+    await user.click(button(dialog, "Someone else's"));
+    await waitFor(() => expect(backend.state.imported?.mine).toBe(false));
+    unmount();
+    const again = await openStart(backend); // decided: the next start does not bring it up
+    expect(again.dialog.textContent).toContain('what you think of 1 research point');
+    expect(again.dialog.textContent).not.toContain('From before the import');
   });
 });
 
@@ -349,6 +388,29 @@ describe('where a reason is typed', () => {
 });
 
 describe('a point page without an archive reason', () => {
+  const TOLD = 'The explorers are told what you wrote when you rated it: “Too small — Smith 2024”.';
+
+  it.each([
+    ['the project passes reasons on', true],
+    ['the switch is off', false],
+  ])('says that the words of the rating still go out (%s)', async (_, on) => {
+    const backend = withReasons();
+    backend.state.config.explore!.use_my_reasons = on;
+    backend.state.points.find((p) => p.id === 'P0008')!.ratings = [aRating({ reason: 'Too small', known_work: 'Smith 2024' })];
+    const { user } = renderApp(wsPath('/points/P0008'), { backend });
+    const note = () => screen.findByTestId('archived-note');
+    await user.click(within(await note()).getByRole('button', { name: 'Edit the archive reason of P0008' }));
+    expect((await note()).textContent).not.toContain(TOLD);
+    const dialog = await screen.findByRole('dialog', { name: 'Archive reason of P0008' });
+    await user.clear(within(dialog).getByRole('textbox'));
+    await user.click(button(dialog, 'Save'));
+    expect(await screen.findByText('Archive reason of P0008 removed.')).toBeTruthy();
+    await waitFor(async () => expect((await note()).textContent).toContain('Archive reason: none given'));
+    await waitFor(() => expect(requestsTo(backend, 'GET', /\/judgement$/).length).toBeGreaterThan(0));
+    if (on) await waitFor(async () => expect((await note()).textContent).toContain(TOLD));
+    expect((await note()).textContent!.includes(TOLD)).toBe(on);
+  });
+
   it('still shows the words of the rating, and passes them on again when they are held back', async () => {
     const backend = withReasons();
     const point = backend.state.points.find((p) => p.id === 'P0008')!;

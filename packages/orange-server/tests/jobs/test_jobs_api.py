@@ -312,6 +312,8 @@ async def test_invalid_requests(jobs_server: Any) -> None:
         ({"kind": "explore", "params": {"hours": -1}}, "jobs.invalid_params"),
         ({"kind": "explore", "params": {"depth": "extreme"}}, "jobs.invalid_params"),
         ({"kind": "explore", "params": {"colour": "red"}}, "jobs.invalid_params"),
+        # the user's reasons leave the computer only after a clear "true"
+        *(({"kind": "explore", "params": {"use_my_reasons": v}}, "jobs.invalid_params") for v in ("true", "yes", 1)),
         ({"kind": "verify", "params": {}}, "jobs.invalid_params"),
     ]
     for body, code in cases:

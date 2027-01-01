@@ -26,7 +26,7 @@
   "privacy.feature.telemetry.usage": "Usage statistics",
   "privacy.feature.telemetry.crash_reports": "Crash reports",
   "privacy.sends.project_text": "Prompts built from your project: research direction, research points, drafts, the conversation, the text of PDFs and notes you add to research points or import, and retrieved passages of stored cited works sent to the citation reviewer during citation support checks",
-  "privacy.sends.judgement_notes": "Your reasons for ratings and archived research points (the window that starts an exploration shows the text; can be switched off)",
+  "privacy.sends.judgement_notes": "Your reasons for ratings and archived research points, and works you named as existing (the window that starts an exploration shows the text; can be switched off)",
   "privacy.sends.knowledge_text": "Passages of your knowledge-base files and your search queries",
   "privacy.sends.keywords": "A few keywords of a research point (no sentences)",
   "privacy.sends.search_text": "Search text as written (not reduced to keywords)",

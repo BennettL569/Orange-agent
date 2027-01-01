@@ -117,7 +117,7 @@ describe('the blind page', () => {
     const { user } = renderApp(RATE, { backend });
     await card();
     const outcome = await rate(user, 'Worth a week');
-    expect(outcome.textContent).toContain('Orange will not retire it for not being picked.');
+    expect(outcome.textContent).toContain('Orange will not archive it for not being picked several rounds in a row.');
     await user.click(button('Pin: verify it first'));
     expect(await screen.findByText('P0002 pinned.')).toBeTruthy();
     await user.click(button('Next'));
@@ -154,7 +154,7 @@ describe('the blind page', () => {
     expect(outcome.textContent).toContain('Closest existing work: A close work');
     expect(within(outcome).getByRole('link', { name: 'A close work' })).toBeTruthy();
     // the two rules of the exploration concern candidates only
-    expect(outcome.textContent).not.toContain('Orange will not retire it');
+    expect(outcome.textContent).not.toContain('Orange will not archive it');
     expect(screen.queryByRole('button', { name: 'Pin: verify it first' })).toBeNull();
   });
 
@@ -258,15 +258,17 @@ describe('the blind page', () => {
     expect(button('按这个理由归档，不再提出')).toBeTruthy();
   });
 
-  it('skips one for good, and the rest with "enough"', async () => {
+  it('skips one for good, and the rest at once; says before how to go on later instead', async () => {
     const backend = createMockBackend();
     const { user } = renderApp(RATE, { backend });
-    await card();
+    const shown = await card();
+    const hint = within(shown).getByText('A skipped research point is not offered for blind rating again. To go on later, just close the page: the rest stays until an exploration brings new research points.');
+    for (const name of ['Skip', 'Skip the rest']) expect(button(name).getAttribute('aria-describedby')).toBe(hint.id);
     await user.click(button('Skip'));
     await screen.findByRole('heading', { level: 2, name: P5 });
-    await user.click(button('Enough for this time'));
+    await user.click(button('Skip the rest'));
     const done = await screen.findByTestId('nothing-waits');
-    expect(done.textContent).toBe('That was the set of J0006. The next one comes after the next exploration.');
+    expect(done.textContent).toBe('That was the set of J0006. A new one comes with the next exploration that brings new research points.');
     expect(document.activeElement).toBe(done);
     expect(requestsTo(backend, 'POST', /\/ratings:skip$/).map((r) => r.body)).toEqual([{ pid: 'P0002' }, { rest: true, job_id: 'J0006' }]);
     expect((screen.getByTestId('my-ratings') as HTMLDetailsElement).open).toBe(true); // nothing is hidden now
@@ -276,7 +278,7 @@ describe('the blind page', () => {
     const backend = createMockBackend();
     backend.state.ratings.set = { job_id: null, ids: [] };
     renderApp(RATE, { backend });
-    expect((await screen.findByTestId('nothing-waits')).textContent).toBe('No research point is waiting. A new set comes after the next exploration.');
+    expect((await screen.findByTestId('nothing-waits')).textContent).toBe('No research point is waiting. A new set comes with the next exploration that brings new research points.');
     expect(screen.getByTestId('my-ratings').textContent).toContain('You have not rated a research point yet.');
     expect(screen.queryByTestId('comparison')).toBeNull();
   });
@@ -285,7 +287,7 @@ describe('the blind page', () => {
     const backend = createMockBackend();
     backend.state.ratings.set = { job_id: 'J0006', ids: [] }; // Orange archived all of them
     renderApp(RATE, { backend });
-    expect((await screen.findByTestId('nothing-waits')).textContent).toBe('No research point is waiting. A new set comes after the next exploration.');
+    expect((await screen.findByTestId('nothing-waits')).textContent).toBe('No research point is waiting. A new set comes with the next exploration that brings new research points.');
   });
 });
 
@@ -339,7 +341,7 @@ describe('the blind page when something changes', () => {
     expect(await screen.findByTestId('rate-outcome')).toBeTruthy();
   });
 
-  it.each(['Skip', 'Enough for this time'])('says so when "%s" fails, and keeps the card', async (name) => {
+  it.each(['Skip', 'Skip the rest'])('says so when "%s" fails, and keeps the card', async (name) => {
     const backend = createMockBackend();
     const { user } = renderApp(RATE, { backend });
     await card();
@@ -385,7 +387,7 @@ describe('the blind page when something changes', () => {
     await card();
     await screen.findByTestId('read-only-banner');
     await user.click(radio('Worth a week'));
-    for (const name of [SAVE, 'Skip', 'Enough for this time']) {
+    for (const name of [SAVE, 'Skip', 'Skip the rest']) {
       expect(button(name).disabled, name).toBe(true);
       expect(button(name).title, name).not.toBe('');
     }
@@ -510,7 +512,7 @@ describe('the way in from an exploration and from the board', () => {
     expect((await screen.findByTestId('rate-first')).textContent).toContain('Rate 1 of the new research points');
     await second.user.click(screen.getByRole('link', { name: 'Rate blind' }));
     await card();
-    await second.user.click(button('Enough for this time'));
+    await second.user.click(button('Skip the rest'));
     await screen.findByTestId('nothing-waits');
     second.unmount();
     renderApp(wsPath('/explore/J0006'), { backend });
@@ -539,6 +541,7 @@ describe('the way in from an exploration and from the board', () => {
 });
 
 describe('my ratings and the comparison', () => {
+  const FIRST_COUNTS = 'For each research point only the first blind answer counts; changing it later does not affect this table.';
   const fold = async (id: string) => (await screen.findByTestId(id)) as HTMLDetailsElement;
 
   it('are folded while a card is open, and list one line per research point', async () => {
@@ -570,7 +573,7 @@ describe('my ratings and the comparison', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Your rating of P0001' });
     const field = (await within(dialog).findByLabelText(/^Why\?/)) as HTMLTextAreaElement;
     const work = within(dialog).getByLabelText(/^Has someone done it already/) as HTMLInputElement;
-    expect(within(dialog).getByText('Here you see the scores, so this answer is not counted in the table.')).toBeTruthy();
+    expect(within(dialog).getByText(/^Here you see the scores, so this answer is not counted in the table\./)).toBeTruthy();
     expect(dialog.textContent).toContain('the text was changed since');
     expect([field.value, work.value]).toEqual(['Cheap', 'Smith 2024']);
     await user.click(within(dialog).getByRole('radio', { name: 'Cannot tell' }));
@@ -582,6 +585,21 @@ describe('my ratings and the comparison', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(sent(backend)).toEqual([{ answer: 'not_worth', digest: expect.any(String), seen_before: true }]);
     await waitFor(() => expect(screen.getByTestId('my-rating-P0001').textContent).toContain('not rated blind'));
+    // the list shows the new answer, the table keeps the first one: said where the user would look for the change
+    expect(screen.getByTestId('comparison').textContent).toContain(FIRST_COUNTS);
+    await user.click(within(list).getByRole('button', { name: 'Change your rating of P0001' }));
+    expect(await screen.findByText(/^Here you see the scores.* The table keeps your first blind answer\.$/)).toBeTruthy();
+  });
+
+  it('do not speak of a blind answer when there is none', async () => {
+    const backend = createMockBackend();
+    point(backend, 'P0001').ratings = [aRating({ answer: 'worth', not_blind: 'seen' })];
+    const { user } = renderApp(RATE, { backend });
+    await card();
+    await user.click(screen.getByText('My ratings'));
+    await user.click(button('Change your rating of P0001'));
+    expect((await screen.findByText(/^Here you see the scores/)).textContent!.trim()).toBe('Here you see the scores, so this answer is not counted in the table.');
+    expect(screen.getByTestId('comparison').textContent).not.toContain(FIRST_COUNTS);
   });
 
   it('open the dialog with the focus inside, also while the research point is still loading', async () => {
@@ -677,6 +695,7 @@ describe('my ratings and the comparison', () => {
     const shown = await comparison({ target: 'ccf-b', n, rows: n ? [{ checked: false, conclusion: 'recommend', worth: n, not_worth: 0, unsure: 0 }] : [], excluded: NONE });
     expect(shown.textContent).toContain(text);
     expect(shown.textContent!.includes(FEW)).toBe(few);
+    expect(shown.textContent!.includes(FIRST_COUNTS)).toBe(n > 0);
     expect(within(shown).queryByTestId('rating-table') !== null).toBe(n > 0);
     expect(shown.textContent).not.toContain('Not in the table');
   });
@@ -733,7 +752,7 @@ describe('the page of a research point', () => {
     expect(folded.open).toBe(false);
     expect(folded.textContent).toContain('Why: First');
     expect(folded.textContent).not.toContain('Second');
-    expect(section.textContent).toContain('Orange will not retire it for not being picked.');
+    expect(section.textContent).toContain('Orange will not archive it for not being picked several rounds in a row.');
     first.unmount();
     point(backend, 'P0002').status = 'draft';
     renderApp(wsPath('/points/P0002'), { backend });

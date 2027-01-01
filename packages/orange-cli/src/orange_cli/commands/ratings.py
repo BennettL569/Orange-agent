@@ -115,6 +115,7 @@ def _rate_blind(state: AppState, client: OrangeClient) -> None:
     seen = typer.confirm(msg("cli.point.rate.seen_before", job=job), default=None)
     if seen:
         state.text(msg("cli.point.rate.seen_note"), style="dim")
+    state.text(msg("cli.point.rate.skip_hint"), style="dim")
     typed: dict[str, str | None] = {}
     while card["pid"] is not None and card["job_id"] == job:
         pid = card["pid"]

@@ -2,7 +2,7 @@
 opinions (``orange_core.explore.judgement``).
 
 * ``GET …/ratings/next`` → ``{job_id, done, size, pid, digest, ticket, card}``: the research point to rate next, of
-  the latest finished exploration that created some, as a colleague would see it. Nothing in it comes from Orange's judgement,
+  the latest finished exploration that brought new ones, as a colleague would see it. Nothing in it comes from Orange's judgement,
   and a client must show nothing else before the answer. ``pid`` … ``card`` are null when nothing waits.
 * ``POST …/ratings:skip`` ``{pid}`` (do not offer this point again) or ``{rest: true, job_id?}`` (the rest of
   the set; with ``job_id`` only while it is still the set of that exploration) → as ``GET …/ratings/next``.

@@ -395,6 +395,35 @@ def test_a_newer_exploration_replaces_the_set(workspace: Workspace) -> None:
     assert workspace.events.last_seq == seq
 
 
+def test_an_exploration_that_archived_all_it_created_takes_nothing_away(workspace: Workspace) -> None:
+    """Its report says "no new research points"."""
+    ps, orange = PointService(workspace), Actor.system("points")
+
+    def archived_by(job: str, *pids: str) -> None:
+        for pid in pids:
+            ps.archive(pid, "below_bar", negative_memory=True, actor=orange, idem=f"{job}:a0:r1:v:{pid}:finish")
+
+    old = exploration(workspace, 3)
+    rate(workspace, next_to_rate(workspace).pid or "", "worth")
+    before = next_to_rate(workspace)
+    (gone,) = exploration(workspace, 1)
+    archived_by("J0002", gone)
+    assert next_to_rate(workspace) == before and (before.job_id, before.done, before.size) == ("J0001", 1, 3)
+    rate(workspace, gone, "not_worth", blind=False)  # on its page
+    assert next_to_rate(workspace) == before
+    skip_rating(ps, before.pid, job_id="J0001")
+    after = next_to_rate(workspace)
+    assert after.pid in old and (after.job_id, after.done) == ("J0001", 2)
+
+    kept, lost = exploration(workspace, 2)
+    archived_by("J0003", lost)
+    todo = next_to_rate(workspace)
+    assert (todo.job_id, todo.pid, todo.size) == ("J0003", kept, 1)
+    exploration(workspace, 0)
+    archived_by("J0004", kept)  # by a later exploration: an older set does not come back
+    assert next_to_rate(workspace) == NextToRate(job_id="J0003")
+
+
 def test_what_a_rollback_took_back_is_offered_again(tmp_path: Path, orange_home: Path) -> None:
     ws = init_workspace(tmp_path / "ws", name="ws", git=True, register=False)
     try:

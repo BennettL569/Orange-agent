@@ -85,7 +85,8 @@ Each round `r`:
    comparison with a number). Only what the user of this project typed counts (`points.ratings.is_mine`;
    imported projects: see the end of this section), and not what is held back (`point.note_withheld`). Before the calls the run records a finding `my_reasons` with the
    point ids, once and again when they change; the report always shows it and the prompt block `findings` never
-   does. No other role gets the notes: a judge that read them would score by them. A context recorded without
+   does. No other role gets the notes: a judge that read them would score by them. (The chat's point tool has the
+   archive reason in the history of a point, whatever is held back: `docs/dev/PRIVACY.md`.) A context recorded without
    `notes` (older runs) reads as "none".
 3. **Layer 1 — explorers** (parallel steps, `asyncio.gather` over `ctx.step`): perspectives
    `gap` (literature gaps), `transfer` (method transfer), `data` (new data / benchmark). Each runs
@@ -194,21 +195,27 @@ the user types somebody else's sentence again word for word, `PointService.archi
 removes it and one with the user's, so that it counts as the user's from then on.
 
 **Blind rating** (`explore/judgement.py`, `PointService.rate`). `next_to_rate` offers the points of the latest
-finished exploration that created some (one that failed at once takes nothing away): made by an agent, scored under the present rubric, not archived, queued or being verified, and
-without an event of the user's own (`touched_by_me`; `point.concluded` is none: a new target rewrites the conclusions in
-the name of the user who set it). At most 5, in the order of a hash of workspace and point id, so a place says nothing
-about a score and a reload changes nothing. Nothing about the set is stored; rated and skipped
-(`point.rating_skipped`) points are counted in the log. `BlindCard` is filled field by field; the test
-`test_every_field_is_shown_or_hidden_on_purpose` stops a new field of `ResearchPoint` until somebody decides about it.
+finished exploration that brought new ones: made by an agent, scored under the present rubric, not archived, queued or
+being verified, and without an event of the user's own (`touched_by_me`; `point.concluded` is none: a new target
+rewrites the conclusions in the name of the user who set it). An exploration that created no point, or archived all of
+them itself (`point.archived` with its job id in the idempotency key; the report says "no new research points"), takes
+no earlier set away. What happens to its points after the run does not matter here: an older set never comes back. At
+most 5, in the order of a hash of workspace and point id, so a place says nothing about a score and a reload changes
+nothing. Nothing about the set is stored; rated and skipped (`point.rating_skipped`) points are counted in the log.
+`BlindCard` is filled field by field; the test `test_every_field_is_shown_or_hidden_on_purpose` stops a new field of
+`ResearchPoint` until somebody decides about it.
 An answer (`point.rated`, with a snapshot of the rated text and of Orange's view) is blind only with the `ticket` of
 that card, `seen_before: false`, and no earlier action of the user on the point; whatever is missing makes it
 `picked` or `seen`. The web page (`RatePage.tsx`) asks for nothing under `/points` and does not show the id
 before the answer; its box for `seen_before` is ticked in advance from `lib/scoresSeen.ts`, which keeps in
 `localStorage`, per project, the points this browser has rendered with a score or a conclusion (board, list,
 point page, every id in an opened report, the answer next to Orange's view, the open list of ratings). `point.*` events do not refresh `ratings/next`. The ticket is no
-secret: it guards against a client that forgets the rule, not against a user who wants to cheat.
-`judgement_table` counts the first blind answer per point by Orange's conclusion at that time. It reports counts
-only: a test repeated after every rating would claim agreement or disagreement by chance too often.
+secret: it guards against a client that forgets the rule, not against a user who wants to cheat. The open page still
+receives the event stream of the project, so when an exploration verifies the same point meanwhile, its verdict arrives
+there; the page shows nothing of it and the answer counts as blind (a verification the user starts is an action of
+theirs, so the answer is `picked`). `judgement_table` counts the first blind answer
+per point by Orange's conclusion at that time; a later change does not move it, which web and CLI say under the table.
+It reports counts only: a test repeated after every rating would claim agreement or disagreement by chance too often.
 
 Two rules of the loop follow a rating, without a model call and independent of `use_my_reasons`:
 `_select_candidates` passes over a candidate the user rated "not worth it" unless it is pinned, and

@@ -205,7 +205,9 @@ export function RatingDialog({ ws, pid, here = false, onClose }: { ws: Workspace
                 <Link to={`/w/${encodeURIComponent(ws)}/points/${encodeURIComponent(pid)}`}>{t('web.rate.open', { id: pid })}</Link>
               </p>
             )}
-            <p className="muted text-xs">{t('web.rate.dialog_hint')}</p>
+            <p className="muted text-xs">
+              {t('web.rate.dialog_hint')} {p.ratings?.some((r) => r.not_blind === null) && t('web.rate.dialog_hint_first')}
+            </p>
           </div>
           <RatingForm ws={ws} point={p} onClose={onClose} />
         </>

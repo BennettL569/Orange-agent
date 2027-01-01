@@ -15,6 +15,7 @@ from orange_core.config import (
     ProjectConfig,
     ProviderConfig,
 )
+from orange_core.i18n import t
 from orange_core.mirrors import InstallRecord
 from orange_core.models.catalog import ModelCatalog
 from orange_core.privacy.dataflow import (
@@ -152,6 +153,10 @@ def test_the_users_reasons_go_to_the_explorer_only(catalog: ModelCatalog) -> Non
         return [e.feature for e in report.entries if "judgement_notes" in e.sends]
 
     assert receivers() == ["model.explorer"]  # also with a local model: the entry says where the text goes
+    # a named work is sent without a reason too
+    for locale, words in (("en", "works you named as existing"), ("zh-CN", "你写出的已有工作")):
+        assert words in t("privacy.sends.judgement_notes", locale)
+        assert words in t("web.settings.research.use_my_reasons_hint", locale)
     project.privacy.local_models_only = True
     assert receivers() == ["model.explorer"]
     explorer = _entry(data_flow(_app(), project, catalog=catalog), "model.explorer")

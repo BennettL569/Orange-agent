@@ -25,6 +25,7 @@ export function ReasonsForStart({ ws, notThisTime, onNotThisTime, unsaved, setUn
   const { t } = useT();
   const judgement = useJudgement(ws);
   const [shown, setShown] = useState(false);
+  const [asked, setAsked] = useState(false);
   const id = useId();
   const view = judgement.data;
   if (!view) {
@@ -38,11 +39,13 @@ export function ReasonsForStart({ ws, notThisTime, onNotThisTime, unsaved, setUn
   }
   const { count } = view.passed_on;
   const asks = view.imported !== null && view.imported.mine === null;
-  // `shown`: the last line was just withheld; keep the text, so that it can be undone
-  if (count === 0 && !asks && !shown) return null;
+  if (asks && !asked) setAsked(true);
+  // `asked`: the question was just answered; what holds now stays, so that a wrong click can be undone (`shown`: the
+  // text says it). `shown`: the last line was just withheld; keep the text, so that it can be undone
+  if (count === 0 && !asked && !shown) return null;
   return (
     <div data-testid="reasons-for-start" className="grid gap-2 border-t border-stone-200 pt-3 text-sm dark:border-stone-700">
-      {asks && <ImportedReasons ws={ws} imported={view.imported!} />}
+      {view.imported && (asks || (asked && !shown)) && <ImportedReasons ws={ws} imported={view.imported} />}
       {!view.enabled && count > 0 && (
         <p>
           {t('web.reasons.off')}{' '}
@@ -53,7 +56,7 @@ export function ReasonsForStart({ ws, notThisTime, onNotThisTime, unsaved, setUn
       )}
       {view.enabled && (count > 0 || shown) && (
         <>
-          <p>{count > 0 ? t('web.reasons.told', { count }) : t('explore.judgement.nothing')}</p>
+          <p>{count === 0 ? t('explore.judgement.nothing') : notThisTime ? t('web.reasons.told_not_now') : t('web.reasons.told', { count })}</p>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <button type="button" className="btn btn-sm" aria-expanded={shown} aria-controls={`${id}-text`} onClick={() => setShown(!shown)}>
               {t(shown ? 'web.reasons.hide' : 'web.reasons.show')}
@@ -67,7 +70,7 @@ export function ReasonsForStart({ ws, notThisTime, onNotThisTime, unsaved, setUn
           </div>
           {/* up to 15 lines: the buttons of the window stay near; hiding the text does not drop an edit */}
           <div id={`${id}-text`} hidden={!shown} className="max-h-[45vh] overflow-y-auto p-1">
-            {(shown || unsaved > 0) && <PassedOnText ws={ws} setUnsaved={setUnsaved} />}
+            {(shown || unsaved > 0) && <PassedOnText ws={ws} notThisTime={notThisTime} setUnsaved={setUnsaved} />}
           </div>
           {unsaved > 0 && (
             <p role="status" className="text-amber-800 dark:text-amber-300">
@@ -86,14 +89,17 @@ export function ImportedReasons({ ws, imported }: { ws: WorkspaceId; imported: I
   const claim = useClaimJudgement(ws);
   const { readOnly, hint } = useReadOnly(ws);
   const errorText = useErrorText();
+  const said = useRef<HTMLParagraphElement>(null); // takes the focus: the button that had it is gone after the answer
   const answers = imported.mine === null ? [true, false] : [!imported.mine];
   const text = imported.mine === null ? 'imported' : imported.mine ? 'imported_mine' : 'imported_not_mine';
   return (
     <div className="grid gap-2">
-      <p>{t(`web.reasons.${text}`, { ratings: imported.ratings, reasons: imported.reasons })}</p>
+      <p ref={said} tabIndex={-1} className="outline-none">
+        {t(`web.reasons.${text}`, { ratings: imported.ratings, reasons: imported.reasons })}
+      </p>
       <div className="flex flex-wrap gap-2">
         {answers.map((mine) => (
-          <button key={String(mine)} type="button" className="btn btn-sm" disabled={claim.isPending || readOnly} title={readOnly ? hint : undefined} onClick={() => claim.mutate(mine)}>
+          <button key={String(mine)} type="button" className="btn btn-sm" disabled={claim.isPending || readOnly} title={readOnly ? hint : undefined} onClick={() => claim.mutate(mine, { onSuccess: () => said.current?.focus() })}>
             {t(mine ? 'web.reasons.mine' : 'web.reasons.not_mine')}
           </button>
         ))}
@@ -110,9 +116,9 @@ export function ImportedReasons({ ws, imported }: { ws: WorkspaceId; imported: I
 /**
  * The text the explorers get about the user's opinions, word for word, with what is held back. A line can be
  * edited where it was typed (one research point: its rating or its reason for archiving), held back, and passed on
- * again.
+ * again. `notThisTime`: the user has just declined for the exploration about to start.
  */
-export function PassedOnText({ ws, setUnsaved }: { ws: WorkspaceId; setUnsaved?: SetUnsaved }) {
+export function PassedOnText({ ws, notThisTime = false, setUnsaved }: { ws: WorkspaceId; notThisTime?: boolean; setUnsaved?: SetUnsaved }) {
   const { t } = useT();
   const judgement = useJudgement(ws);
   const withhold = useWithholdNotes(ws);
@@ -142,14 +148,14 @@ export function PassedOnText({ ws, setUnsaved }: { ws: WorkspaceId; setUnsaved?:
     <div className="grid gap-3 text-sm" data-testid="passed-on-text">
       {judgement.isError && <NotCurrentNotice error={judgement.error} onRetry={retry} />}
       {enabled ? (
-        passedOn.lines.length > 0 && <p className="muted text-xs">{t('explore.judgement.intro')}</p>
+        passedOn.lines.length > 0 && !notThisTime && <p className="muted text-xs">{t('explore.judgement.intro')}</p>
       ) : (
         <p>
           {t('web.reasons.off')} {passedOn.lines.length > 0 && t('explore.judgement.would_be')}
         </p>
       )}
       {passedOn.lines.length > 0 ? <ul className="grid gap-3">{passedOn.lines.map((line) => row(line, false))}</ul> : <p>{t('explore.judgement.nothing')}</p>}
-      {passedOn.left_out > 0 && <p className="muted text-xs">{t('explore.judgement.left_out', { count: passedOn.left_out })}</p>}
+      {passedOn.left_out > 0 && !notThisTime && <p className="muted text-xs">{t('explore.judgement.left_out', { count: passedOn.left_out })}</p>}
       {withheld.length > 0 && (
         <div className="grid gap-2">
           <p role="status">{t('web.reasons.withheld')}</p>
@@ -162,7 +168,7 @@ export function PassedOnText({ ws, setUnsaved }: { ws: WorkspaceId; setUnsaved?:
         </p>
       )}
       {imported !== null && imported.mine !== null && <ImportedReasons ws={ws} imported={imported} />}
-      <p className="muted text-xs">{t('explore.judgement.scope')}</p>
+      {!notThisTime && <p className="muted text-xs">{t('explore.judgement.scope')}</p>}
     </div>
   );
 }

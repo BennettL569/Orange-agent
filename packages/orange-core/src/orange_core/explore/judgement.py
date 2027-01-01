@@ -12,8 +12,8 @@ get it. The judges, the novelty critic and the reviewers never do: scores must n
 Whether anything is passed on at all: ``[explore] use_my_reasons`` of the project **and** the exploration's own
 ``use_my_reasons`` (set by the client that showed the text before the start, ``pipelines._notes_for_round``).
 
-**Blind rating.** :func:`next_to_rate` offers the points of the latest finished exploration that created some, at
-most :data:`RATING_SET` of them, one at a time and in an order that has nothing to do with Orange's. :class:`BlindCard` is
+**Blind rating.** :func:`next_to_rate` offers the points of the latest finished exploration that brought new ones,
+at most :data:`RATING_SET` of them, one at a time and in an order that has nothing to do with Orange's. :class:`BlindCard` is
 what a colleague would see and holds nothing else. :func:`judgement_table` counts the blind answers next to
 Orange's conclusions. Nothing about a set is stored: it follows from the state and the log.
 """
@@ -36,7 +36,7 @@ from orange_core.explore.jobs import TERMINAL_STATES
 from orange_core.explore.report import collect_job_points
 from orange_core.jobs import JobKind
 from orange_core.pdftext.chars import sanitize_text
-from orange_core.points.events import RATED, RATING_SKIPPED
+from orange_core.points.events import ARCHIVED, RATED, RATING_SKIPPED
 from orange_core.points.model import (
     PointRating,
     RatedIdea,
@@ -402,8 +402,8 @@ class BlindCard(BaseModel):
 
 
 class NextToRate(BaseModel):
-    """``GET …/ratings/next``. ``job_id``: the exploration the set belongs to (``None``: none that created
-    research points has finished yet); ``done`` of ``size`` research points are rated or skipped. ``pid`` … ``card``
+    """``GET …/ratings/next``. ``job_id``: the exploration the set belongs to (``None``: none that brought
+    new research points has finished yet); ``done`` of ``size`` research points are rated or skipped. ``pid`` … ``card``
     are ``None`` when nothing waits."""
 
     job_id: str | None = None
@@ -455,13 +455,26 @@ def _rating_order(workspace_id: str, pids: Iterable[str]) -> tuple[str, ...]:
     return tuple(sorted(pids, key=lambda pid: hashlib.sha256(f"{workspace_id}:{pid}".encode()).hexdigest()))
 
 
+def _new_points(ws: Workspace, job_id: str, since: int) -> frozenset[str]:
+    """Every point the exploration created; none when it archived all of them itself: its report says "no new
+    research points" then, so it takes no earlier set away either. What becomes of a point after the run
+    changes nothing here, or an older set would come back."""
+    created = frozenset(collect_job_points(ws, job_id))
+    archived = {
+        e.subject
+        for e in ws.events.effective_events(since)
+        if e.type == ARCHIVED and e.subject in created and (e.idem or "").startswith(f"{job_id}:")
+    }
+    return created if created - archived else frozenset()
+
+
 def _rating_set(ws: Workspace) -> _RatingSet:
-    """The set of the latest finished exploration that created research points (one that failed at once takes
-    nothing away): those scored under the present rubric that the user has not done anything with."""
+    """The set of the latest finished exploration that brought new research points: those scored under the present
+    rubric that the user has not done anything with."""
     state = ws.state
     jobs = sorted(state.jobs.jobs.values(), key=lambda j: j.created_seq, reverse=True)
     finished = (j for j in jobs if j.kind == JobKind.EXPLORE and j.state in TERMINAL_STATES)
-    created = ((j, frozenset(collect_job_points(ws, j.id))) for j in finished)
+    created = ((j, _new_points(ws, j.id, j.created_seq)) for j in finished)
     job, pids = next(((j, pids) for j, pids in created if pids), (None, frozenset()))
     if job is None:
         return _RatingSet()

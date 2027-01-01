@@ -12,7 +12,7 @@ import {
   type VenueFit,
   type WorkspaceId,
 } from '@orange/sdk';
-import { useExportPack, usePapers, usePoint, usePointAction, useReviewScore, useRuns, useVenues, useVenueProfile, useWithholdNotes, type ArchiveChoice } from '../api/hooks';
+import { useExportPack, useJudgement, usePapers, usePoint, usePointAction, useReviewScore, useRuns, useVenues, useVenueProfile, useWithholdNotes, type ArchiveChoice } from '../api/hooks';
 import { useReadOnly } from '../api/useReadOnly';
 import {
   ConclusionLine,
@@ -158,6 +158,11 @@ function ArchivedNote({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint 
   const [failure, setFailure] = useState<string | null>(null);
   const typed = p.archive_reason_typed ? (p.archive_reason ?? '') : '';
   const reason = typed || (p.archive_reason ? historyReason(p.archive_reason, tr) : '');
+  // without an archive reason of the user's, the explorers are told what they wrote when rating the point
+  const rating = p.ratings?.at(-1);
+  const rated = typed ? '' : [rating?.reason, rating?.known_work].filter(Boolean).join(' — ');
+  const judgement = useJudgement(ws, rated !== '').data;
+  const ratingPassedOn = rated !== '' && judgement?.enabled && judgement.passed_on.lines.some((line) => line.ids.includes(p.id));
   const kept = Boolean(p.negative_memory) || failedCheck(p.archived_from);
   const blocked = kept && Boolean(p.archived_by_user);
   const change = (choice: ArchiveChoice, done: string) => {
@@ -189,6 +194,7 @@ function ArchivedNote({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint 
         )}
       </div>
       {typed && p.note_withheld && <HeldBack ws={ws} pid={p.id} />}
+      {ratingPassedOn && <p className="[overflow-wrap:anywhere]">{t('web.points.archive.rating_passed_on', { text: rated })}</p>}
       {kept && <p className="muted text-xs">{t(blocked ? 'web.points.archive.blocked' : 'web.points.archive.same_words', { id: p.id })}</p>}
       {failure && !editing && (
         <p role="alert" className={`rounded-md border px-3 py-2 ${TONE_CLASSES.danger}`}>
@@ -206,7 +212,7 @@ function ArchivedNote({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint 
             setEditing(false);
             setFailure(null);
           }}
-          onSave={(text) => change({ reason: text }, 'web.points.archive.saved')}
+          onSave={(text) => change({ reason: text }, text ? 'web.points.archive.saved' : 'web.points.archive.removed')}
         />
       )}
     </div>

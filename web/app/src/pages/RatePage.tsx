@@ -175,13 +175,16 @@ function RateCard({ ws, next, focus, loading, onNext, onOutdated }: { ws: Worksp
               <button {...button} type="submit" className="btn btn-primary" disabled={!draft.answer || busy || readOnly}>
                 {t('web.rate.save')}
               </button>
-              <button {...button} onClick={() => pass({ pid: next.pid })}>
+              <button {...button} aria-describedby={`${id}-skip`} onClick={() => pass({ pid: next.pid })}>
                 {t('web.rate.skip')}
               </button>
-              <button {...button} onClick={() => pass({ rest: true, ...(next.job_id ? { job_id: next.job_id } : {}) })}>
+              <button {...button} aria-describedby={`${id}-skip`} onClick={() => pass({ rest: true, ...(next.job_id ? { job_id: next.job_id } : {}) })}>
                 {t('web.rate.enough')}
               </button>
             </div>
+            <p id={`${id}-skip`} className="muted mt-2 text-xs">
+              {t('web.rate.skip_hint')}
+            </p>
           </form>
         )}
       </div>

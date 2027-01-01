@@ -4408,8 +4408,8 @@ export interface components {
         };
         /**
          * NextToRate
-         * @description ``GET …/ratings/next``. ``job_id``: the exploration the set belongs to (``None``: none that created
-         *     research points has finished yet); ``done`` of ``size`` research points are rated or skipped. ``pid`` … ``card``
+         * @description ``GET …/ratings/next``. ``job_id``: the exploration the set belongs to (``None``: none that brought
+         *     new research points has finished yet); ``done`` of ``size`` research points are rated or skipped. ``pid`` … ``card``
          *     are ``None`` when nothing waits.
          */
         NextToRate: {

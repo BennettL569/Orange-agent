@@ -872,6 +872,8 @@ def judgement_table(table: Mapping[str, Any], names: Mapping[str, str]) -> Rende
     parts.append(Text(msg("points.rating.table.count", count=n)))
     if n < ENOUGH_RATINGS:
         parts.append(Text(msg("points.rating.table.few"), style="dim"))
+    if n:
+        parts.append(Text(msg("points.rating.table.first_answer"), style="dim"))
     excluded = _dict(table.get("excluded"))
     if any(excluded.values()):
         parts.append(Text(msg("points.rating.table.not_counted", **excluded), style="dim"))

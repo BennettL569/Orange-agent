@@ -146,6 +146,7 @@ def test_seen_before_is_sent_with_every_answer(server: FakeServer, terminal: Non
     assert result.exit_code == 0, result.output
     assert [b["seen_before"] for r in routes for b in sent(r)] == [True, True]
     assert result.output.count(t("cli.point.rate.seen_note", "en")) == 1
+    assert "reason" not in t("cli.point.rate.seen_note", "en")  # the switch may be off: no promise that it is used
     assert result.output.count(t("points.rating.not_retired", "en")) == 2 and "orange point pin P0009" in result.output
     assert "Archive it" not in result.output
 
@@ -186,6 +187,8 @@ def test_skip_enough_and_stop(server: FakeServer, terminal: None) -> None:
     result = run_cli(["point", "rate", "--lang", "en"], input="n\ns\nE\n", env=WIDE)
     assert result.exit_code == 0 and sent(skip) == [{"pid": "P0005"}, {"rest": True, "job_id": "J0012"}]
     assert t("points.rating.set_done", "en", job="J0012") in result.output
+    # before the first card: what is skipped is gone, and what keeps the rest
+    assert result.output.index(t("cli.point.rate.skip_hint", "en")) < result.output.index("the problem")
     result = run_cli(["point", "rate", "--lang", "en"], input="n\nq\n", env=WIDE)
     assert result.exit_code == 0 and len(skip.calls) == 2
     assert result.output.rstrip().endswith(t("cli.point.rate.stopped", "en"))
@@ -332,6 +335,7 @@ def test_ratings_and_table(server: FakeServer, lang: str) -> None:
     for n in (0, 1, 29, 30):
         out = show(table=table(n))
         assert text("table.count", count=n) in out and (text("table.few") in out) is (n < 30)
+        assert (text("table.first_answer") in out) is (n > 0)
 
     server.json("GET", server.wpath("/judgement"), judgement())
     out = run_cli(["point", "judgement", "--lang", lang], env=WIDE).output

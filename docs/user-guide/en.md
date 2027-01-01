@@ -959,8 +959,10 @@ looked for; it does not hold back a research point that is already there.
 - **Imported projects.** Ratings and reasons from before the import may be somebody else's. Orange does not use them
   until you say whose they are: **They are mine** or **Someone else's** in the start window, or `orange point judgement
   --mine` / `--not-mine`. You can change the answer later. A reason you type yourself after the import is yours,
-  also when it repeats the old one word for word (`orange point archive P0009 --reason "…"`). A folder that was
-  simply copied has no record of an import; Orange cannot tell whose the reasons are and takes them for yours.
+  also when it repeats the old one word for word (`orange point archive P0009 --reason "…"`). To read them before you
+  decide: an archive reason is on the page of its point; for the ratings choose **They are mine**, look at **My
+  ratings**, and change the answer if they are not. A folder that was simply copied has no record of an import; Orange
+  cannot tell whose the reasons are and takes them for yours.
 
 The report lists the research points the explorers were told about. To turn this off for the project, see
 `explore.use_my_reasons` in section 12.
@@ -1147,9 +1149,10 @@ orange point restore P0009
     explorations are told that you do not want it (the prompt lists the 100 newest such ideas; a rejected or
     below-the-bar point that you archive yourself counts as one of them), and Orange drops new cards that say the
     same in slightly other words, in Chinese too, however old the entry is. **The
-    same idea in completely different words is not recognised and can still come up.** The other way round, a
-    new idea that shares most of its words with the archived one can be dropped by mistake. We checked this on
-    ideas written for the test, not on cards of real projects yet.
+    same idea in completely different words is not recognised and can still come up;** neither is a translation,
+    for example a Chinese idea written in English. The other way round, a new idea that shares most of its words with
+    the archived one can be dropped by mistake. We checked this on ideas written for the test, not on cards of real
+    projects yet.
 
   A rejected or below-the-bar point is not suggested again anyway, so its dialog has only **Archive**.
 
@@ -1162,7 +1165,7 @@ orange point restore P0009
 
   The sentence is kept in the project and shown on the point page and in the report of an exploration. The next
   exploration tells it to the explorers as a hint; you can see the text before the start, and hold it back
-  (section 7). The chat model can read it too when you talk about the point.
+  (section 7). The chat model can read it too when you talk about the point, also when you hold it back (section 12.1).
 
 **Editing `point.md`.** The files `point.md`, `evidence.md`, `critique.md` and `venue-fit.md` in
 `points/P0007-<slug>/` (just `points/P0013/` for titles in Chinese or other non-Latin scripts) are
@@ -1393,7 +1396,8 @@ influence you.
 
 - **In the web UI:** when an exploration has finished, its page says above the report how many new points you can rate
   before you look at Orange's view; **Rate blind** opens them. **My ratings** at the top of **Research points** leads
-  to the same page at any time.
+  to the same page at any time. To rate blind, do it before you open **Research points**: that page shows the scores
+  (see "When is an answer blind?" below).
 - **In the terminal:**
 
   ```sh
@@ -1404,14 +1408,15 @@ influence you.
   ```
 
 **The blind rating.** Orange shows up to 5 points of the latest finished exploration, one at a time and in a random
-order. An exploration that brought no new point does not count. You see what a colleague would see: the text of the
-card, the smallest experiment, the datasets and compute, and the closest works. You answer *worth a week*, *not worth
-it* or *cannot tell*, and can add why, and name a work that has done it already (Orange does not check that work).
-Only then does Orange show its conclusion, its score, the main reason and the most serious flaw its reasoning check
-still lists, if there is one. On the web page Cmd+Enter or Ctrl+Enter
-saves. **Skip** (`s`) passes over a point, and it is not offered again; **Enough for this time** (`e`) ends the set;
-close the page (`q`) to keep the rest for later. The next exploration brings a new set. Points that Orange archived,
-and points you have already done something with, are not offered.
+order. An exploration that brought no new point, or archived all its new points itself, does not count: the earlier
+set stays. You see what a colleague would see: the text of the card, the smallest experiment, the datasets and
+compute, and the closest works. You answer *worth a week*, *not worth it* or *cannot tell*, and can add why, and name
+a work that has done it already (Orange does not check that work). Only then does Orange show its conclusion, its
+score, the main reason and the most serious flaw its reasoning check still lists, if there is one. On the web page
+Cmd+Enter or Ctrl+Enter saves. After **Skip** (`s`) and **Skip the rest** (`e`) these points are not offered for blind
+rating again. To go on later, just close the page (`q` in the terminal): the rest stays until an exploration brings
+new research points, which then make a new set. Points that Orange archived, and points you have already done
+something with, are not offered.
 
 **What follows from an answer**
 
@@ -1420,8 +1425,9 @@ and points you have already done something with, are not offered.
 - **Not worth it:** Orange does not choose the point for verification by itself, unless you pin it. You can still
   verify it by hand. When Orange archives it later because it was not picked, lightly reworded versions stay away as
   well, as with **never suggest again**. In the blind rating you can archive it at once, with the reason you just gave.
-- **Worth a week:** Orange does not archive the point for not being picked several rounds in a row. On the web page you
-  can also pin it, so that it is verified first.
+- **Worth a week:** Orange does not archive the point for not being picked several rounds in a row. It may still
+  archive it, like any other, when a verification finds it below the bar of every target. On the web page you can also
+  pin it, so that it is verified first.
 - Scores, conclusions and the order of the points stay as they are, and the judges never see your answer. The chat
   model is not shown your ratings either.
 
@@ -1713,6 +1719,8 @@ the model of the role "explorer", once per explorer and round (section 7). Liter
 idea proposed after reading them can reflect them, and the keywords of an idea are searched. The prompt tells the model
 not to copy your words; Orange cannot guarantee that it obeys. After "do not pass on", or with the switch off, the sentences stay in the project
 files, in the version history and in an `orange export`, also after you delete the point.
+"Do not pass on" and the switch are about explorations only: when you talk about a research point in the chat, the chat
+model can still read its archive reason. It does not get the reasons of your ratings or the works you named.
 A rollback (16.3) restores the settings and choices of that time: anything you held back or switched off since
 is undone, so look at the text again before the next exploration.
 If you keep your own version of an explorer prompt in `.orange/prompts`, add `researcher_notes` to its

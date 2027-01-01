@@ -131,6 +131,7 @@ export function RatingTable({ ws, table }: { ws: WorkspaceId; table: JudgementTa
       <p>
         {t('points.rating.table.count', { count: table.n })} {table.n < ENOUGH_RATINGS && t('points.rating.table.few')}
       </p>
+      {table.n > 0 && <p>{t('points.rating.table.first_answer')}</p>}
       {Object.values(table.excluded).some((count) => count > 0) && <p className="muted text-xs">{t('points.rating.table.not_counted', table.excluded)}</p>}
     </div>
   );

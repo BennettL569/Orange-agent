@@ -45,7 +45,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from orange_core.explore.schemas import MAX_EXTRACTED_POINTS
 from orange_core.models.routing import TASK_MODELS_DESCRIPTION, TaskModelsParam
@@ -61,9 +61,9 @@ class ExploreParams(BaseModel):
     top_k: int | None = None
     gpu_hours: float | None = None
     prevent_sleep: bool = False
-    use_my_reasons: bool | None = None
+    use_my_reasons: StrictBool | None = None
     """Pass the user's reasons on to the explorers (:mod:`orange_core.explore.judgement`). Set by a client that
-    showed them before the start; anything but ``True``: nothing is passed on."""
+    showed them before the start; without ``True``: nothing is passed on (``"yes"`` or ``1`` is refused)."""
     models: TaskModelsParam = Field(default=None, description=TASK_MODELS_DESCRIPTION)
 
 

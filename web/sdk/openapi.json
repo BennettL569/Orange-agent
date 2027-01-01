@@ -15100,7 +15100,7 @@
         },
         "type": "object",
         "title": "NextToRate",
-        "description": "``GET …/ratings/next``. ``job_id``: the exploration the set belongs to (``None``: none that created\nresearch points has finished yet); ``done`` of ``size`` research points are rated or skipped. ``pid`` … ``card``\nare ``None`` when nothing waits."
+        "description": "``GET …/ratings/next``. ``job_id``: the exploration the set belongs to (``None``: none that brought\nnew research points has finished yet); ``done`` of ``size`` research points are rated or skipped. ``pid`` … ``card``\nare ``None`` when nothing waits."
       },
       "NotCounted": {
         "properties": {
