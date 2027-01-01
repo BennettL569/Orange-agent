@@ -1,4 +1,4 @@
-import type { PlanContent, RunSummary } from '@orange/sdk';
+import type { PlanContent, PlanPage, RunSummary } from '@orange/sdk';
 import type { createMockBackend } from '../mocks/backend';
 
 type Backend = ReturnType<typeof createMockBackend>;
@@ -39,4 +39,29 @@ export function addRun(backend: Backend, id: string, labels: RunSummary['labels'
 export function addResults(backend: Backend, names: { accuracy: string; memory: string } = { accuracy: 'accuracy', memory: 'memory' }) {
   for (const [id, role, acc, mem] of [['R0011', 'method', 0.91, 4], ['R0012', 'method', 0.93, 4], ['R0013', 'CNN', 0.9, 8], ['R0014', 'CNN', 0.9, 8]] as const)
     addRun(backend, id, { role, dataset: 'Plate A' }, { [names.accuracy]: acc, [names.memory]: mem });
+}
+
+/** Put `over` into every view of the plan of P0006 that the server answers with. */
+export function changeView(backend: Backend, over: (view: PlanPage) => Partial<PlanPage>) {
+  const { fetch } = backend;
+  backend.fetch = async (input, init) => {
+    const response = await fetch(input, init);
+    if (!/\/points\/P0006\/plan(\/(lock|match|verdict))?$/.test(input) || !response.ok) return response;
+    const view = (await response.json()) as PlanPage;
+    return new Response(JSON.stringify({ ...view, ...over(view) }), { status: response.status, headers: { 'Content-Type': 'application/json' } });
+  };
+}
+
+/** Hold the `nth` answer to a request back until the returned function is called. Before the page is opened, as all of these. */
+export function holdAnswer(backend: Backend, method: string, path: RegExp, nth = 1): () => void {
+  const { fetch } = backend;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let seen = 0;
+  backend.fetch = async (input, init) => {
+    const response = await fetch(input, init);
+    if ((init?.method ?? 'GET') === method && path.test(input.split('?')[0]!) && ++seen === nth) await gate;
+    return response;
+  };
+  return release;
 }

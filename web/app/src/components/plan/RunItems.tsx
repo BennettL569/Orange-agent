@@ -5,7 +5,8 @@ import { useRuns } from '../../api/hooks';
 import { useExperiments } from '../../api/runsHooks';
 import type { PlanWrites } from '../../api/planHooks';
 import { useT } from '../../i18n/useT';
-import { hasName, itemText, listed, notCounted, startText } from '../../lib/plan';
+import { hasName, itemText, listed, notCounted, someListed, startText } from '../../lib/plan';
+import { isStaleConflict } from '../ui';
 import { PlanFailure, useChange } from './PlanFailure';
 
 type Kind = 'method' | 'baseline' | 'ablation' | 'none';
@@ -23,9 +24,15 @@ export function RunItems({ ws, view, writes, disabled }: { ws: WorkspaceId; view
   const { t } = tr;
   const runs = useRuns(ws, view.point_id).data;
   const experiments = useExperiments(ws).data;
-  /** `null`: forget what was said. */
-  const [changed, setChanged] = useState<Record<string, Said | null>>({});
+  /** What was chosen and not saved yet, and the number of the plan it was chosen from. `null`: forget what was said. */
+  const [draft, setDraft] = useState<{ seq: number; runs: Record<string, Said | null> } | null>(null);
+  const changed = draft?.runs ?? {};
   const change = useChange();
+  const setChanged = (next: (now: Record<string, Said | null>) => Record<string, Said | null>) =>
+    setDraft((now) => {
+      const runs = next(now?.runs ?? {});
+      return Object.keys(runs).length ? { seq: now?.seq ?? view.plan_seq, runs } : null;
+    });
   const plan = view.current!.plan;
   const datasets = plan.datasets.map((d) => d.name);
   // a run that cannot count whatever it is (void, failed, a second copy) is not asked about
@@ -51,17 +58,37 @@ export function RunItems({ ws, view, writes, disabled }: { ws: WorkspaceId; view
     const [kind, name] = JSON.parse(value) as [Kind, string];
     put(r.run, { kind, name, datasets: kind === 'none' ? null : (now?.datasets ?? null), why: kind === 'none' ? (now?.why ?? '') : '' });
   };
-  const others = (r: PlanRun) => shown.filter((o) => o.run !== r.run && experimentOf(r.run) !== undefined && experimentOf(o.run) === experimentOf(r.run));
+  /** The other runs of the experiment that are now what this run was: the sides of a comparison are in one experiment. */
+  const alike = (r: PlanRun, next: Said): string[] => {
+    const had = savedOf(r);
+    const experiment = experimentOf(r.run);
+    if (experiment === undefined) return [];
+    return shown
+      .filter((o) => {
+        const now = nowOf(o);
+        if (o.run === r.run || experimentOf(o.run) !== experiment || now?.kind !== had?.kind || now?.name !== had?.name) return false;
+        if (JSON.stringify(now) === JSON.stringify(next)) return false;
+        // a dataset does not go over another one that the run has
+        return next.datasets === null || (now?.datasets == null && o.not_counted === r.not_counted && o.datasets.join('\n') === r.datasets.join('\n'));
+      })
+      .map((o) => o.run);
+  };
 
   const save = () => {
     const body: NonNullable<MatchPlanRequest['runs']> = Object.fromEntries(
       Object.entries(changed).map(([rid, said]) => [rid, said && (said.kind === 'none' ? { kind: said.kind, why: said.why } : { kind: said.kind, name: said.name, datasets: said.datasets })]),
     );
-    void change.run(() => writes.match({ runs: body })).then((done) => done && setChanged({}));
+    const send = () =>
+      writes.match({ runs: body }, draft!.seq).catch((error: unknown) => {
+        // answered elsewhere since: the page shows that, and nothing goes over it
+        if (isStaleConflict(error)) setDraft(null);
+        throw error;
+      });
+    void change.run(send).then((done) => done && setDraft(null));
   };
 
   return (
-    <div className="grid gap-3 text-sm">
+    <div className="grid grid-cols-1 gap-3 text-sm">
       <div className="overflow-x-auto">
         <table className="data-table">
           <thead>
@@ -83,7 +110,9 @@ export function RunItems({ ws, view, writes, disabled }: { ws: WorkspaceId; view
                 ...plan.ablations.map((a): [string, string] => [JSON.stringify(['ablation', a.name]), itemText(tr, 'ablation', a.name)]),
                 [JSON.stringify(['none', '']), t('web.plan.runs.none')],
               ];
+              const same = now && r.run in changed ? alike(r, now) : [];
               const asked = now !== null && now.kind !== 'none' && (datasets.length > 1 || r.not_counted === 'other_dataset');
+              const noDataset = r.datasets.length === 0 && r.not_counted === null;
               const sets = [...datasets.map((d) => [d]), ...(datasets.length > 1 ? [datasets] : [])];
               if (now?.datasets && !sets.some((s) => JSON.stringify(s) === JSON.stringify(now.datasets))) sets.push(now.datasets);
               return (
@@ -101,7 +130,7 @@ export function RunItems({ ws, view, writes, disabled }: { ws: WorkspaceId; view
                   </th>
                   <td>
                     <div className="grid min-w-44 gap-1.5">
-                      <select className="input" aria-label={t('web.plan.runs.item_aria', { run: r.run })} value={value} disabled={off} onChange={(e) => choose(r, e.target.value)}>
+                      <select className="input" aria-label={t('web.plan.runs.item_aria', { run: r.run })} value={value} data-open={value === '' || undefined} disabled={off} onChange={(e) => choose(r, e.target.value)}>
                         <option value="">{t('web.plan.runs.not_said')}</option>
                         {choices.map(([v, text]) => (
                           <option key={v} value={v}>{text}</option>
@@ -112,10 +141,13 @@ export function RunItems({ ws, view, writes, disabled }: { ws: WorkspaceId; view
                           className="input"
                           aria-label={t('web.plan.runs.dataset_aria', { run: r.run })}
                           value={now.datasets ? JSON.stringify(now.datasets) : ''}
+                          data-open={(noDataset && !now.datasets) || undefined}
                           disabled={off}
                           onChange={(e) => put(r.run, { ...now, datasets: e.target.value ? (JSON.parse(e.target.value) as string[]) : null })}
                         >
-                          <option value="">{r.datasets.length && !view.runs[r.run]?.datasets ? t('web.plan.runs.dataset_own', { datasets: listed(tr, r.datasets) }) : t('web.plan.runs.dataset_open')}</option>
+                          <option value="">{r.datasets.length && !view.runs[r.run]?.datasets
+                              ? t('web.plan.runs.dataset_own', { datasets: listed(tr, r.datasets) })
+                              : t(noDataset ? 'web.plan.runs.dataset_not_said' : 'web.plan.runs.dataset_as_run')}</option>
                           {sets.map((s) => (
                             <option key={s.join('\n')} value={JSON.stringify(s)}>{listed(tr, s)}</option>
                           ))}
@@ -124,9 +156,9 @@ export function RunItems({ ws, view, writes, disabled }: { ws: WorkspaceId; view
                       {now?.kind === 'none' && (
                         <input className="input" aria-label={t('web.plan.runs.why_aria', { run: r.run })} placeholder={t('web.plan.runs.why')} value={now.why} disabled={off} onChange={(e) => put(r.run, { ...now, why: e.target.value })} />
                       )}
-                      {now && r.run in changed && others(r).length > 0 && (
-                        <button type="button" className="btn btn-sm justify-self-start" disabled={off} onClick={() => setChanged((all) => ({ ...all, ...Object.fromEntries(others(r).map((o) => [o.run, now])) }))}>
-                          {t('web.plan.runs.same')}
+                      {same.length > 0 && (
+                        <button type="button" className="btn btn-sm justify-self-start text-left" disabled={off} onClick={() => setChanged((all) => ({ ...all, ...Object.fromEntries(same.map((rid) => [rid, now])) }))}>
+                          {t('web.plan.runs.same', { runs: someListed(tr, same) })}
                         </button>
                       )}
                     </div>

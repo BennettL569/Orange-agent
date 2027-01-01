@@ -2,7 +2,8 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { qk } from '../api/keys';
 import { createMockBackend } from '../mocks/backend';
-import { addResults, addRun, lockPlan } from '../test/plans';
+import { answerText } from '../lib/plan';
+import { addResults, addRun, lockPlan, PLAN } from '../test/plans';
 import { renderApp, requestsTo, WS_ID, wsPath } from '../test/renderApp';
 
 const evidencePosts = (backend: ReturnType<typeof createMockBackend>) =>
@@ -403,14 +404,15 @@ describe('experiment evidence with an experiment plan', () => {
     return backend;
   };
   const posts = (backend: ReturnType<typeof createMockBackend>) => requestsTo(backend, 'POST', /\/points\/P0006\/evidence$/).map((r) => r.body as Record<string, unknown>);
-  async function open(backend: ReturnType<typeof createMockBackend>) {
+  async function open(backend: ReturnType<typeof createMockBackend>, last: string | null = 'R0015') {
     const { user } = renderApp(wsPath('/points/P0006/plan'), { backend });
     await user.click(await screen.findByRole('button', { name: 'Record evidence…' }));
     const dialog = within(await screen.findByRole('dialog'));
     await dialog.findByLabelText('R0011');
+    if (last) await dialog.findByLabelText(last);
     return { user, dialog };
   }
-  const roles = (dialog: Awaited<ReturnType<typeof open>>['dialog']) => ['R0011', 'R0012', 'R0013', 'R0014', 'R0015'].map((id) => (dialog.getByLabelText(id) as HTMLSelectElement).value);
+  const roles = (dialog: Awaited<ReturnType<typeof open>>['dialog']) => ['R0011', 'R0012', 'R0013', 'R0014', 'R0015'].map((id) => (dialog.queryByLabelText(id) as HTMLSelectElement | null)?.value);
 
   it('fills in direction and roles from a planned comparison, and all of it can be changed', async () => {
     const backend = setup();
@@ -432,6 +434,76 @@ describe('experiment evidence with an experiment plan', () => {
     await user.selectOptions(dialog.getByLabelText('R0015'), 'method');
     expect(compare.value).toBe('');
     expect(roles(dialog)).toEqual(['method', 'method', 'baseline', 'baseline', 'method']);
+  });
+
+  it('takes the only planned metric with the comparison, and lets the user choose another value', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend, 'P0006', { metrics: [PLAN.metrics[0]!] });
+    addResults(backend, { accuracy: 'accuracy', memory: 'loss' });
+    const { user, dialog } = await open(backend, null);
+    const metric = dialog.getByLabelText('Metric') as HTMLSelectElement;
+    const direction = dialog.getByLabelText('Direction') as HTMLSelectElement;
+    const compare = dialog.getByLabelText('Compare with') as HTMLSelectElement;
+    await user.selectOptions(compare, 'CNN, Plate A');
+    expect([metric.value, direction.value]).toEqual(['accuracy', 'higher']);
+    await user.selectOptions(metric, 'loss');
+    // what the plan says about accuracy says nothing about loss; the runs are those of the comparison all the same
+    expect([metric.value, direction.value]).toEqual(['loss', '']);
+    expect(roles(dialog).slice(0, 4)).toEqual(['method', 'method', 'baseline', 'baseline']);
+    expect(compare.value).not.toBe('');
+    await user.selectOptions(direction, 'lower');
+    await user.selectOptions(metric, '');
+    expect(metric.value).toBe('');
+    await user.selectOptions(metric, 'accuracy');
+    expect([metric.value, direction.value]).toEqual(['accuracy', 'higher']);
+    // a value chosen first stays when a comparison is chosen
+    await user.selectOptions(compare, '');
+    await user.selectOptions(metric, 'loss');
+    await user.selectOptions(compare, 'CNN, Plate A');
+    expect(metric.value).toBe('loss');
+  });
+
+  it('takes the data split of the planned comparison', async () => {
+    const backend = setup();
+    const { ledger, plans } = backend.state;
+    for (const e of ledger.filter((x) => ['R0011', 'R0012', 'R0013', 'R0014'].includes(x.run_id) && x.name === 'memory')) {
+      e.split = 'val';
+      ledger.push({ ...e, id: `${e.id}t`, split: 'test' });
+    }
+    plans.plans.P0006!.values.memory = { values: [{ name: 'memory', split: 'test', dataset: null }], at: '2026-12-04T08:00:00Z' };
+    const { user, dialog } = await open(backend);
+    await user.selectOptions(dialog.getByLabelText('Compare with'), 'CNN, Plate A');
+    await user.selectOptions(dialog.getByLabelText('Metric'), 'memory');
+    expect((dialog.getByLabelText('Data split') as HTMLSelectElement).selectedOptions[0]!.text).toBe('test');
+    await waitFor(() => expect(posts(backend)).toHaveLength(1));
+    expect(posts(backend)[0]).toMatchObject({ metric: 'memory', split: 'test' });
+  });
+
+  it('shows no answer of the plan about another choice than the one on the page', async () => {
+    const backend = setup();
+    const { user, dialog } = await open(backend);
+    await user.selectOptions(dialog.getByLabelText('Compare with'), 'CNN, Plate A');
+    await user.selectOptions(dialog.getByLabelText('Metric'), 'memory');
+    await dialog.findByTestId('plan-answer-preregistered_metric');
+    await user.selectOptions(dialog.getByLabelText('Metric'), 'accuracy');
+    expect(dialog.queryByText(/^Passed, by the dates in run\.json/)).toBeNull();
+    await waitFor(() => expect(dialog.getAllByText(/^Passed, by the dates in run\.json/)).toHaveLength(2));
+  });
+
+  it('says whose answer counts, and which direction the plan has', () => {
+    const tr = { t: (key: string, params: object) => JSON.stringify([key, params]), label: (key: string) => key, formatDate: String, formatNumber: String } as unknown as Parameters<typeof answerText>[0];
+    const said = (reason: string, source: 'plan' | 'user', better: 'higher' | 'lower' = 'higher') => {
+      const answer = { answer: 'cannot_tell', reason, runs: [], version: 1, source };
+      const [key, params] = JSON.parse(answerText(tr, { metric: 'accuracy', better, plan: { answers: { preregistered_metric: answer } } } as unknown as Parameters<typeof answerText>[1], 'preregistered_metric')!) as [string, { planned: string }];
+      return [key, params.planned];
+    };
+    for (const reason of ['planned_before_runs', 'locked_after_runs', 'other_version']) {
+      expect(said(reason, 'plan')[0]).toBe(`plans.answer.${reason}`);
+      expect(said(reason, 'user')[0]).toBe(`plans.answer.${reason}_user`);
+    }
+    expect(said('start_unknown', 'user')[0]).toBe('plans.answer.start_unknown');
+    expect(said('direction_differs', 'user', 'higher')[1]).toBe('lower');
+    expect(said('direction_differs', 'user', 'lower')[1]).toBe('higher');
   });
 
   it('shows the answer of the plan in place of the question, before the preview', async () => {
@@ -526,6 +598,29 @@ describe('experiment evidence with an experiment plan', () => {
     expect(rows.getByText('Passed (your statement)')).toBeTruthy();
     expect(screen.getByTestId('evidence-note').textContent).toContain('What the experiment plan answers in the rigor checklist rests on the dates in run.json');
     expect(screen.queryByText(/Write an experiment plan before the next runs/)).toBeNull();
+  });
+
+  it('does not say that the plan vouches for a checklist that it could not answer', async () => {
+    const backend = setup();
+    const kept = backend.state.plans.plans.P0006!.versions[0]!;
+    const mine = { answer: 'cannot_tell' as const, reason: 'start_unknown', runs: [{ run: 'R0011', why: 'no_start' }], version: null, source: 'user' as const };
+    backend.state.plans.evidence.P0006 = {
+      version: 1, sha256: kept.sha256, locked_at: kept.locked_at,
+      answers: { preregistered_metric: mine, no_post_hoc_metric_swap: mine },
+      compared: { baselines: ['CNN'], baselines_planned: 1, datasets: ['Plate A'], datasets_planned: 1 },
+    };
+    const { user, dialog } = await open(backend);
+    await user.selectOptions(dialog.getByLabelText('Compare with'), 'CNN, Plate A');
+    await user.selectOptions(dialog.getByLabelText('Metric'), 'memory');
+    await user.click(dialog.getByRole('button', { name: 'Preview' }));
+    await dialog.findByTestId('evidence-preview');
+    await user.click(dialog.getByRole('button', { name: 'Record evidence' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await user.click(screen.getByRole('link', { name: /^← P0006/ }));
+    await screen.findByTestId('evidence-plan');
+    const note = screen.getByTestId('evidence-note').textContent!;
+    expect(note).not.toContain('What the experiment plan answers');
+    expect(note).toContain('rigor checklist');
   });
 
   it('suggests a plan in one muted line where there is none', async () => {

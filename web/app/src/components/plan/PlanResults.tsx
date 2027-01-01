@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router';
 import type { PlanComparison, PlanPage, WorkspaceId } from '@orange/sdk';
 import { usePointLedger } from '../../api/hooks';
@@ -20,6 +20,11 @@ export function PlanResults({ ws, view, writes, disabled }: { ws: WorkspaceId; v
   const runItems = useRef<HTMLDetailsElement>(null);
   const current = view.current!;
   const found = view.comparison;
+  const unsaid = found?.questions.some((q) => q.kind === 'run_not_said' || q.kind === 'dataset_not_said') ?? false;
+  // opens for a question and never closes by itself: a choice that is not saved must not go out of sight
+  useLayoutEffect(() => {
+    if (unsaid && runItems.current) runItems.current.open = true;
+  }, [unsaid]);
   const notes = [
     ...(current.file === 'ok' ? [] : [t(`plans.file.${current.file}`, { path: current.path })]),
     ...(view.claim_differs ? [t('plans.note.claim_differs')] : []),
@@ -33,7 +38,6 @@ export function PlanResults({ ws, view, writes, disabled }: { ws: WorkspaceId; v
   ));
   if (!found) return <>{warnings}</>;
 
-  const unsaid = found.questions.some((q) => q.kind === 'run_not_said' || q.kind === 'dataset_not_said');
   const aside = [
     ...(found.set_aside.length
       ? [t('plans.evidence.set_aside', { runs: runsText(tr, found.set_aside.map((r) => (r.why === 'before_plan' ? { run: r.run, why: r.why } : { run: r.run, why: 'set_aside', said: r.why, at: r.at }))) })]
@@ -45,14 +49,14 @@ export function PlanResults({ ws, view, writes, disabled }: { ws: WorkspaceId; v
     if (!box) return;
     box.open = true;
     box.scrollIntoView?.({ block: 'start' });
-    box.querySelector<HTMLElement>('select')?.focus();
+    (box.querySelector<HTMLElement>('select[data-open]') ?? box.querySelector<HTMLElement>('select'))?.focus();
   };
 
   return (
     <>
       {warnings}
       <Section title={t('web.plan.results.title')}>
-        <div className="grid gap-4 text-sm">
+        <div className="grid grid-cols-1 gap-4 text-sm">
           <p className="text-base font-medium" data-testid="plan-progress">{found.runs.length === 0 ? t('web.plan.results.none') : progressText(tr, found.got, found.wanted, found.to_run)}</p>
           {found.items.filter((i) => i.without_seed > 0).map((i) => (
             <p key={`${i.kind}-${i.name}-${i.dataset}`}>{t('plans.compare.no_seed', { item: valueText(tr, itemText(tr, i.kind, i.name), i.dataset), n: i.without_seed })}</p>
@@ -105,7 +109,7 @@ export function PlanResults({ ws, view, writes, disabled }: { ws: WorkspaceId; v
       </Section>
 
       {found.runs.length > 0 && (
-        <details ref={runItems} open={unsaid} className="card min-w-0 p-4 sm:p-5" id="runs" data-testid="plan-runs">
+        <details ref={runItems} className="card min-w-0 p-4 sm:p-5" id="runs" data-testid="plan-runs">
           <summary className="cursor-pointer font-serif text-lg">{t('web.plan.runs.title')}</summary>
           <div className="mt-3"><RunItems ws={ws} view={view} writes={writes} disabled={disabled} /></div>
         </details>

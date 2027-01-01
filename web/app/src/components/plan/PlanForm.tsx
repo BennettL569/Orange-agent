@@ -18,12 +18,18 @@ export function PlanForm({
   view,
   writes,
   refetch,
+  closed,
+  onUnsaved,
   onClose,
 }: {
   ws: WorkspaceId;
   view: PlanPage;
   writes: PlanWrites;
   refetch: () => Promise<PlanPage | undefined>;
+  /** The plan cannot be changed any more since the form was opened: archived, or the project can only be read. */
+  closed: boolean;
+  /** Whether the form holds text that is not saved. */
+  onUnsaved: (unsaved: boolean) => void;
   /** Back to the plan in force: locked, or the draft is discarded. */
   onClose: () => void;
 }) {
@@ -33,6 +39,9 @@ export function PlanForm({
   const errorText = useErrorText();
   const draft = usePlanDraft(view, writes);
   const { form, marks, save } = draft;
+  useEffect(() => {
+    onUnsaved(draft.dirty);
+  });
   const venueName = useVenueName(ws);
   const [fromCard] = useState(() => new Set(view.prefill_from));
   const [touched, setTouched] = useState<ReadonlySet<string>>(new Set());
@@ -43,6 +52,9 @@ export function PlanForm({
   const [failure, setFailure] = useState<unknown>(null);
   const ids = useId();
   const focusNext = useRef<string | null>(null);
+  /** Locks that were stopped by refused entries. */
+  const [refused, setRefused] = useState(0);
+  const formBox = useRef<HTMLFormElement>(null);
   const plan = planOf(form);
 
   useEffect(() => {
@@ -50,6 +62,10 @@ export function PlanForm({
     document.getElementById(`${ids}-${focusNext.current}`)?.focus();
     focusNext.current = null;
   });
+
+  useEffect(() => {
+    if (refused) formBox.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [refused]);
 
   // leaving the page saves first, and asks only when that failed
   const blocker = useBlocker(draft.dirty);
@@ -101,7 +117,7 @@ export function PlanForm({
   const lock = async () => {
     setFailure(null);
     const saved = await save();
-    if (!saved) return;
+    if (!saved) return setRefused(refused + 1);
     if (!saved.missing.length) return setLocking(true);
     const fields = saved.missing.map((path) => formField(form, path));
     draft.setMarks((now) => ({ ...now, ...Object.fromEntries(fields.map((f) => [f, { text: t('web.plan.form.needed'), needed: true }])) }));
@@ -208,7 +224,7 @@ export function PlanForm({
     <div className="grid grid-cols-1 gap-5">
       <CardBox ws={ws} view={view} hypothesis={form.hypothesis} />
       <Section title={t('web.plan.form.title')}>
-        <form className="grid min-w-0 gap-4" onSubmit={(e) => e.preventDefault()} onBlur={draft.left} data-testid="plan-form">
+        <form ref={formBox} className="grid min-w-0 gap-4" onSubmit={(e) => e.preventDefault()} onBlur={draft.left} data-testid="plan-form">
           {view.prefill_cut.length > 0 && <Note>{t('web.plan.form.cut', { fields: fieldsText(tr, view.prefill_cut) })}</Note>}
           {textField('hypothesis')}
           {rows('metrics', { top: t('web.plan.form.metrics_hint'), note: t('web.plan.form.metric_note') })}
@@ -243,7 +259,7 @@ export function PlanForm({
         <div className="mt-5 grid gap-3 border-t border-stone-200/70 pt-4 text-sm dark:border-stone-800">
           {countText(tr, plan) && <p data-testid="plan-count">{countText(tr, plan)}</p>}
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" className="btn btn-primary" onClick={() => void lock()} disabled={draft.state === 'saving' || conflict}>
+            <button type="button" className="btn btn-primary" onClick={() => void lock()} disabled={closed || conflict}>
               {t('web.plan.lock.button')}
             </button>
             {view.versions.length > 0 && (
@@ -252,7 +268,7 @@ export function PlanForm({
               </button>
             )}
             {view.draft && (
-              <button type="button" className="btn" onClick={() => setDiscarding(true)}>
+              <button type="button" className="btn" onClick={() => setDiscarding(true)} disabled={closed}>
                 {t('web.plan.discard.button')}
               </button>
             )}
@@ -284,6 +300,7 @@ export function PlanForm({
               </div>
             </div>
           )}
+          {closed && draft.dirty && !conflict && <p role="alert" className={`rounded-md border px-3 py-2 ${TONE_CLASSES.warning}`}>{t('web.plan.form.closed')}</p>}
           {failure !== null && <p role="alert" className={`rounded-md border px-3 py-2 ${TONE_CLASSES.danger}`}>{errorText(failure)}</p>}
         </div>
       </Section>

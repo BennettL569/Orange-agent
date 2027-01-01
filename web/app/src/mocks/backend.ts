@@ -521,6 +521,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     papers: () => state.papers,
     resultsState: () => results.state,
     wsId: fx.WS_ID,
+    planExperiment: plans.experiment,
     plan: plans.afterImport,
   });
 

@@ -46,6 +46,8 @@ export interface RunsMockDeps {
   /** The shared "Data & figures" state, so a run's data manifest matches the datasets page. */
   resultsState: () => { runsDataDiffers: string[]; manifest: { sha256: string | null } };
   wsId: string;
+  /** The experiment of the plan of a point. */
+  planExperiment: (point: string) => string | undefined;
   /** `plan` of an import answer: what the run is in the experiment plan of its point. */
   plan: (run: RunSummary) => ImportRunPlan | null;
 }
@@ -124,7 +126,8 @@ export function createRunsMock(deps: RunsMockDeps) {
       return error(409, 'run.already_imported', `these files were already imported as ${existingId}`, { run: existingId, experiment: existing?.experiment_id ?? 'E0001' });
     }
     if (body.mark === 'void') return error(422, 'validation_failed', 'a run cannot be imported as void', { fields: ['mark'] });
-    const eid = (body.experiment as string) || nextId('E', deps.experiments.map((e) => e.id));
+    const planned = body.point && !body.title ? deps.planExperiment(body.point as string) : undefined;
+    const eid = (body.experiment as string) || planned || nextId('E', deps.experiments.map((e) => e.id));
     let exp = deps.experiments.find((e) => e.id === eid);
     const created = !exp;
     if (!exp) {

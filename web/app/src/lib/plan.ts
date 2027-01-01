@@ -27,6 +27,9 @@ export const OPEN_ON_PLAN: readonly string[] = ['name_open', 'split_open', 'runs
 const OVERRULED: readonly string[] = ['planned_before_runs', ...NOTE_COUNTS];
 
 export const listed = ({ t }: Pick<Tr, 't'>, texts: readonly string[]) => texts.join(t('points.view.list_separator'));
+/** At most ten of them, and how many more there are. */
+export const someListed = (tr: Pick<Tr, 't'>, texts: readonly string[]) =>
+  listed(tr, [...texts.slice(0, MAX_NAMED), ...(texts.length > MAX_NAMED ? [tr.t('plans.compare.more', { n: texts.length - MAX_NAMED })] : [])]);
 /** For texts that hold commas themselves. */
 const parts = ({ t }: Pick<Tr, 't'>, texts: readonly string[]) => texts.join(t('plans.answer.runs_separator'));
 /** Sentences one after the other; Chinese needs no space between them. */

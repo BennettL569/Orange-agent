@@ -105,17 +105,25 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
   };
 
   /** A planned comparison fills in the direction, the data split and the role of each run; all of it can be changed. */
-  const choose = (nextWhere: string, nextMetric: string) => {
-    const here = pairs.filter((p) => whereOf(p) === nextWhere);
-    const name = pairs.find((p) => p.metric === nextMetric)?.planned_metric;
-    const pair = here.find((p) => p.metric === nextMetric) ?? here.find((p) => p.planned_metric === name) ?? (here.length === 1 ? here[0] : undefined);
-    setWhere(nextWhere);
+  const fillIn = (here: readonly PlanPair[], nextMetric: string, pair: PlanPair | undefined) => {
     changed(setMetric)(pair?.metric ?? nextMetric);
     setSplit(pair?.split ?? undefined);
     if (pair) setBetter(pair.better);
+    // the direction of a planned metric says nothing about another value
+    else if (nextMetric !== metric && pairs.some((p) => whereOf(p) === where && p.metric === metric)) setBetter('');
     // without a planned metric the roles are those of this comparison all the same
     const runs = pair ?? here[0];
     if (runs) setRoles(Object.fromEntries((['method', 'baseline', 'ablation'] as const).flatMap((role) => runs[role].map((run) => [run, role]))));
+  };
+  const compareWith = (next: string) => {
+    const here = pairs.filter((p) => whereOf(p) === next);
+    const name = pairs.find((p) => p.metric === metric)?.planned_metric;
+    setWhere(next);
+    fillIn(here, metric, here.find((p) => p.metric === metric) ?? here.find((p) => p.planned_metric === name) ?? (metric === '' && here.length === 1 ? here[0] : undefined));
+  };
+  const chooseMetric = (next: string) => {
+    const here = pairs.filter((p) => whereOf(p) === where);
+    fillIn(here, next, here.find((p) => p.metric === next));
   };
 
   const body = (): EvidenceRequest => ({
@@ -199,7 +207,7 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
           {pairs.length > 0 && (
             <div className="grid gap-1">
               <label className="label" htmlFor={`${id}-where`}>{t('web.point.evidence_record.compare_with')}</label>
-              <select id={`${id}-where`} className="input" aria-describedby={`${id}-where-hint`} value={where} onChange={(e) => choose(e.target.value, metric)}>
+              <select id={`${id}-where`} className="input" aria-describedby={`${id}-where-hint`} value={where} onChange={(e) => compareWith(e.target.value)}>
                 <option value="">{t('web.point.evidence_record.by_hand')}</option>
                 {[...new Map(pairs.map((p) => [whereOf(p), listed(tr, [p.planned_baseline, p.dataset])]))].map(([value, text]) => (
                   <option key={value} value={value}>
@@ -212,7 +220,7 @@ export function EvidenceDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
           )}
           <label className="grid gap-1">
             <span className="label">{t('web.point.evidence_record.metric')}</span>
-            <select className="input" value={metric} onChange={(e) => choose(where, e.target.value)}>
+            <select className="input" value={metric} onChange={(e) => chooseMetric(e.target.value)}>
               <option value="">—</option>
               {metrics.map((m) => (
                 <option key={m} value={m}>

@@ -260,7 +260,7 @@ export function createPlansMock({
 
     if (method === 'PUT' && !step) {
       const b = body as { plan: PlanContent | null; draft_seq: number };
-      const errors = b.plan && typeof b.plan.seeds === 'string' && b.plan.seeds !== 'none' ? [{ field: 'seeds', code: 'not_a_number' }] : [];
+      const errors = b.plan && typeof b.plan.seeds === 'string' && b.plan.seeds !== 'none' ? [{ field: 'seeds', code: 'seeds' }] : [];
       if (errors.length) return error(422, 'plan.invalid', 'the plan has invalid entries', { errors });
       const next = b.plan && JSON.stringify(b.plan) === JSON.stringify(k.versions.at(-1)?.plan) ? null : b.plan;
       if (JSON.stringify(next) === JSON.stringify(k.draft)) return view(p);
@@ -321,6 +321,8 @@ export function createPlansMock({
   return {
     handle,
     seq: (pid: string) => kept(pid).planSeq,
+    /** Where a run of the point goes when the import names no experiment and no title. */
+    experiment: (pid: string) => currentOf(pid)?.experiment_id,
     /** `plan` of an import answer. */
     afterImport: (run: RunSummary): ImportRunPlan | null => {
       const found = run.point_id ? compare(run.point_id) : null;

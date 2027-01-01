@@ -94,8 +94,8 @@ export function PointActions({
           toast.push({
             kind: 'success',
             message: t(`web.points.action_done.${action}`, { id: point.id }),
-            // the stage is planning now
-            ...(action === 'start_work' ? { action: { label: t('web.plan.status.write_link'), onClick: () => void navigate(`/w/${encodeURIComponent(ws)}/points/${point.id}/plan`) } } : {}),
+            // the stage is planning now; the page writes a plan or shows the one that is there
+            ...(action === 'start_work' ? { action: { label: t('web.point.evidence_record.open_plan'), onClick: () => void navigate(`/w/${encodeURIComponent(ws)}/points/${point.id}/plan`) } } : {}),
           });
           // after a select the server may start the fine assessment against the primary venue (plan D11a)
           const fine = action === 'select' ? updated?.fine_assessment : null;

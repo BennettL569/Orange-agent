@@ -570,7 +570,9 @@ describe('point detail: the experiment plan', () => {
   it('leads to the plan after the work was started, and says what goes when a point is deleted', async () => {
     const { user, router } = renderApp(wsPath('/points/P0006'));
     await user.click(await screen.findByRole('button', { name: /Start working on P0006/ }));
-    await user.click(await screen.findByRole('button', { name: 'Write an experiment plan' }));
+    // the plan may be locked already, so the message asks for none
+    expect(screen.queryByRole('button', { name: 'Write an experiment plan' })).toBeNull();
+    await user.click(await screen.findByRole('button', { name: 'Open the experiment plan' }));
     expect(router.state.location.pathname).toBe(wsPath('/points/P0006/plan'));
     await act(() => router.navigate(wsPath('/points/P0008')));
     await user.click(await screen.findByRole('button', { name: /Delete P0008 permanently/ }));

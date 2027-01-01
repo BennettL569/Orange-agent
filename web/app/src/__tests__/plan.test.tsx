@@ -1,9 +1,9 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { PlanContent } from '@orange/sdk';
+import type { OrangeEvent, PlanContent } from '@orange/sdk';
 import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
 import { createMockBackend, type MockBackend } from '../mocks/backend';
-import { addResults, addRun, lockPlan, PLAN } from '../test/plans';
+import { addResults, addRun, changeView, holdAnswer, lockPlan, PLAN } from '../test/plans';
 import { renderApp, requestsTo, wsPath } from '../test/renderApp';
 
 const PAGE = wsPath('/points/P0006/plan');
@@ -211,6 +211,31 @@ describe('experiment plan: the form', () => {
     expect(screen.queryByText(/invalid entries/)).toBeNull();
   });
 
+  it('goes to the entry that stops the lock, and says what to write', async () => {
+    const backend = createMockBackend();
+    draft(backend);
+    const { user } = renderApp(PAGE, { backend });
+    const seeds = await field('Random seeds per method and dataset');
+    await user.clear(seeds);
+    await user.type(seeds, 'three');
+    await user.click(button('Lock the plan…'));
+    await waitFor(() => expect(document.activeElement).toBe(seeds));
+    expect(document.getElementById(seeds.getAttribute('aria-describedby')!.split(' ').at(-1)!)!.textContent).toContain('Write a whole number from 1 to 100, or tick “No randomness”.');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    // and again, when nothing was corrected
+    button('Lock the plan…').focus();
+    await user.click(button('Lock the plan…'));
+    await waitFor(() => expect(document.activeElement).toBe(seeds));
+  });
+
+  it('says which texts of the card were too long for the form', async () => {
+    const backend = createMockBackend();
+    fullCard(backend);
+    changeView(backend, () => ({ prefill_cut: ['steps', 'stop'] }));
+    renderApp(PAGE, { backend });
+    expect((await screen.findByText(/^The card says more than fits here: /)).textContent).toMatch(/: .+, .+\.$/);
+  });
+
   it('offers the direction that a metric had before, and says so', async () => {
     const backend = createMockBackend();
     fullCard(backend);
@@ -319,6 +344,21 @@ describe('experiment plan: locking', () => {
     await waitFor(async () => expect(await text('plan-sheet')).toContain('v1'));
   });
 
+  it('locks nothing while the sheet is read again', async () => {
+    const backend = createMockBackend();
+    draft(backend);
+    const release = holdAnswer(backend, 'GET', PLAN_PATH, 2);
+    const { user, queryClient } = renderApp(PAGE, { backend });
+    await user.click(await screen.findByRole('button', { name: 'Lock the plan…' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    const lock = dialog.getByRole('button', { name: 'Lock version 1' }) as HTMLButtonElement;
+    await waitFor(() => expect(lock.disabled).toBe(false));
+    act(() => void queryClient.invalidateQueries());
+    await waitFor(() => expect(lock.disabled).toBe(true));
+    await act(async () => release());
+    await waitFor(() => expect(lock.disabled).toBe(false));
+  });
+
   it('locks nothing when the plan changed elsewhere, and keeps the dialog open', async () => {
     const backend = createMockBackend();
     draft(backend);
@@ -378,7 +418,7 @@ describe('experiment plan: the results', () => {
     expect(await text('plan-values')).toContain('accuracyaccChange');
   });
 
-  it('assigns all runs of an experiment at once, and sends them with one Save', async () => {
+  it('gives the runs of an experiment that nobody has named yet one answer at once, and sends them with one Save', async () => {
     const backend = createMockBackend();
     lockPlan(backend);
     for (const id of ['R0011', 'R0012', 'R0013']) addRun(backend, id, {}, { accuracy: 0.9, memory: 4 });
@@ -386,7 +426,7 @@ describe('experiment plan: the results', () => {
     expect(await text('plan-questions')).toContain('What are these runs in the plan: R0011, R0012, R0013?');
     expect(isOpen('plan-runs')).toBe(true);
     await user.selectOptions(screen.getByLabelText('What R0011 is in the plan'), 'Baseline: CNN');
-    await user.click(await within(screen.getByTestId('plan-run-R0011')).findByRole('button', { name: 'Same for all runs of this experiment' }));
+    await user.click(await within(screen.getByTestId('plan-run-R0011')).findByRole('button', { name: 'Same for R0012, R0013' }));
     await user.selectOptions(screen.getByLabelText('What R0013 is in the plan'), 'Not part of this plan');
     await user.type(screen.getByLabelText('Why R0013 is not part of the plan'), 'a pilot');
     expect(matches(backend)).toHaveLength(0);
@@ -395,6 +435,152 @@ describe('experiment plan: the results', () => {
     const cnn = { kind: 'baseline', name: 'CNN', datasets: null };
     expect(matches(backend)).toEqual([{ runs: { R0011: cnn, R0012: cnn, R0013: { kind: 'none', why: 'a pilot' } }, plan_seq: 7 }]);
     expect(screen.getByText(/^Set aside from the plan: R0013 .*a pilot/)).toBeTruthy();
+  });
+
+  it('never makes the other side of the comparison the same: it is in the same experiment', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend); // R0011, R0012: our method; R0013, R0014: CNN
+    for (const id of ['R0015', 'R0016']) addRun(backend, id, {}, { accuracy: 0.9, memory: 4 });
+    const { user } = renderApp(PAGE, { backend });
+    const row = (id: string) => within(screen.getByTestId(`plan-run-${id}`));
+    await user.selectOptions(await screen.findByLabelText('What R0015 is in the plan'), 'Baseline: CNN');
+    await user.click(await row('R0015').findByRole('button', { name: 'Same for R0016' }));
+    expect(row('R0015').queryByRole('button', { name: /^Same for/ })).toBeNull(); // done
+    // somebody corrects one run of our method: only the other one of our method was the same
+    await user.selectOptions(screen.getByLabelText('What R0011 is in the plan'), 'Baseline: CNN');
+    await user.selectOptions(screen.getByLabelText('What R0011 is in the plan'), 'Our method');
+    expect(row('R0011').queryByRole('button', { name: /^Same for/ })).toBeNull(); // R0012 is that already
+    await user.selectOptions(screen.getByLabelText('What R0011 is in the plan'), 'Not part of this plan');
+    expect(row('R0011').getByRole('button', { name: 'Same for R0012' })).toBeTruthy();
+    await user.click(button('Save'));
+    await waitFor(() => expect(matches(backend)).toHaveLength(1));
+    const cnn = { kind: 'baseline', name: 'CNN', datasets: null };
+    expect(matches(backend)[0]).toMatchObject({ runs: { R0015: cnn, R0016: cnn, R0011: { kind: 'none', why: '' } } });
+    expect(Object.keys((matches(backend)[0] as { runs: object }).runs)).toHaveLength(3);
+  });
+
+  it('asks which dataset a run used: not said, as the run says, or another than planned', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend, 'P0006', { datasets: [{ name: 'Plate A', note: '' }, { name: 'Plate B', note: '' }] });
+    addRun(backend, 'R0011', { role: 'method', dataset: 'Plate A' }, { accuracy: 0.9, memory: 4 });
+    addRun(backend, 'R0012', { role: 'method', dataset: 'Plate C' }, { accuracy: 0.9, memory: 4 });
+    for (const id of ['R0013', 'R0014']) addRun(backend, id, { role: 'method' }, { accuracy: 0.9, memory: 4 });
+    const { user } = renderApp(PAGE, { backend });
+    expect(await text('plan-questions')).toContain('Which dataset did these runs use: R0013, R0014?');
+    const dataset = (id: string) => screen.getByLabelText(`Dataset of ${id}`) as HTMLSelectElement;
+    const now = (id: string) => dataset(id).selectedOptions[0]!.text;
+    expect(now('R0011')).toBe('As the run says: Plate A');
+    expect(now('R0012')).toBe('Dataset: as the run says');
+    expect(screen.getByTestId('plan-run-R0012').textContent).toContain('Not counted (');
+    for (const id of ['R0013', 'R0014']) expect(now(id)).toBe('Dataset: not said');
+    // the question leads to the first run that is open
+    await user.click(screen.getByRole('button', { name: 'Say what they are' }));
+    expect(document.activeElement).toBe(dataset('R0013'));
+    await user.selectOptions(dataset('R0013'), 'Plate B');
+    await user.click(await within(screen.getByTestId('plan-run-R0013')).findByRole('button', { name: 'Same for R0014' })); // not R0011, which has one
+    await user.click(button('Save'));
+    const ours = { kind: 'method', name: '', datasets: ['Plate B'] };
+    await waitFor(() => expect(matches(backend)).toEqual([{ runs: { R0013: ours, R0014: ours }, plan_seq: 7 }]));
+    await waitFor(() => expect(now('R0013')).toBe('Plate B'));
+  });
+
+  it('leads to the run that is not said yet', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend);
+    addRun(backend, 'R0015', {}, { accuracy: 0.9 });
+    const { user } = renderApp(PAGE, { backend });
+    await user.click(await screen.findByRole('button', { name: 'Say what they are' }));
+    expect(document.activeElement).toBe(screen.getByLabelText('What R0015 is in the plan'));
+  });
+
+  it('takes the answer about a run back, but not what the run itself says', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend);
+    backend.state.plans.plans.P0006!.runs.R0011 = { kind: 'none', name: '', datasets: null, why: 'a pilot', at: '2026-12-04T08:00:00Z' };
+    const { user } = renderApp(PAGE, { backend });
+    const item = (id: string) => screen.getByLabelText(`What ${id} is in the plan`) as HTMLSelectElement;
+    await screen.findByTestId('plan-runs');
+    await user.selectOptions(item('R0012'), 'Baseline: CNN');
+    await user.selectOptions(item('R0012'), 'Not said');
+    expect(item('R0012').selectedOptions[0]!.text).toBe('Our method'); // its label
+    await user.selectOptions(item('R0011'), 'Not said');
+    await user.click(button('Save'));
+    await waitFor(() => expect(matches(backend)).toEqual([{ runs: { R0011: null }, plan_seq: 7 }]));
+    await waitFor(() => expect(item('R0011').selectedOptions[0]!.text).toBe('Our method'));
+  });
+
+  it('writes no answer about a run over one that was given in another window', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend);
+    addRun(backend, 'R0015', {}, { accuracy: 0.9 });
+    const { user } = renderApp(PAGE, { backend });
+    const item = () => screen.getByLabelText('What R0015 is in the plan') as HTMLSelectElement;
+    await screen.findByTestId('plan-questions');
+    await user.selectOptions(item(), 'Our method');
+    const theirs = { kind: 'none' as const, name: '', datasets: null, why: 'wrong learning rate', at: '2026-12-04T08:00:00Z' };
+    await act(async () => {
+      const plan = backend.state.plans.plans.P0006!;
+      plan.runs.R0015 = theirs;
+      plan.planSeq = 8;
+      backend.emit('plan.matched', 'P0006', {} as never, { kind: 'user', id: 'user' } as OrangeEvent['actor']);
+    });
+    await waitFor(() => expect(screen.queryByTestId('plan-questions')).toBeNull()); // the page has heard of it
+    expect(isOpen('plan-runs')).toBe(true); // and the choice is still in sight
+    await user.click(button('Save'));
+    expect((await screen.findByRole('alert')).textContent).toContain('so this was not saved. The page now shows what is there; please answer again.');
+    expect(backend.state.plans.plans.P0006!.runs.R0015).toEqual(theirs);
+    expect(item().selectedOptions[0]!.text).toBe('Not part of this plan');
+    expect((screen.getByLabelText('Why R0015 is not part of the plan') as HTMLInputElement).value).toBe('wrong learning rate');
+    // whoever answers now has seen it
+    await user.selectOptions(item(), 'Our method');
+    await user.click(button('Save'));
+    await waitFor(() => expect(backend.state.plans.plans.P0006!.runs.R0015).toMatchObject({ kind: 'method' }));
+  });
+
+  it('does not fall back to what it asked for before an answer was saved', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addRun(backend, 'R0011', {}, { accuracy: 0.9, memory: 4 });
+    const release = holdAnswer(backend, 'GET', PLAN_PATH, 2);
+    const { user, queryClient } = renderApp(PAGE, { backend });
+    await user.selectOptions(await screen.findByLabelText('What R0011 is in the plan'), 'Our method');
+    await waitFor(() => expect(backend.sources.size).toBe(1));
+    backend.sources.clear(); // an event would have it read again
+    act(() => void queryClient.invalidateQueries());
+    await waitFor(() => expect(requestsTo(backend, 'GET', PLAN_PATH)).toHaveLength(2));
+    await user.click(button('Save'));
+    await waitFor(() => expect(screen.queryByTestId('plan-questions')).toBeNull());
+    await act(async () => release());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(screen.queryByTestId('plan-questions')).toBeNull();
+  });
+
+  it('two answers of one page are no conflict, in whatever order they were begun and sent', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend, { accuracy: 'acc', memory: 'mem' });
+    const release = holdAnswer(backend, 'POST', /\/plan\/match$/);
+    const { user } = renderApp(PAGE, { backend });
+    await screen.findByTestId('plan-questions');
+    await waitFor(() => expect(backend.sources.size).toBe(1));
+    backend.sources.clear(); // no event tells the page what it changed itself
+    await user.selectOptions(screen.getByLabelText('What R0011 is in the plan'), 'Not part of this plan');
+    const none = screen.getAllByRole('button', { name: 'It was not measured' });
+    await user.click(none[0]!);
+    await user.click(none[1]!); // the first is still under way
+    await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))));
+    expect(matches(backend)).toHaveLength(1); // one after the other
+    await act(async () => release());
+    await waitFor(() => expect(matches(backend)).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByTestId('plan-questions')).toBeNull());
+    await user.click(button('Save'));
+    await waitFor(() => expect(backend.state.plans.plans.P0006!.runs.R0011).toMatchObject({ kind: 'none' }));
+    expect(backend.state.plans.plans.P0006!.values).toMatchObject({ accuracy: { values: 'not_measured' }, memory: { values: 'not_measured' } });
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('asks again when the plan changed before an answer was saved', async () => {
@@ -406,6 +592,83 @@ describe('experiment plan: the results', () => {
     backend.failNext('POST', /\/plan\/match$/, 409, 'conflict', 'the plan changed', {});
     await user.click(questions.getByRole('button', { name: 'It was not measured' }));
     expect((await questions.findByRole('alert')).textContent).toContain('please answer again');
+  });
+
+  const two = { metrics: [PLAN.metrics[0]!], datasets: [{ name: 'Plate A', note: '' }, { name: 'Plate B', note: '' }] };
+  const asked = (kind: 'name_open' | 'split_open', datasets: string[], values: { name: string; split: string | null }[]) => ({ questions: [{ kind, runs: ['R0011'], metric: 'accuracy', values, datasets }] });
+
+  it('asks for the value on one dataset and keeps what was said about the other', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend, 'P0006', two);
+    addResults(backend);
+    const before = { name: 'acc', split: null, dataset: 'Plate A' };
+    backend.state.plans.plans.P0006!.values.accuracy = { values: [before], at: '2026-12-04T08:00:00Z' };
+    backend.state.plans.comparison.P0006 = asked('name_open', ['Plate B'], [{ name: 'top1', split: null }]);
+    const { user } = renderApp(PAGE, { backend });
+    const box = within(await screen.findByTestId('plan-questions'));
+    expect((box.getByLabelText('Value 1 for accuracy') as HTMLSelectElement).selectedOptions[0]!.text).toBe('acc');
+    expect((box.getByLabelText('Dataset of value 1 for accuracy') as HTMLSelectElement).value).toBe('Plate A');
+    expect((box.getByLabelText('Dataset of value 2 for accuracy') as HTMLSelectElement).value).toBe('Plate B');
+    await user.selectOptions(box.getByLabelText('Value 2 for accuracy'), 'top1');
+    await user.click(box.getByRole('button', { name: 'Save the answer' }));
+    await waitFor(() => expect(matches(backend)).toEqual([{ values: { accuracy: [before, { name: 'top1', split: null, dataset: 'Plate B' }] }, plan_seq: 7 }]));
+  });
+
+  it('asks which data split is the planned one, and sends it', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend, 'P0006', two);
+    addResults(backend);
+    backend.state.plans.plans.P0006!.values.accuracy = { values: [{ name: 'acc', split: null, dataset: null }], at: '2026-12-04T08:00:00Z' };
+    backend.state.plans.comparison.P0006 = asked('split_open', ['Plate A', 'Plate B'], [{ name: 'acc', split: 'val' }, { name: 'acc', split: 'test' }]);
+    const { user } = renderApp(PAGE, { backend });
+    const box = within(await screen.findByTestId('plan-questions'));
+    const value = box.getByLabelText('Value 1 for accuracy') as HTMLSelectElement;
+    expect([...value.options].map((o) => o.text)).toEqual(['Choose a value', 'acc (val)', 'acc (test)']);
+    expect(value.value).toBe(''); // "acc" alone is what the question is about
+    await user.selectOptions(value, 'acc (test)');
+    await user.click(box.getByRole('button', { name: 'Save the answer' }));
+    await waitFor(() => expect(matches(backend)).toEqual([{ values: { accuracy: [{ name: 'acc', split: 'test', dataset: null }] }, plan_seq: 7 }]));
+  });
+
+  it('says what a reader of the plan and its results has to know', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend);
+    backend.state.plans.plans.P0006!.verdict = { version: 1, verdict: 'reached', note: '', at: '2026-12-04T08:00:00Z' };
+    changeView(backend, (view) => ({
+      claim_differs: true,
+      current: { ...view.current!, file: 'changed' },
+      versions: [...view.versions, { ...view.versions[0]!, version: 2, clock_back: true }],
+      comparison: { ...view.comparison!, items: view.comparison!.items.map((i, n) => ({ ...i, without_seed: n === 1 ? 2 : 0 })) },
+    }));
+    const { user } = renderApp(PAGE, { backend });
+    for (const note of [/^The card has another hypothesis or method/, /contract\.yaml was changed by hand/, /^The dates of the versions do not rise/, /^CNN \(Plate A\): 2 runs have no single known seed\./]) expect(await screen.findByText(note)).toBeTruthy();
+    // a verdict on version 1 has to be given again for version 2
+    const verdict = within(screen.getByTestId('plan-verdict'));
+    expect(verdict.getByText('You gave it for an earlier version: Reached (version 1).')).toBeTruthy();
+    await user.click(verdict.getByRole('button', { name: 'Save the verdict' }));
+    await waitFor(() => expect(requestsTo(backend, 'POST', /\/plan\/verdict$/)).toHaveLength(1));
+  });
+
+  it('says nothing of that where there is nothing to say', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend);
+    renderApp(PAGE, { backend });
+    await screen.findByTestId('plan-numbers');
+    for (const note of [/^The card has another hypothesis/, /changed by hand/, /^The dates of the versions/, /no single known seed/, /^You gave it for an earlier version/]) expect(screen.queryByText(note)).toBeNull();
+  });
+
+  it('lets a wide table scroll in its box: no grid around it grows with it', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    addResults(backend);
+    renderApp(PAGE, { backend });
+    for (const id of ['plan-numbers', 'plan-runs']) {
+      let el = (await screen.findByTestId(id)).querySelector('table')!.parentElement!;
+      expect(el.className).toContain('overflow-x-auto');
+      for (; el.id !== 'main'; el = el.parentElement!) if (el.classList.contains('grid')) expect(el.className).toMatch(/grid-cols-1/);
+    }
   });
 
   it('shows a start without a time zone as it stands in run.json', async () => {

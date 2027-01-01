@@ -111,6 +111,7 @@
   "web.runs.import.open_existing": "Open {run}",
   "web.runs.import.second_copy": "Import a second copy anyway",
   "web.runs.import.done": "Imported as {id}.",
+  "web.runs.import.into": "Experiment: {experiment}",
   "web.runs.import.open_run": "Open run {id}",
   "web.runs.import.another": "Import another",
   "web.runs.import.plan.item": "In the experiment plan: {item}.",

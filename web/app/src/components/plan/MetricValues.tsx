@@ -67,7 +67,7 @@ export function MetricValues({
       options.set(value, valueText(tr, name, split));
     }
 
-  const send = (values: PlanValue[] | 'not_measured' | null) => void change.run(() => writes.match({ values: { [metric]: values } })).then((done) => done && onSaved?.());
+  const send = (values: PlanValue[] | 'not_measured' | null) => void change.run(() => writes.match({ values: { [metric]: values } }, view.plan_seq)).then((done) => done && onSaved?.());
   const chosen = rows.filter((r) => r.value !== '');
   const put = (n: number, next: Partial<Row>) => setRows(rows.map((r, i) => (i === n ? { ...r, ...next } : r)));
   const off = disabled || change.busy;

@@ -51,13 +51,16 @@ export function ImportRunDialog({ ws, point: preset = '', onClose }: { ws: strin
       }),
     );
 
+  /** Without a title the server would take the experiment of the plan; whoever asked for a new one gets the name it gives otherwise. */
+  const newTitle = () => title.trim() || (chosen === '' ? path.trim().split(/[\\/]/).filter(Boolean).at(-1) : undefined);
+
   const submit = (allowDuplicate: boolean) => {
     if (readOnly || !path.trim()) return;
     importRun.mutate(
       {
         path: path.trim(),
         experiment: experiment || undefined,
-        title: experiment ? undefined : title.trim() || undefined,
+        title: experiment ? undefined : newTitle(),
         point: point || undefined,
         backend: backend || undefined,
         labels: parseLabels(),
@@ -121,6 +124,7 @@ export function ImportRunDialog({ ws, point: preset = '', onClose }: { ws: strin
         <p className={`mb-3 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.success}`} data-testid="import-done">
           {t('web.runs.import.done', { id: result.run.id })}
         </p>
+        <p className="mb-3 text-sm">{t('web.runs.import.into', { experiment: `${result.experiment.id} · ${result.experiment.title}` })}</p>
         {result.plan && <AfterImport plan={result.plan} to={`${base}/points/${result.run.point_id}/plan`} onLeave={onClose} />}
         {result.warnings.length > 0 && (
           <div data-testid="import-warnings">

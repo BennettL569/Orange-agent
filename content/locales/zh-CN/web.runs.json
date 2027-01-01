@@ -111,6 +111,7 @@
   "web.runs.import.open_existing": "打开 {run}",
   "web.runs.import.second_copy": "仍然导入第二份副本",
   "web.runs.import.done": "已导入为 {id}。",
+  "web.runs.import.into": "所属实验：{experiment}",
   "web.runs.import.open_run": "打开运行 {id}",
   "web.runs.import.another": "再导入一个",
   "web.runs.import.plan.item": "在实验计划书中：{item}。",

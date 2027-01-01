@@ -46,6 +46,33 @@ describe('auth bootstrap', () => {
     renderApp('/', { backend });
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Not signed in' })).toBeTruthy());
   });
+
+  it('goes on with the page after the next sign-in, and reads it again', async () => {
+    const userEvent = (await import('@testing-library/user-event')).default;
+    const backend = createMockBackend();
+    backend.failNext('GET', /^\/workspaces$/, 401, 'auth.required', 'No session');
+    renderApp('/', { backend });
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'I signed in again — go on' }));
+    expect(await screen.findByRole('heading', { name: 'Workspaces' })).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Not signed in' })).toBeNull());
+    expect(await screen.findByRole('link', { name: /Neural operators/ })).toBeTruthy();
+  });
+
+  it('can be used again after a sign-out and the next sign-in', async () => {
+    const userEvent = (await import('@testing-library/user-event')).default;
+    const { backend } = renderApp('/');
+    const user = userEvent.setup();
+    await screen.findByRole('heading', { name: 'Workspaces' });
+    for (let n = 0; n < 2; n += 1) {
+      await user.click(await screen.findByTestId('sign-out'));
+      const goOn = await screen.findByRole('button', { name: 'I signed in again — go on' });
+      await user.click(goOn);
+      expect((await screen.findByRole('alert')).textContent).toMatch(/^This browser is not signed in yet\./);
+      await backend.fetch('/api/auth/session', { method: 'POST', body: JSON.stringify({ code: 'new' }), headers: { 'X-Orange-Client': 'web' } });
+      await user.click(goOn);
+      expect(await screen.findByRole('heading', { name: 'Workspaces' })).toBeTruthy();
+    }
+  });
 });
 
 describe('auth bootstrap with the browser router (production wiring)', () => {

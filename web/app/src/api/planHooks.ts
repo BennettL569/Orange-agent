@@ -41,11 +41,16 @@ export function usePlanWrites(ws: WorkspaceId, pid: string) {
   const qc = useQueryClient();
   return useMemo(() => {
     let last: Promise<unknown> = Promise.resolve();
+    /** What `plan_seq` became by answers of this page: one that was begun before another of them is no conflict. */
+    const own = new Map<number, number>();
     const enqueue = (write: () => Promise<PlanPage>): Promise<PlanPage> => {
       const task = last.then(async () => {
         const view = await write().catch((error: unknown) => {
           // somebody else was first: show what is there now
-          if (isApiError(error) && error.isConflict) void qc.invalidateQueries({ queryKey: qk.plan(ws, pid) });
+          if (isApiError(error) && error.isConflict) {
+            own.clear();
+            void qc.invalidateQueries({ queryKey: qk.plan(ws, pid) });
+          }
           throw error;
         });
         // a view that was asked for before this change must not land after it
@@ -58,15 +63,21 @@ export function usePlanWrites(ws: WorkspaceId, pid: string) {
       last = task.catch(() => undefined);
       return task;
     };
-    /** The number of the view on the page when this change is its turn. */
-    const planSeq = () => qc.getQueryData<PlanPage>(qk.planView(ws, pid))?.plan_seq ?? 0;
     return {
       /** `seq`: the number of the draft that `plan` was written from. */
       save: (plan: PlanContent | null, seq: () => number) => enqueue(() => client.savePlan(ws, pid, { plan, draft_seq: seq() })),
       /** Locks what `view` stands for, or conflicts. */
       lock: (view: PlanPage, body: { reason: string; count_earlier_runs: boolean }) =>
         enqueue(() => client.lockPlan(ws, pid, { ...body, draft_seq: view.draft_seq, plan_seq: view.plan_seq })),
-      match: (body: Omit<MatchPlanRequest, 'plan_seq'>) => enqueue(() => client.matchPlan(ws, pid, { ...body, plan_seq: planSeq() })),
+      /** `seq`: the `plan_seq` of the view that the answer was written from. */
+      match: (body: Omit<MatchPlanRequest, 'plan_seq'>, seq: number) =>
+        enqueue(async () => {
+          let from = seq;
+          for (let next = own.get(from); next !== undefined; next = own.get(from)) from = next;
+          const view = await client.matchPlan(ws, pid, { ...body, plan_seq: from });
+          if (view.plan_seq !== from) own.set(from, view.plan_seq);
+          return view;
+        }),
       judge: (body: PlanVerdictRequest) => enqueue(() => client.judgePlan(ws, pid, body)),
     };
   }, [client, qc, ws, pid]);

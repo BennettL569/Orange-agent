@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router';
+import { Link, useLocation, useParams, useSearchParams } from 'react-router';
 import type { PlanPage, ResearchPoint, WorkspaceId } from '@orange/sdk';
 import { usePoint, usePointAction } from '../api/hooks';
 import { usePlan, usePlanWrites } from '../api/planHooks';
@@ -44,7 +44,11 @@ function Plan({ ws, point: p, view, refetch }: { ws: WorkspaceId; point: Researc
   const asked = params.get('version');
   const old = asked !== null && Number(asked) !== view.current?.version ? asked : null;
   const mayWrite = !view.archived && !readOnly;
-  const writing = old === null && mayWrite && (view.current === null || params.has('edit'));
+  const due = mayWrite && (view.current === null || params.has('edit'));
+  /** Where the form holds text that is not saved: it stays there, whatever is done to the plan elsewhere, until the user goes on. */
+  const { key } = useLocation();
+  const [held, setHeld] = useState<string | null>(null);
+  const writing = old === null && (due || held === key);
 
   return (
     <article aria-labelledby="plan-title" className="grid grid-cols-1 gap-5">
@@ -69,7 +73,7 @@ function Plan({ ws, point: p, view, refetch }: { ws: WorkspaceId; point: Researc
           <EmptyState>{t('web.plan.versions.unknown', { version: old })}</EmptyState>
         )
       ) : writing ? (
-        <PlanForm ws={ws} view={view} writes={writes} refetch={refetch} onClose={() => setParams({}, { replace: true })} />
+        <PlanForm ws={ws} view={view} writes={writes} refetch={refetch} closed={!mayWrite} onUnsaved={(unsaved) => (unsaved ? setHeld(key) : due && setHeld(null))} onClose={() => setParams({}, { replace: true })} />
       ) : view.current ? (
         <Locked ws={ws} point={p} view={view} writes={writes} base={`${base}/plan`} onEdit={() => setParams({ edit: '1' })} />
       ) : view.draft ? (

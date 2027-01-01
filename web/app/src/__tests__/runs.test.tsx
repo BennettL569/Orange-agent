@@ -234,6 +234,32 @@ describe('Experiments page: import for an experiment plan', () => {
     for (const body of sent) expect(body).toMatchObject({ point: 'P0006', experiment: 'E0001', labels: { role: 'method' } });
   });
 
+  it('makes the new experiment that the user asked for, and names it', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    const { user } = renderApp(wsPath('/runs?point=P0006'), { backend });
+    await user.click(await screen.findByRole('button', { name: 'Import results…' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Import results' }));
+    const experiment = dialog.getByLabelText('Experiment') as HTMLSelectElement;
+    await waitFor(() => expect(experiment.value).toBe('E0001'));
+    await user.selectOptions(experiment, '');
+    await user.type(dialog.getByLabelText(pathLabel), '/home/me/links/extra-run/');
+    await user.type(dialog.getByLabelText(/^Labels/), 'role=method');
+    await user.click(dialog.getByRole('button', { name: 'Import' }));
+    await dialog.findByTestId('import-plan');
+    const made = backend.state.experiments.at(-1)!;
+    expect(made).toMatchObject({ title: 'extra-run', point_id: 'P0006' });
+    expect(backend.state.runs.filter((r) => r.experiment_id === made.id)).toHaveLength(1);
+    expect(dialog.getByText(`Experiment: ${made.id} · extra-run`)).toBeTruthy();
+    // the title that the user writes counts
+    await user.click(dialog.getByRole('button', { name: 'Import another' }));
+    await user.selectOptions(dialog.getByLabelText('Experiment'), '');
+    await user.type(dialog.getByLabelText('Title of the new experiment'), 'Extra runs');
+    await user.type(dialog.getByLabelText(pathLabel), '/home/me/links/b');
+    await user.click(dialog.getByRole('button', { name: 'Import' }));
+    await dialog.findByText(/^Experiment: .*Extra runs$/);
+  });
+
   it('puts the next folders of a new experiment into that experiment', async () => {
     const { user, backend } = renderApp(wsPath('/runs'));
     await user.click(await screen.findByRole('button', { name: 'Import results…' }));

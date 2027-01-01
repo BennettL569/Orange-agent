@@ -1,8 +1,9 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { isApiError, subscribeEvents, type ConnectionState, type WorkspaceId, type WorkspaceSummary } from '@orange/sdk';
 import { useSummary } from '../api/hooks';
 import { qk } from '../api/keys';
+import { authStore } from '../auth/authStore';
 import { useT } from '../i18n/useT';
 import { useServices } from '../services';
 import { applyEvent } from './applyEvent';
@@ -17,6 +18,7 @@ const LiveContext = createContext<ConnectionState>('closed');
  * - A seq gap (missed or unknown event type) or a re-open without a known seq refetches the workspace.
  * - When the browser closes the stream (EventSource hides the status) refetching the summary probes
  *   both an expired session (401 → auth gate) and a removed / missing workspace (404 → layout panel).
+ *   After the next sign-in a new stream opens.
  */
 export function WorkspaceLive({ ws, children }: { ws: WorkspaceId; children: ReactNode }) {
   const { client, eventSource } = useServices();
@@ -24,6 +26,7 @@ export function WorkspaceLive({ ws, children }: { ws: WorkspaceId; children: Rea
   const [state, setState] = useState<ConnectionState>('connecting');
   const summary = useSummary(ws);
   const notFound = summary.isError && isApiError(summary.error) && summary.error.code === 'workspace.not_found';
+  const session = useSyncExternalStore(authStore.subscribe, () => authStore.session);
   const ready = (summary.isSuccess || summary.isError) && !notFound;
 
   useEffect(() => {
@@ -54,7 +57,7 @@ export function WorkspaceLive({ ws, children }: { ws: WorkspaceId; children: Rea
       setState('closed');
     }
     return () => sub?.close();
-  }, [ws, ready, client, eventSource, qc]);
+  }, [ws, ready, client, eventSource, qc, session]);
 
   return <LiveContext.Provider value={state}>{children}</LiveContext.Provider>;
 }
