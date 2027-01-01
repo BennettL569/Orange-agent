@@ -652,6 +652,15 @@ def test_the_label_of_an_item_is_in_its_paragraph(tmp_path: Path, environment: s
     assert not warned(warnings, "text_missing")
 
 
+def test_an_environment_begun_in_an_undecided_branch_ends_with_its_group(tmp_path: Path) -> None:
+    warnings, text, _, _ = exported(
+        tmp_path,
+        "{\\ifnum\\value{page}>3 \\begin{center}\\fi one} two\n\n\\bgroup\\ifnum\\value{page}>3 \\begin{quote}\\fi three\\egroup\n",
+    )
+    assert all(word in text for word in ("one", "two", "three"))
+    assert len(warned(warnings, "condition_undecided")) == 2
+
+
 def test_horizontal_space_keeps_words_apart(tmp_path: Path) -> None:
     body = (
         "\\textbf{Complexity.}\\quad The cost.\n\n$x$,\\qquad where.\n\nOne\\hspace{1em}Two, "

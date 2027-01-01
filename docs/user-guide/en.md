@@ -2270,8 +2270,9 @@ orange paper export-word W1 --reference-doc ~/templates/my.docx
   optional argument first (`o m`) is **left out with its text**: write such a place out, or check it in the PDF.
 - **Conditions.** Orange follows switches (`\newif`, `\newboolean`, `\newbool`, `\newtoggle`), also those your template's main file
   sets, `\unless`, `\ifx`, and tests of a text (`\ifthenelse{\equal{…}{…}}`, `\ifblank`, `\ifdef`, …). It cannot decide a condition on a number (`\ifnum`,
-  `\ifthenelse{\value{…}>1}`), a switch of your venue's class (`\ifanonymous`), or a switch that is set inside a command it does not know (`\AtBeginDocument{…}` in a section), a formula, a `[…]` or the format of a table column.
-  Nor can it decide a switch of your template that another file of the template may set differently, or that the main file sets with `\let`, `\csname` or a macro of its own. Then **Word shows both texts, also the one the PDF hides**, and
+  `\ifthenelse{\value{…}>1}`), a switch of your venue's class (`\ifanonymous`), a switch that is set inside a command it does not know (`\AtBeginDocument{…}` in a section), a formula, a `[…]` or the format of a table column,
+  or one whose name such a command gets (`\pgfkeys{/my/anon=true}`). Nor can it decide a switch of your template that another file of the template may set differently, or that the main file sets with `\let`, `\csname`, `\pgfkeys` or a macro of its own that takes the value as an argument,
+  or a test of a macro whose text is not certain: one of the template, one made with `\DeclareRobustCommand`, or one that was redefined where Orange cannot decide or follow it. Then **Word shows both texts, also the one the PDF hides**, and
   a macro defined in both has its last meaning. For `\ifdefined` with a command of a package it assumes an answer and shows one text. Each of these places has a report entry that names the condition (`condition_undecided`): **before you send an anonymous version, look at each of them.**
 - **Numbers and references.** Figures, tables, equations, theorems, sections, items, sub-figures,
   algorithms and listings are numbered as in LaTeX, including `\setcounter`, `\renewcommand{\thetable}{S\arabic{table}}`,

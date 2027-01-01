@@ -17,6 +17,7 @@ from bisect import bisect, bisect_left, bisect_right
 from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import partial
+from operator import attrgetter
 
 from orange_core.i18n import t
 from orange_core.papers.build import MAIN_FILE, BuildIssue, Prepared, render_main
@@ -831,7 +832,8 @@ def _environments(paper: Paper) -> None:
 
 
 def _caption_owner(envs: list[Env], offset: int) -> Env | None:
-    return next((e for e in reversed(envs) if e.holds(offset) and (e.name in FLOATS or e.name in SUBFLOATS | LONGTABLES)), None)
+    before = envs[: bisect(envs, offset, key=attrgetter("start"))]
+    return next((e for e in reversed(before) if e.holds(offset) and (e.name in FLOATS or e.name in SUBFLOATS | LONGTABLES)), None)
 
 
 def _captions(paper: Paper) -> None:
@@ -897,9 +899,10 @@ def _captions_below(paper: Paper) -> None:
     """pandoc takes the last caption in a figure for that of the figure: it has to stand behind those of its parts."""
     text, edits = paper.text, []
     envs = environments(text)
+    parts = [e.start for e in envs if e.name in SUBFLOATS]
     for call in calls(text, _CAPTIONS):
         owner = _caption_owner(envs, call.start)
-        if owner is not None and owner.name == "figure" and any(e.name in SUBFLOATS and call.start < e.start < owner.end for e in envs):
+        if owner is not None and owner.name == "figure" and any(call.start < part < owner.end for part in parts):
             end = (_label_after(text, call.end) or [call])[0].end
             edits += [(call.start, end, ""), (owner.body_end, owner.body_end, paper.source.part(call.start, end))]
     paper.edit(edits)
@@ -1331,7 +1334,6 @@ def _anchors(paper: Paper) -> None:
         owner = _caption_owner(envs, call.start)
         if owner is not None:
             captions.setdefault(owner.start, []).append(call)
-    titles = [call.args[2] for found in captions.values() for call in found]
     floats = [e for e in envs if e.name in FLOATS or e.name in SUBFLOATS or e.start in captions]
     targets = _targets(text)
     offsets, formulas = [target.start for target in targets], {}  # a label in a formula -> where the formula starts
@@ -1347,7 +1349,7 @@ def _anchors(paper: Paper) -> None:
         if (at := formulas.get(label.start)) is not None:
             edits += [(label.start, label.end, ""), (at, at, _anchor(label))]
             continue
-        if not around or any(a.start < label.start < a.end for a in titles):
+        if not around or any(c.args[2].start < label.start < c.args[2].end for e in around for c in captions.get(e.start, ())):
             edits.append((label.start, label.end, _anchor(label)))
             continue
         own = next((captions[e.start] for e in around if e.start in captions), None)

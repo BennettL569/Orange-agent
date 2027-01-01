@@ -472,16 +472,19 @@ def math_mask(text: str) -> bytearray:
 
 def is_inside(before: str) -> bool:
     r"""Whether a formula or the ``[..]`` of a command is open at the end of ``before``, a paragraph."""
-    formula, around = "", ""  # the formula that is open, and what was open where it began
+    formulas: list[tuple[str, str]] = []  # those that are open, one in the \text of the other: how each began, and what was open there
     open_, after = "", 0  # "[", "{" for a group that is an argument and "(" for another one; where the last command with its arguments ends
     for found in _INSIDE_TOKEN.finditer(before):
         token, env = found[0], found["env"]
         follows = after > 0 and not before[after : found.start()].strip(" \t")
         if env or token[0] == "$" or token in ("\\(", "\\)", "\\[", "\\]"):
-            if formula == "":
-                formula, around = token if env is None else env if env in _MATH_ENVS and found["edge"] == "begin" else "", open_
+            formula, around = formulas[-1] if formulas else ("", "")
+            if formula == "" or len(open_.replace("[", "")) > len(around.replace("[", "")):
+                if env is None or (env in _MATH_ENVS and found["edge"] == "begin"):
+                    formulas.append((env or token, open_))
             elif token == {"\\(": "\\)", "\\[": "\\]"}.get(formula, formula) or (env == formula and found["edge"] == "end"):
-                formula, open_ = "", around  # [0,1) in it opened nothing
+                formulas.pop()
+                open_ = around  # [0,1) in it opened nothing
             after = found.end() if env else 0
         elif token == "{" or (token == "[" and follows):
             open_ += token if follows else "("
@@ -491,7 +494,7 @@ def is_inside(before: str) -> bool:
             open_, after = open_[:-1], found.end()
         elif token[1:2].isalpha():
             after = found.end()
-    return formula != "" or "[" in open_
+    return bool(formulas) or "[" in open_
 
 
 def in_formula(box: str) -> str:

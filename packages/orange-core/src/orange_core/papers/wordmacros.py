@@ -24,7 +24,7 @@ import re
 import sys
 from bisect import bisect_right
 from collections.abc import Callable, Container, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 
 from orange_core.papers.texscan import read_group, skip_space
@@ -119,7 +119,7 @@ _STOP = "\U000dfffe"  # between a control word that ends a body and a space of t
 _COMPARED = re.compile(rf"{_STOP}*(\\(?:[A-Za-z]+|.)|\s+|[^\s\\])", re.S)  # a token that \ifx looks at
 _LINE_START = re.compile(r"(?:^|\n)[ \t]*$")
 _WIDE = "[\u2e80-\u9fff\uff00-\uff60—…]"
-_TOKEN = re.compile(r"\\([A-Za-z]+)|\\.|[{}&]|" + _LEAVE + "|" + _STOP, re.S)
+_TOKEN = re.compile(r"\\([A-Za-z]+)|\\.|[{}&]|" + PRIVATE.pattern, re.S)  # the last two of the private ones are _STOP and _LEAVE
 _WORD = re.compile(r"\\([A-Za-z]+)")
 _IF = re.compile(r"\\(if(?!f(?![A-Za-z]))[A-Za-z]+)")  # \ifshort of a class, not \iff
 _OWN_IF = re.compile(r"\\(?:" + "|".join(DEFINERS) + r")\s*\*?\s*\{?\s*\\(if[A-Za-z]+)")  # a macro with the name of a condition
@@ -128,6 +128,13 @@ _NAMED = {"newif": 1, "ifdefined": 1, "ifdef": 1, "ifundef": 1, "ifx": 2}  # so 
 _ONE_NAMED = re.compile(r"\s*\{?\s*(?:\\(?:[A-Za-z]+|.)|#\d|[^\\])?", re.S)
 _ASKS = re.compile(r"\\(?:ifdefined|undefined|ifdef|ifundef)(?![A-Za-z])")  # whether a name is free
 _AFTER_WORD = re.compile(r"[ \t]*(?:\n(?![ \t]*\n)[ \t]*)?")  # what TeX skips after a control word
+# what stands in the braces of these is the name of something else, or known here; with those Orange handles, no other command may set a switch of that name
+_NAMES = frozenset(
+    "eqref pageref cref autoref input include includegraphics documentclass LoadClass usepackage RequirePackage PassOptionsToPackage PassOptionsToClass DeclareOption "
+    "ExecuteOptions chapter date bibliography bibliographystyle pagestyle thispagestyle newcounter setcounter addtocounter newtheorem boolean ifbool notbool iftoggle nottoggle".split()
+)  # fmt: skip
+_COMMAND = re.compile(r"\\([A-Za-z@]+)\*?")
+_ALONE = re.compile(r"(?:^|[,=/]\s*\{?)\s*([A-Za-z]+)(?=\s*\}?\s*(?:$|[,=/]))")  # a word that is an argument, or a key or a value in one
 _OF_TEX = frozenset({"glyphtounicode"})  # what a main file reads that no template brings and that sets no switch
 _MAX_NESTING = 60
 _MAX_INSERTED = 1_000_000
@@ -221,14 +228,18 @@ def _joined(pieces: list[str], space: str = "") -> str:
     return out
 
 
-def _branches(text: str, names: Container[str], start: int = 0, end: int = sys.maxsize) -> Iterator[re.Match[str]]:
-    r"""The words of ``text`` that open (those of ``names``), divide or end a condition."""
+def _branches(text: str, names: Container[str], start: int = 0, end: int = sys.maxsize, skipped: Callable[[str], bool] | None = None) -> Iterator[re.Match[str]]:
+    r"""The words of ``text`` that open (those of ``names``), divide or end a condition. ``skipped``: of a branch TeX passes over, whether a word that is only
+    named (``\ifdefined\ifb``) is a condition there: it opens one, too."""
     while (word := _TOKEN.search(text, start, end)) is not None:
         start = word.end()
         if word[1] in names or word[1] in ("else", "or", "fi"):
             yield word
         for _ in range(_NAMED.get(word[1], 0)):
-            start = _ONE_NAMED.match(text, start).end()  # type: ignore[union-attr]
+            after = _ONE_NAMED.match(text, start).end()  # type: ignore[union-attr]
+            if skipped and (named := _WORD.search(text, start, after)) is not None and skipped(named[1]):
+                yield named
+            start = after
 
 
 def _taken(text: str, i: int, count: int) -> tuple[list[str], int] | None:
@@ -244,9 +255,6 @@ def _taken(text: str, i: int, count: int) -> tuple[list[str], int] | None:
         out.append(token[0] if group is None else group[0])  # type: ignore[index]
         i = token.end() if group is None else group[1]  # type: ignore[union-attr]
     return out, i
-
-
-_EMPTY = Definition("newcommand", "empty", 0, 0)
 
 
 @dataclass
@@ -286,8 +294,9 @@ class Main:
     text: str = ""  # what LaTeX carries out before the first section, with its macros expanded and the hooks where the document begins
     known: dict[tuple[str, str], object] = field(default_factory=dict)  # its switches; (None,): nobody knows how one is set
     macros: dict[str, Definition] = field(default_factory=dict)  # those it defines
-    maybe: set[str] = field(default_factory=set)  # those of which that is not sure
-    later: dict[tuple[str, str], set[str]] = field(default_factory=dict)  # what it sets a switch to behind the first section, as ``_said`` has it
+    maybe: set[str] = field(default_factory=set)  # names it uses or defines in a way that is not followed (a condition, \\def)
+    later: dict[tuple[str, str], set[str]] = field(default_factory=dict)  # what it or a macro of the template may set a switch to behind the first section, as ``_said`` has it
+    handed: set[str] = field(default_factory=set)  # the words that a command may take for the name of a switch: nobody knows how one of that name is set
     written: str = ""  # as it is written
 
 
@@ -296,7 +305,16 @@ def expand(source: Source, handled: frozenset[str], report: Callable[[str, Origi
     defined; ``report``: called with a token that could not be read as TeX does, its place and the code of the entry;
     ``main``: the main file, whose switches hold in ``source``."""
     main = main or Main()
-    return _Expansion(source, handled, report, main, _conditions(source, handled, main)).run()
+    words = _conditions(source, handled, main)
+    entries: list[tuple[str, Origin, str]] = []
+    reading = _Expansion(source, handled, lambda *entry: entries.append(entry), main, words)
+    out = reading.run()
+    if reading.switches and (handed := _handed_on(out.text, reading.defined) & reading.switches):  # what is left of the text tells: once more, with these not known
+        known = {key: (None,) if _named(key) in handed else value for key, value in main.known.items()}
+        return _Expansion(source, handled, report, replace(main, known=known, handed=main.handed | handed), words).run()
+    for entry in entries:
+        report(*entry)
+    return out
 
 
 def _conditions(source: Source, handled: frozenset[str], main: Main, *, is_main: bool = False) -> _Words:
@@ -318,23 +336,40 @@ def _conditions(source: Source, handled: frozenset[str], main: Main, *, is_main:
     return _Words(ends, doubtful)
 
 
+def _named(key: tuple[str, str]) -> str:
+    r"""The name of a switch as commands take it: ``anon`` of ``\ifanon``."""
+    return key[1].removeprefix("if") if key[0] == "switch" else key[1]
+
+
 @lru_cache(maxsize=256)
-def _said(text: str, kind: str, name: str) -> frozenset[str]:
+def _said(text: str, name: str) -> frozenset[str]:
     r"""What the commands of ``text`` may set a switch to, carried out or not: ``"true"``, ``"false"``, or ``"?"`` where that is not a word
     (``\setbool{anon}{\x}``, ``\csname anon#1\endcsname``, ``\let\ifanon\x``)."""
-    plain = re.escape(name.removeprefix("if") if kind == "switch" else name)
+    plain = re.escape(name)
     given = rf"\s*\{{\s*(?:{plain}|#\d|\\[A-Za-z@]+)\s*\}}"
     value = "((?i:true|false))"
     ways = (
         rf"(?:(?<![A-Za-z@]){plain}|#\d|\\csname\s*\\[A-Za-z@]+\s*){value}(?![A-Za-z@])", rf"(?:bool|toggle){value}{given}",
-        rf"set(?:bool(?:ean)?|toggle){given}\s*\{{\s*{value}?", rf"\\csname\s*{plain}\s*(?:#|\\(?!endcsname))", rf"(?:let|def|command)\s*\{{?\s*\\(?:csname\s*)?if{plain}(?![A-Za-z@])",
+        rf"set(?:bool(?:ean)?|toggle){given}(?:\s*\{{\s*{value})?", rf"\\csname\s*{plain}\s*(?:#|\\(?!endcsname))", rf"(?:let|def|command)\s*\{{?\s*\\(?:csname\s*)?if{plain}(?![A-Za-z@])",
     )  # fmt: skip
     return frozenset((found[1] or found[2] or found[3] or "?").lower() for found in re.finditer("|".join(ways), text))
 
 
+def _handed_on(text: str, known: frozenset[str]) -> set[str]:
+    r"""The words that the commands of ``text`` get which are not ``known``: each may be a switch they set (``\pgfkeys{/v/anon=true}``, ``\csuse{toggletrue}{anon}``)."""
+    known = known | _NAMES | _GROUPS | DEFINERS | TAKES.keys() | _SWITCHING.keys()
+    out: set[str] = set()
+    for command in _COMMAND.finditer(text):
+        i = command.end()
+        while command[1] not in known and (at := skip_space(text, i)) < len(text) and text[at] in "{[" and (group := read_group(text, at, text[at])) is not None:
+            i = group[1]
+            out.update(_ALONE.findall(group[0]))
+    return out
+
+
 def _known(text: str, key: tuple[str, str], value: object) -> object:
     """``value`` of a switch, unless a command of ``text`` says something else."""
-    return value if value in ((True,), (False,)) and _said(text, *key) <= {str(value[0]).lower()} else (None,)  # type: ignore[index]
+    return value if value in ((True,), (False,)) and _said(text, _named(key)) <= {str(value[0]).lower()} else (None,)  # type: ignore[index]
 
 
 def read_main(main: str, store: Store, files: Mapping[str, str] | None = None) -> Main:
@@ -347,17 +382,24 @@ def read_main(main: str, store: Store, files: Mapping[str, str] | None = None) -
     reading = _Expansion(source, frozenset(), lambda *_: None, Main(), _conditions(source, frozenset(), Main(), is_main=True), is_main=True)
     text = reading.run().text
     places = [*reading.inputs, reading.known]
-    found = Main(text if reading.front is None else reading.front, later=reading.later, written=main)
-    others = "\n".join([main, *(files or {}).values()])
+    found = Main(text if reading.front is None else reading.front, written=main)
+    left = "\n".join([text, *(files or {}).values()])  # what is not carried out
+    written = main + "\n" + left
+    found.handed = _handed_on(left, reading.defined)
+    defined = definitions(main)
+    bodies = "\n".join([left, *(d.body for d in defined)])
     given = {name.removeprefix("./").removesuffix(".tex") for name in re.findall(r"\\(?:input|include|InputIfFileExists)(?![A-Za-z])\s*\{?\s*([^\s{}]+)", main)}
     unread = files is not None and given - {name.removesuffix(".tex") for name in files} - _OF_TEX
-    for (kind, name), value in reading.known.items():
-        same = all(known.get((kind, name)) == value and known.get(("unsure", name)) not in ("name", "name!") for known in places)
+    for key, value in reading.known.items():
+        kind, name = key
+        same = all(known.get(key) == value and known.get(("unsure", name)) not in ("name", "name!") for known in places)
         if kind == "macro" and same and isinstance(value, Definition):
             found.macros[name] = value
         elif kind in ("switch", "toggle"):
-            found.known[kind, name] = _known(others, (kind, name), value if same and not unread else None)
-    found.maybe = {d.name for d in definitions(main)} - found.macros.keys() | {name for kind, name in reading.known if kind == "unsure" and reading.may_lack(name)}
+            found.known[key] = _known(written, key, value if same and not unread and _named(key) not in found.handed else None)
+            found.later[key] = reading.later.get(key, set()) | _said(bodies, _named(key))
+    used = {d.name for d in defined} | set(_WORD.findall(main)) - {name for kind, name in reading.known if kind == "switch"}
+    found.maybe = used - found.macros.keys() | {name for kind, name in reading.known if kind == "unsure" and reading.may_lack(name)}
     return found
 
 
@@ -382,8 +424,9 @@ class _Expansion:
         self.conditions: list[_Condition] = []
         # in force: "macro", "env", "switch", "toggle", "type", and "unsure" for a macro that something may have defined of which nobody can tell whether it is run:
         # "name", when it may not be there at all, or "text", when it may have another one; with a "!" when there is an entry for it
-        self.known: dict[tuple[str, str], object] = dict(main.known)
+        self.known: dict[tuple[str, str], object] = {("macro", "empty"): Definition("newcommand", "empty", 0, 0), **main.known}
         self.main = main
+        self.switches = set(map(_named, main.known))  # those in use
         # of the main file while it is read: what waits for \begin{document}, what is known at each \input behind that, and the text before the first one
         self.hooks: dict[str, list[str]] = {name: [] for name in _HOOKS}
         self.later: dict[tuple[str, str], set[str]] = {}
@@ -572,6 +615,8 @@ class _Expansion:
                 if ahead == "lines":
                     self.groups.append(_Group("cell"))
             elif found[0] == "}":
+                if self.groups and self.groups[-1].kind != "{" and (missing := self.missing("{", start)) is not None:
+                    return missing
                 group = self.leave("{")
                 if group is None:
                     return self.lone(start, end)
@@ -592,14 +637,14 @@ class _Expansion:
                 self.groups[-1].unsure |= found[0] == "\\\\" and self.groups[-2].lines
                 self.leave("cell")
                 self.groups.append(_Group("cell"))
+            elif found[0] > "\\" and self.waits(found[0]):
+                return self.put(start, end, self.source.store.written(found[0]))
             return end
         if name in _GROUP_WORDS:
             brace = _GROUP_WORDS[name]
             if brace == "{":
                 self.groups.append(_Group("{", self.place(start)))
-            elif self.leave("{") is None:
-                return self.lone(start, end)
-            return self.put(start, _AFTER_WORD.match(self.text, end).end(), brace) + 1  # type: ignore[union-attr]
+            return self.put(start, _AFTER_WORD.match(self.text, end).end(), brace) + (brace == "{")  # type: ignore[union-attr]
         if name in DEFINERS and (d := definition_at(self.text, start)) is not None:
             if d.name in ("figurename", "tablename"):  # the captions have Orange's names
                 self.report("\\" + name + "{\\" + d.name + "}", start, "command_skipped")
@@ -684,7 +729,8 @@ class _Expansion:
         return self.put(start, arguments[1], body)
 
     def expand_after(self, start: int, end: int) -> int:
-        r"""``\expandafter\a\b``: ``\b`` is expanded once, then ``\a`` is read; not when ``\b`` divides or ends a condition nobody can decide."""
+        r"""``\expandafter\a\b``: ``\b`` is expanded once, then ``\a`` is read. A ``\b`` whose text is not certain becomes a private character until it is read
+        itself, so that no test before that takes its name for its text. Before an ``\else`` or ``\fi`` of a condition nobody can decide the command does nothing."""
         held: list[str] = []
         name, follows, at = "expandafter", None, end
         while name == "expandafter" and (first := self.compared(_AFTER_WORD.match(self.text, end).end())) is not None:  # type: ignore[union-attr]
@@ -692,10 +738,25 @@ class _Expansion:
             at, follows = first[1], _TOKEN.match(self.text, first[1])
             name, end = (follows[1], follows.end()) if follows else ("", at)
         self.drop(start, at)
-        ends = name in ("else", "or", "fi") and (not self.conditions or self.conditions[-1].known)
-        if follows and (ends or name in self.words.ends or isinstance(self.known.get(("macro", name)), Definition)):
+        if follows and name in ("else", "or", "fi"):
+            known = not self.conditions or self.conditions[-1].known
+        else:
+            known = self.certain(name) is not None if name not in self.words.ends else self.decide(name, end)[0] is not None
+        if follows and known:
             self.write(self.token(follows))
+        elif name and name not in ("else", "or", "fi", "begin", "end", "par"):
+            waiting = Source("\\" + name, [self.place(at)], self.source.store)
+            self.put(at, _AFTER_WORD.match(self.text, end).end(), self.source.store.put("waits", waiting))  # type: ignore[union-attr]
         return self.put(self.at, self.at, _joined(held)) if held else self.at
+
+    def waits(self, text: str) -> bool:
+        """Whether a command in ``text`` waits for an ``\\expandafter`` that could not be carried out."""
+        return any(self.source.store.item(char[0]).kind == "waits" for char in PRIVATE.finditer(text) if char[0] < _STOP)
+
+    def certain(self, name: str | None) -> Definition | None:
+        r"""The macro ``name`` when nothing but its text can stand for it: not a robust one, one with an optional argument, or one that something may have changed."""
+        d = self.known.get(("macro", name)) if name else None
+        return d if isinstance(d, Definition) and d.command.endswith("command") and d.default is None and not self.known.get(("unsure", d.name)) else None
 
     def form(self, d: Definition, start: int) -> str:
         r"""What ``\thetable`` is defined as, for the passes: its macros expanded and its conditions decided. LaTeX decides them where it prints the
@@ -818,6 +879,9 @@ class _Expansion:
                 self.groups.append(_Group(name, self.place(start), d.end_body, command))
                 return self.put(start, arguments[1], self.source.store.mark("group", "begin") + self.filled(d.body, arguments[0]))
             self.report(name, start)
+            for word in _branches(d.body, self.words.ends | CHOICES.keys()):  # its text shows, whatever they say
+                if word[1] not in ("else", "or", "fi"):
+                    self.report(word[0], start, "condition_undecided")
         elif self.known.get(("unsure", name)):
             self.report(name, start)
         return self.begun(name, end, _Group(name, self.place(start)))
@@ -895,12 +959,12 @@ class _Expansion:
 
     def plain(self, text: str, units: frozenset[str] = frozenset(), *, compared: bool = False) -> str:
         """``text`` with its macros without arguments. ``units``: names that mean something else there, unless the paper declares them;
-        ``compared``: a robust one stays, as LaTeX compares it by its name."""
+        ``compared``: for a test, only those that are ``certain``."""
         for _ in range(3):
             pieces, last = [], 0
             for word in _TOKEN.finditer(text):
-                d = self.known.get(("macro", word[1]), _EMPTY if compared and word[1] == "empty" else None)
-                if not isinstance(d, Definition) or d.args or d.foreign or (compared and not d.command.endswith("command")):
+                d = self.certain(word[1]) if compared else self.known.get(("macro", word[1]))
+                if not isinstance(d, Definition) or d.args or d.foreign:
                     continue
                 if word[1] not in units or d.command == "DeclareSIUnit":
                     pieces += [text[last : word.start()], d.body]
@@ -917,8 +981,9 @@ class _Expansion:
 
     def switch(self, name: str) -> str | None:
         r"""The condition that ``name`` sets: ``\ifanon`` for ``\anontrue`` and ``\anonfalse``."""
-        value = next((x for x in ("true", "false") if name.endswith(x)), None)
-        switch = None if value is None else "if" + name.removesuffix(value)
+        if not name.endswith(("true", "false")):
+            return None
+        switch = "if" + name[: -4 if name.endswith("true") else -5]
         return switch if ("switch", switch) in self.known else None
 
     def said(self, word: str) -> tuple[bool | None]:
@@ -926,9 +991,10 @@ class _Expansion:
         return (word.endswith("true") if word.isalpha() and word.endswith(("true", "false")) and self.decided else None,)
 
     def lasting(self, key: tuple[str, str], value: tuple[bool | None] = (False,)) -> tuple[bool | None]:
-        """``value`` that a section gives a switch, unless the main file gives it another one between two sections."""
-        said = self.main.later.get(key, set()) if key in self.main.known else _said(self.main.written, *key)
-        return value if said <= {str(value[0]).lower()} else (None,)
+        """``value`` that a section gives a switch, unless the main file gives it another one between two sections or in a macro."""
+        self.switches.add(name := _named(key))
+        said = self.main.later[key] if key in self.main.later else _said(self.main.written, name)
+        return value if said <= {str(value[0]).lower()} and name not in self.main.handed else (None,)
 
     def astray(self, start: int) -> int | None:
         """Where Orange does not follow how long a setting at ``start`` holds, in a formula, the ``[..]`` of a command, the format of a table or an argument
@@ -953,13 +1019,18 @@ class _Expansion:
 
     def set_switch(self, start: int, name: str, switch: str, value: str = "") -> bool:
         """Carry out ``\\setbool{switch}{value}`` and its kin; whether it could be read."""
-        switch, value = self.plain(switch).strip(), self.plain(value).strip().lower()
+        switch, value = self.name(switch), self.name(value).lower()
         key = ("toggle", switch) if "toggle" in name else ("switch", "if" + switch)
         if not name.startswith(("new", "provide")):
-            self.turn(key, self.said(value or name), start)
+            for one in [one for one in self.known if one[0] == key[0]] if "\\" in switch else [key]:  # it may be any of them
+                self.turn(one, self.said(value or name) if one == key else (None,), start)
         elif name.startswith("new") or key not in self.known:
             self.set(*key, self.lasting(key))
-        return not value or value in ("true", "false")
+        return "\\" not in switch and (not value or value in ("true", "false"))
+
+    def name(self, text: str) -> str:
+        r"""``text`` as the name of a switch or its value; there is a ``\`` in it when a command in it is not known."""
+        return self.source.store.written(self.plain(text, compared=True).replace(_STOP, "")).strip()
 
     def condition(self, start: int, end: int, name: str, *, unless: bool = False) -> int:
         if name == "newif":
@@ -991,7 +1062,7 @@ class _Expansion:
                 return end if missing is None else missing
             if name == "fi":
                 return self.drop_word(start, end)
-            other = self.branch_end(end, stop_at_else=False)
+            other = self.branch_end(end, stop_at_else=False, skipped=True)
             if other is None:
                 self.report(now.token, start, "condition_undecided")
                 return end
@@ -1001,7 +1072,7 @@ class _Expansion:
             return self.drop_word(start, end)
         value, end = self.decide(name, end)
         value = value if value is None else value != unless
-        other = self.branch_end(end, stop_at_else=True)
+        other = self.branch_end(end, stop_at_else=True, skipped=value is False)
         if value is None or other is None:
             self.open_condition(name, start)
             return self.marked("if", start, end)
@@ -1051,6 +1122,10 @@ class _Expansion:
             return None, end
         return None, _AFTER_WORD.match(self.text, test.end()).end()  # type: ignore[union-attr]
 
+    def is_condition(self, name: str) -> bool:
+        """Whether ``name`` is one here: a switch is none before its ``\\newif``."""
+        return name in _CONDITIONS or ("switch", name) in self.known
+
     def compared(self, at: int) -> tuple[str, int] | None:
         """The token at ``at``, and where the next one starts."""
         token = _COMPARED.match(self.text, at)
@@ -1063,6 +1138,8 @@ class _Expansion:
         one, two = (" " if token.isspace() else token for token in (one, two))
         if one == two:
             return True
+        if self.waits(one + two):
+            return None
         if "\\undefined" in (one, two):
             other = one if two == "\\undefined" else two
             known = self.is_defined("ifx", other[1:], at) if _WORD.match(other) else True
@@ -1096,12 +1173,11 @@ class _Expansion:
     def meaning(self, token: str) -> object:
         r"""What ``\ifx`` compares: a character, a command that stands for itself, or a definition. ``None``: nobody knows."""
         name = token[1:] if _WORD.match(token) else ""
-        d = self.known.get(("macro", name), _EMPTY if name == "empty" else None)
         if self.known.get(("unsure", name)) or name in _CHARACTERS:
             return None
-        if isinstance(d, Definition) and d.command.endswith("command") and d.default is None:
+        if (d := self.certain(name)) is not None:
             return d.args, d.star if d.args else "", self.tokens(d.body)
-        if d is not None:  # a robust command, or one with an optional argument, is a command of its own whatever it prints
+        if ("macro", name) in self.known:  # a robust command, or one with an optional argument, is a command of its own whatever it prints
             return (token,)
         return token if not name or name in self.defined or name in self.by_command else None
 
@@ -1122,7 +1198,7 @@ class _Expansion:
 
     def choose(self, name: str, tested: list[str], at: int) -> bool | None:
         """Whether the condition ``name`` at ``at`` holds, whose branches are arguments; ``None``: unknown."""
-        if self.text.startswith(("*", "["), skip_space(self.text, at + len(name) + 1)):  # \IfStrEq*, \IfSubStr[2]
+        if self.text.startswith(("*", "["), skip_space(self.text, at + len(name) + 1)) or any(map(self.waits, tested)):  # \IfStrEq*, \IfSubStr[2]
             return None
         first, wanted, compared = tested[0].strip() if tested else "", True, name == "IfStrEq"
         if name == "ifthenelse":  # of its tests only \equal{..}{..} and \boolean{..}
@@ -1133,8 +1209,8 @@ class _Expansion:
             name, wanted, tested, compared = test[2], test[1] is None, [x.text for x in found[0]], True  # type: ignore[union-attr]
             first = tested[0].strip()
         if name in ("boolean", "ifbool", "notbool", "iftoggle", "nottoggle"):
-            switch = self.plain(first).strip()
-            value = self.known.get(("toggle", switch) if "toggle" in name else ("switch", "if" + switch), (None,))[0]  # type: ignore[index]
+            switch = self.name(first)
+            value = None if "\\" in switch else self.known.get(("toggle", switch) if "toggle" in name else ("switch", "if" + switch), (None,))[0]  # type: ignore[index]
             return None if value is None else value is (wanted and name[:3] != "not")
         if name in ("ifdef", "ifundef") and _WORD.fullmatch(first):
             return None if (known := self.is_defined(name, first[1:], at)) is None else known is (name == "ifdef")
@@ -1155,11 +1231,11 @@ class _Expansion:
                 return None
         return (one == two) is wanted
 
-    def branch_end(self, i: int, *, stop_at_else: bool) -> tuple[str, int, int] | None:
-        r"""``(word, start, end)`` of the ``\fi`` (or ``\else``) of the condition whose branch starts at ``i``."""
+    def branch_end(self, i: int, *, stop_at_else: bool, skipped: bool = False) -> tuple[str, int, int] | None:
+        r"""``(word, start, end)`` of the ``\fi`` (or ``\else``) of the condition whose branch starts at ``i``; ``skipped``: TeX passes over it, when it reads this at all."""
         depth = 0
-        for word in _branches(self.text, self.words.ends, i):
-            if word[1] in self.words.ends:
+        for word in _branches(self.text, self.words.ends, i, skipped=self.is_condition if skipped and self.decided else None):
+            if word[1] not in ("else", "or", "fi"):
                 depth += 1
             elif word[1] == "fi" and depth:
                 depth -= 1

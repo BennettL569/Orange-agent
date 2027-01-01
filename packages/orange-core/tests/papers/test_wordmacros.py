@@ -218,6 +218,15 @@ def expanded(text: str, main: str = "", files: dict[str, str] | None = None) -> 
         ("\\newif\\ifa\\newcommand{\\f}[2]{#1}\\newcommand{\\s}[2]{#2}\\atrue\\ifa\\expandafter\\f\\else\\expandafter\\s\\fi{y}{n}\\afalse\\ifa\\expandafter\\f\\else\\expandafter\\s\\fi{n}{y}", "yy"),
         ("\\newif\\ifa\\newcommand{\\g}[1]{}\\newcommand{\\hide}{\\ifa\\expandafter\\g\\fi}\\atrue\\hide{n}y\\afalse\\hide{y}", "y{y}"),
         ("\\newcommand{\\a}{x}\\newcommand{\\b}{y}\\expandafter\\expandafter\\expandafter\\a\\expandafter\\b\\b", "xyy"),
+        ("\\expandafter\\ifblank\\expandafter{\\empty}{y}{n}a\\empty{} b\\renewcommand{\\empty}{c}\\empty", "ya{} bc"),
+        ("\\expandafter\\textbf\\expandafter{\\foo} \\expandafter\\foo\\bar", "\\textbf{\\foo} \\foo\\bar"),
+        # in a branch that is passed over a condition counts also where it is only named
+        ("\\newif\\ifa\\newif\\ifb\\ifa\\ifdefined\\ifb n\\else n\\fi n\\fi n\\fi y", "y"),
+        ("\\newif\\ifa\\newif\\ifb\\iffalse\\ifx\\ifa\\ifb n\\fi n\\fi n\\fi n\\fi y", "y"),
+        ("\\newif\\ifa\\newif\\ifb\\atrue\\ifa y\\else\\ifdefined\\ifb n\\else n\\fi n\\fi n\\fi y", "yy"),
+        ("\\newif\\ifa\\newif\\ifb\\atrue\\ifa\\ifdefined\\ifb y\\else n\\fi y\\else n\\fi y", "yyy"),
+        # a word that is text is no name of a switch
+        ("\\newbool{a}\\booltrue{a}\\textbf{a}\\foo{a word}\\ref{a}\\ifa y\\else n\\fi", "\\textbf{a}\\foo{a word}\\ref{a}y"),
         # how long a setting holds: an interval opens no [..], and an environment begun by its command is no group
         ("\\newif\\ifa For $x\\in[0,1)$ and $\\left[0,1\\right)$ we {\\bf see} [a \\atrue\\ifa y\\else n\\fi", " For $x\\in[0,1)$ and $\\left[0,1\\right)$ we {\\bf see} [a y"),
         ("\\newif\\ifa\\atrue\\textcolor{red}{\\afalse a}\\centerline{\\afalse b}\\ifa y\\else n\\fi", "\\textcolor{red}{a}\\centerline{b}y"),
@@ -294,6 +303,24 @@ def test_text_after_the_macros(text: str, result: str | None) -> None:
         ("\\newif\\ifa\\ifnum1>0 \\begin{small}\\fi\\atrue a\\ifnum1>0 \\end{small}\\fi\\ifa y\\else n\\fi", "\\ifnum1>0 \\begin{small}\\fi a\\ifnum1>0 \\end{small}\\fi\\ifa y\\else n\\fi", ["\\ifnum", "\\ifnum", "\\ifa"]),
         ("\\newif\\ifa\\ifthenelse{\\value{page}>9}{\\begin{small}}{}\\atrue a\\ifthenelse{\\value{page}>9}{\\end{small}}{}\\ifa y\\else n\\fi", "\\ifthenelse\\begin{small}\\else\\fi a\\ifthenelse\\end{small}\\else\\fi\\ifa y\\else n\\fi", ["\\ifthenelse", "\\ifthenelse", "\\ifa"]),
         ("\\newcommand{\\w}{a}\\ifnum1>0 \\begingroup\\fi\\renewcommand{\\w}{b}\\ifnum1>0 \\endgroup\\fi\\w", "\\ifnum1>0 {\\fi\\ifnum1>0 }\\fi a", ["\\ifnum", "\\ifnum", "\\w"]),
+        # \\expandafter before a macro that is no mere text, or may have been changed: LaTeX compares what Orange does not know
+        ("\\DeclareRobustCommand{\\n}{}\\expandafter\\ifblank\\expandafter{\\n}{b}{c}", "\\ifblank b\\else c\\fi", ["\\ifblank"]),
+        ("\\newcommand{\\n}[1][x]{}\\expandafter\\ifblank\\expandafter{\\n}{b}{c}", "\\ifblank b\\else c\\fi", ["\\ifblank"]),
+        ("\\NewDocumentCommand{\\n}{}{}\\expandafter\\ifstrempty\\expandafter{\\n}{b}{c}", "\\ifstrempty b\\else c\\fi", ["\\ifstrempty"]),
+        ("\\expandafter\\ifstrequal\\expandafter{\\jobname}{x}{b}{c}", "\\ifstrequal b\\else c\\fi", ["\\ifstrequal"]),
+        ("\\newcommand{\\n}{a}\\ifnum1>0 \\renewcommand{\\n}{x}\\fi\\expandafter\\ifstrequal\\expandafter{\\n}{a}{b}{c}", "\\ifnum1>0 \\fi\\ifstrequal b\\else c\\fi", ["\\ifnum", "\\ifstrequal"]),
+        # so does a test on such a macro
+        ("\\newcommand{\\n}{a}\\ifcls\\renewcommand{\\n}{x}\\fi\\ifthenelse{\\equal{\\n}{x}}{b}{c}\\IfStrEq{\\n}{x}{b}{c}", "\\ifcls\\fi\\ifthenelse b\\else c\\fi\\IfStrEq b\\else c\\fi", ["\\ifcls", "\\ifthenelse", "\\IfStrEq"]),
+        ("\\newcommand{\\n}{a}$\\renewcommand{\\n}{x}$\\ifthenelse{\\equal{\\n}{x}}{b}{c}", "${}$\\ifthenelse b\\else c\\fi", ["\\ifthenelse"]),
+        ("\\newbool{a}\\newcommand{\\v}{true}\\ifcls\\renewcommand{\\v}{false}\\fi\\setbool{a}{\\v}\\ifa b\\else c\\fi", "\\ifcls\\fi\\setbool{a}{false}\\ifa b\\else c\\fi", ["\\ifcls", "\\v", "\\ifa"]),
+        ("\\newbool{a}\\newbool{x}\\newcommand{\\n}{a}\\ifcls\\renewcommand{\\n}{x}\\fi\\ifbool{\\n}{b}{c}", "\\ifcls\\fi\\ifbool b\\else c\\fi", ["\\ifcls", "\\ifbool"]),
+        # a command Orange does not know gets the name of a switch
+        ("\\newbool{a}\\forcsvlist{\\foo}{a,x}\\ifa b\\else c\\fi", "\\forcsvlist{\\foo}{a,x}\\ifa b\\else c\\fi", ["\\ifa"]),
+        ("\\newif\\ifa\\pgfkeys{/v/a=true}\\ifa b\\else c\\fi", "\\pgfkeys{/v/a=true}\\ifa b\\else c\\fi", ["\\ifa"]),
+        # a formula in the text of another one
+        ("\\newif\\ifa$x=\\text{$\\atrue z$ \\ifa b\\else c\\fi}$", "$x=\\text{$z$ \\ifa b\\else c\\fi}$", ["\\ifa"]),
+        # an environment that is not expanded shows its text, whatever its conditions say
+        ("\\newif\\ifa\\atrue\\NewDocumentEnvironment{h}{+b}{\\ifa\\else#1\\fi}{}\\begin{h}n\\end{h}", "\\begin{h}n\\end{h}", ["h", "\\ifa"]),
         # a \\\\ behind \\centering may end a line of its cell only
         ("\\newif\\ifa\\begin{tabular}{>{\\raggedright}p{3cm}l}\\atrue x\\\\\\ifa y\\else n\\fi&\\ifa n\\else y\\fi\\tabularnewline\\end{tabular}\\ifa n\\else y\\fi",
          "\\begin{tabular}{>{\\raggedright}p{3cm}l}x\\\\\\ifa y\\else n\\fi&\\ifa n\\else y\\fi\\tabularnewline\\end{tabular}y", ["\\ifa", "\\ifa"]),
@@ -332,6 +359,7 @@ def test_text_after_the_macros(text: str, result: str | None) -> None:
         # what is still open where the environment around it ends: pandoc would refuse the paper
         ("\\begin{quote}\\begin{center}a\\end{quote} b", "\\begin{quote}\\begin{center}a\\end{center}\\end{quote} b", ["\\begin{center}"]),
         ("\\center {a\\endcenter b", "\\begin{center} {a}\\end{center} b", ["{"]),
+        ("{\\ifnum1>0 \\begin{x}\\fi b}\\bgroup\\ifnum1>0 \\begin{x}\\fi b\\egroup c", "{\\ifnum1>0 \\begin{x}\\fi b\\end{x}}{\\ifnum1>0 \\begin{x}\\fi b\\end{x}}c", ["\\ifnum", "\\begin{x}", "\\ifnum", "\\begin{x}"]),
         # each branch of a condition begins it, and LaTeX takes one
         ("\\ifnum1>0 \\begin{x}\\else\\begin{x}[a]\\fi b\\end{x} c", "\\ifnum1>0 \\begin{x}\\else\\end{x}\\begin{x}[a]\\fi b\\end{x} c", ["\\ifnum", "\\begin{x}"]),
         (
@@ -401,6 +429,20 @@ def test_switches_of_the_main_file_hold_in_the_sections(main: str, text: str, re
         ("\\newif\\ifa\\AddToHook{begindocument/end}{\\csname atrue\\endcsname}", "\\ifa y\\else n\\fi", "\\ifa y\\else n\\fi", ["\\ifa"]),
         ("\\newif\\ifa\\newcommand{\\mode}[1]{\\setboolean{a}{#1}}", "\\ifa y\\else n\\fi", "\\ifa y\\else n\\fi", ["\\ifa"]),
         ("\\newif\\ifa\\newcommand{\\mode}[1]{\\csname a#1\\endcsname}", "\\ifa y\\else n\\fi", "\\ifa y\\else n\\fi", ["\\ifa"]),
+        ("\\newbool{a}\\def\\s{\\setbool{a}}\\s{true}", "\\ifa y\\else n\\fi", "\\ifa y\\else n\\fi", ["\\ifa"]),
+        ("\\newif\\ifab\\newcommand{\\p}{a}\\csname\\p btrue\\endcsname", "\\ifab y\\else n\\fi", "\\ifab y\\else n\\fi", ["\\ifab"]),
+        ("\\newif\\ifa\\pgfkeys{/v/a/.is if=a}\\pgfkeys{/v/a=true}", "\\ifa y\\else n\\fi", "\\ifa y\\else n\\fi", ["\\ifa"]),
+        ("\\newtoggle{a}\\csname toggletrue\\endcsname{a}", "\\iftoggle{a}{y}{n}", "\\iftoggle y\\else n\\fi", ["\\iftoggle"]),
+        ("\\newtoggle{a}\\newcommand{\\s}[1]{\\csuse{toggle#1}{a}}\\s{true}", "\\iftoggle{a}{y}{n}", "\\iftoggle y\\else n\\fi", ["\\iftoggle"]),
+        # a word there that is no name of a switch
+        ("\\documentclass[a]{b}\\newif\\ifa\\atrue\\pagestyle{a}\\bibliography{a}", "\\ifa y\\else n\\fi", "y", []),
+        # a macro of it that a section uses
+        ("\\newbool{a}\\newcommand{\\s}{\\booltrue{a}}", "\\boolfalse{a}\\s\\ifa y\\else n\\fi", "\\s\\ifa y\\else n\\fi", ["\\ifa"]),
+        ("\\newcommand{\\s}{a}", "\\newbool{a}\\newbool{b}\\booltrue{\\s}\\ifa y\\else n\\fi\\ifbool{\\s}{y}{n}\\ifb y\\else n\\fi", "\\booltrue{\\s}\\ifa y\\else n\\fi\\ifbool y\\else n\\fi\\ifb y\\else n\\fi", ["\\ifa", "\\ifbool", "\\ifb"]),
+        ("\\newcommand{\\m}{x}", "\\expandafter\\ifstrequal\\expandafter{\\m}{x}{y}{n}", "\\ifstrequal y\\else n\\fi", ["\\ifstrequal"]),
+        ("\\def\\m{x}", "\\expandafter\\ifstrequal\\expandafter{\\m}{x}{y}{n}", "\\ifstrequal y\\else n\\fi", ["\\ifstrequal"]),
+        ("\\newcommand{\\m}{}", "\\newcommand{\\c}[1]{\\expandafter\\ifblank\\expandafter{#1}{y}{n}}\\c{\\m}", "\\ifblank y\\else n\\fi", ["\\ifblank"]),
+        ("\\def\\m{x}\\let\\n\\relax", "\\ifdef{\\m}{y}{n}\\ifdefined\\n y\\else n\\fi", "\\ifdef y\\else n\\fi\\ifdefined\\n y\\else n\\fi", ["\\ifdef", "\\ifdefined"]),
         # between two sections
         ("\\newif\\ifa\\begin{document}\\input{s1}\\atrue\\input{s2}\\end{document}", "\\afalse\\ifa y\\else n\\fi\\atrue\\ifa y\\else n\\fi", "\\ifa y\\else n\\fi y", ["\\ifa"]),
         ("\\begin{document}\\input{s1}\\atrue{}\\input{s2}\\end{document}", "\\newif{\\ifa}\\ifa y\\else n\\fi", "\\ifa y\\else n\\fi", ["\\ifa"]),
