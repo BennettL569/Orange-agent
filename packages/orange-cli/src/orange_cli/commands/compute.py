@@ -370,7 +370,9 @@ def _show_import(state: CliState, out: dict[str, Any]) -> None:
     state.text(msg("cli.run.stored_at", dir=render.s(run.get("dir"))), style="dim")
     plan = out.get("plan") if isinstance(out.get("plan"), dict) else None
     if plan is not None:
-        state.text(exp.run_line({**plan["item"], "run": run.get("id"), "datasets": plan["datasets"]}))
+        fields = {key: plan[key] for key in ("datasets", "not_counted")}
+        text, style = exp.run_line({**plan["item"], "run": run.get("id"), **fields})
+        state.text(text, style=style)
 
 
 def _show_plan(state: CliState, out: dict[str, Any]) -> None:

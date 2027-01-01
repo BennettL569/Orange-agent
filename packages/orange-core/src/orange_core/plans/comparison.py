@@ -7,6 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, computed_field
 
+from orange_core.experiments.model import StartCheck
 from orange_core.points.model import PlanAnswerRun, PlanOpenItem
 
 __all__ = [
@@ -21,10 +22,12 @@ __all__ = [
     "NumberTable",
     "Question",
     "RunAside",
+    "Unusable",
 ]
 
 ItemKind = Literal["method", "baseline", "ablation"]
 Order = Literal["before", "after", "unknown"]
+Unusable = Literal["void", "not_succeeded", "duplicate_files"]
 
 
 class ComparisonItem(PlanOpenItem):
@@ -45,6 +48,8 @@ class ComparisonRun(BaseModel):
     datasets: list[str]
     source: Literal["user", "label", "none"]
     """Who said it."""
+    not_counted: Unusable | Literal["other_dataset"] | None
+    """Why it is no result of the plan, whatever it is (``other_dataset``: it used only data that is not planned)."""
 
 
 class ComparisonTime(BaseModel):
@@ -56,6 +61,9 @@ class ComparisonTime(BaseModel):
     first_run: str | None
     """The run with the earliest start time that can be right."""
     first_started_at: datetime | None
+    first_check: StartCheck | None
+    """How its start is written. A time without a zone was read as UTC: show it in UTC and say so, as it is the time
+    that stands in ``run.json``. ``null``: an earlier Orange imported the run and did not note it."""
     unknown: list[PlanAnswerRun]
     """Runs for which it is open, and why (``plans.why.<code>``). Information only: no answer changes it."""
 
@@ -121,7 +129,7 @@ class RunAside(BaseModel):
     """A run that the user set aside, or that cannot count."""
 
     run: str
-    reason: Literal["set_aside", "void", "not_succeeded", "duplicate_files"]
+    reason: Unusable | Literal["set_aside"]
     why: str = ""
     """``set_aside``: the user's words (``before_plan``: left out at the first lock)."""
     started: Order | None = None
@@ -159,6 +167,9 @@ class Comparison(BaseModel):
     set_aside: list[RunAside]
     not_counted: list[RunAside]
     runs: list[ComparisonRun]
+    started: list[str]
+    """Usable runs that are not set aside and did not start before version 1: for them a later version changes
+    nothing, the one in force when they started counts."""
     pairs: list[EvidencePair]
 
     @computed_field  # type: ignore[prop-decorator]

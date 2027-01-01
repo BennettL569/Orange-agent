@@ -59,6 +59,7 @@
   "plans.why.close": "less than ten minutes before the lock",
   "plans.why.no_zone": "start time without a time zone",
   "plans.why.date_only": "start time without minutes",
+  "plans.why.zone_not_noted": "imported by an older version of Orange, which did not note whether the start time has a time zone",
   "plans.why.clock_back": "the clock of this computer was changed",
   "plans.why.imported_before": "imported before the lock",
   "plans.why.started_before": "by the time in run.json, started before the lock",
@@ -123,7 +124,7 @@
   "plans.time.fit": "Times fit",
   "plans.time.no_fit": "Times do not fit",
   "plans.time.cannot_tell": "Cannot tell",
-  "plans.time.first": "{state}. Version 1 was locked {locked}. By the times in run.json, the first run ({run}) started {started}.",
+  "plans.time.first": "{state}. Version 1 was locked {locked}. By the times in run.json, the first run ({run}) started {started}{check, select, zoned {} no_zone {, read as UTC because run.json names no time zone} date_only { (UTC); run.json names no minutes} other { (UTC); an older version of Orange imported it and did not note whether run.json names a time zone}}.",
   "plans.time.no_start": "{state}. Version 1 was locked {locked}. No run has a usable start time in run.json.",
   "plans.time.unknown": "Before or after the lock is open for {runs}.",
 
@@ -153,6 +154,7 @@
   "plans.file.missing": "{path} could not be written or read. The plan is locked all the same.",
 
   "plans.note.claim_differs": "The card has another hypothesis or method than when the plan was locked. If the experiment should test that, lock a new version.",
+  "plans.note.archived": "The research point is archived. Its plan can be read; to change it or to record evidence, restore the point first.",
   "plans.note.clock_back": "The dates of the versions do not rise, so the clock of this computer was changed in between. What came first is then only known from the order in which things were saved.",
 
   "plans.target.expects": "Your target {name} expects evidence {e, number}: at least {seeds, plural, one {# seed} other {# seeds}}{ablation, select, yes { and one ablation} other {}}.",
@@ -167,7 +169,7 @@
 
   "plans.lock.question": "Lock version {version}? Orange records the date and a checksum. You can change the plan later: that makes version {next}, with a reason, and version {version} stays readable.",
   "plans.lock.why": "Why does the plan change?",
-  "plans.lock.runs_before": "{n, plural, one {# run was started under an earlier version. For it} other {# runs were started under an earlier version. For them}} the metric of that version counts.",
+  "plans.lock.runs_before": "{n, plural, one {# run is} other {# runs are}} there already: {runs}. What counts for a run is the metric of the version in force when it started, not that of the new version.",
   "plans.lock.leave_out": "Leave {n, plural, one {this run} other {these # runs}} out of the plan. The plan says nothing about them; your own answers count for them, as today.",
   "plans.lock.count": "Count them. For them Orange then answers \"Metric pre-registered\" with no. With these runs alone the point does not count as verified by experiment, unless you state where and when you fixed the metric before. New runs are not affected."
 }

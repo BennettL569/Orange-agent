@@ -46,6 +46,16 @@ def test_runs_that_cannot_be_evidence_are_no_results_either(lab: Lab) -> None:
         copy: "duplicate_files",
     }
     assert page.got == 1 and page.items[0].runs == [good]
+    elsewhere = lab.run("method", 5, {"acc": 0.9}, dataset="ImageNet")
+    both = lab.run("method", 5, {"acc": 0.9}, dataset="ImageNet, CIFAR-100")
+    unsaid = lab.run(None, 6, {"acc": 0.9}, dataset="ImageNet")
+    assert {run.run: run.not_counted for run in lab.page().runs} == {
+        **{aside.run: aside.reason for aside in page.not_counted},
+        good: None,
+        elsewhere: "other_dataset",
+        both: None,  # its results on the planned dataset count
+        unsaid: None,  # a question, no answer
+    }
     assert page.questions == page.deviations == []
 
 
@@ -545,6 +555,34 @@ def test_runs_left_out_at_the_first_lock_started_before_it(lab: Lab) -> None:
         (early, "before_plan", "before", LOCK),
         (unknown, "", "unknown", IMPORT),
     ]
+
+
+def test_the_runs_for_which_a_later_version_comes_too_late(lab: Lab) -> None:
+    """Whatever the runs are, and however exactly their start is known; not those from before the whole plan."""
+    imported = lab.run("method", 1, {"acc": 0.9}, start=LOCK - 5 * HOUR, imported=LOCK - HOUR)
+    lab.lock(count_earlier_runs=True)
+    started = lab.run("method", 2, {"acc": 0.9}, start=LOCK - HOUR)
+    runs = [lab.run(plan, 3, {"f1": 0.9}) for plan in ("method", None, "without the gate")]
+    runs.append(lab.run("method", 4, {"f1": 0.9}, start=None))
+    lab.run("method", 5, {"acc": 0.9}, exit_code=1)
+    aside = lab.run("method", 6, {"acc": 0.9})
+    lab.say(runs={aside: {"kind": "none"}})
+    assert lab.page().started == runs
+    assert {imported, started} <= {run.run for run in lab.page().runs}
+
+
+@pytest.mark.parametrize(
+    ("start", "check"),
+    [(START, "zoned"), ("2027-01-01T09:12:00", "no_zone"), ("2027-01-02", "date_only")],
+)
+def test_the_first_start_says_how_it_is_written(lab: Lab, start: Any, check: str) -> None:
+    lab.lock()
+    rid = lab.run("method", 1, {"acc": 0.9}, start=start)
+    time = lab.page().time
+    assert time is not None and (time.first_run, time.first_check) == (rid, check)
+    runs = lab.ws.state.experiments.runs
+    runs[rid] = runs[rid].model_copy(update={"start_check": None})
+    assert (time := lab.page().time) is not None and time.first_check is None
 
 
 def test_a_time_that_cannot_be_right_is_not_shown_as_the_first_start(lab: Lab) -> None:

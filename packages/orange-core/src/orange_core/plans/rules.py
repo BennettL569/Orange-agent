@@ -49,6 +49,7 @@ from orange_core.plans.comparison import (
     Order,
     Question,
     RunAside,
+    Unusable,
 )
 from orange_core.plans.events import PlanVersion, PointPlan
 from orange_core.plans.model import (
@@ -75,7 +76,7 @@ from orange_core.points.model import (
 )
 from orange_core.shared_types import RigorItem
 
-__all__ = ["Finding", "PlanCheck"]
+__all__ = ["NOTE_COUNTS", "Finding", "PlanCheck"]
 
 #: Changes that count as a deviation once a run has started. What to do, budget and limits are notes.
 _DEVIATING = ("hypothesis", "card_hypothesis", "method", "metrics", "baselines", "ablations", "datasets", "seeds", "success", "stop")  # fmt: skip
@@ -88,7 +89,7 @@ _EARLY_LATE = {
     "date_only": (ZONE_AHEAD, ZONE_BEHIND + timedelta(days=1)),
 }
 #: A *no* that rests on the times in run.json (or on this plan being the first): the user may know better.
-_NOTE_COUNTS = ("locked_after_runs", "other_version")
+NOTE_COUNTS = ("locked_after_runs", "other_version")
 
 _Item = tuple[Any, str]
 """``(kind, name)``: ``method``, ``baseline``, ``ablation``, or ``none`` for a run that is not part of the plan."""
@@ -167,7 +168,7 @@ class PlanCheck:
         self._first_import: dict[str, int] = {}
         for run in sorted(self.runs.values(), key=lambda run: run.imported_seq):
             self._first_import.setdefault(run.content_sha256 or run.id, run.imported_seq)
-        self.unusable: dict[str, Literal["void", "not_succeeded", "duplicate_files"]] = {}
+        self.unusable: dict[str, Unusable] = {}
         seen: set[str] = set()
         for run in self.own:  # the same conditions as for evidence
             files = run.content_sha256
@@ -260,11 +261,13 @@ class PlanCheck:
             return "after", ""
         if start < lock - late:
             return "before", "started_before"
-        return "unknown", "close" if check == "zoned" else check
+        if check == "zoned":
+            return "unknown", "close"
+        return "unknown", check if run.start_check else "zone_not_noted"
 
     @staticmethod
     def _start_check(run: RunSummary) -> StartCheck | None:
-        """A run from before Orange looked at the zone has none."""
+        """A run from before Orange looked at the zone has none, and is read as a time without one."""
         imported = run.imported_at or run.started_at
         if run.start_check is not None or imported is None:
             return run.start_check
@@ -394,10 +397,13 @@ class PlanCheck:
             not_counted=[RunAside(run=rid, reason=reason) for rid, reason in self.unusable.items()],
             runs=[
                 ComparisonRun(
-                    run=run.id, kind=m.kind, name=m.item[1] if m.item else "", datasets=list(m.datasets), source=m.source
+                    run=run.id, kind=m.kind, name=m.item[1] if m.item else "", datasets=list(m.datasets), source=m.source,
+                    not_counted=self.unusable.get(run.id)
+                    or ("other_dataset" if self._outside(run) == "other_dataset" else None),
                 )
                 for run, m in matches
             ],
+            started=[run.id for run in self.usable if self.match(run).kind != "none" and not self._early(run)],
             pairs=self._pairs(states),
         )  # fmt: skip
 
@@ -444,6 +450,7 @@ class PlanCheck:
             locked_at=first.locked_at,
             first_run=rid,
             first_started_at=at,
+            first_check=self.runs[rid].start_check if rid else None,
             unknown=[PlanAnswerRun(run=rid, why=why) for rid, order, why in orders if order == "unknown"],
         )
 
@@ -657,7 +664,7 @@ class PlanCheck:
             by_user = (
                 word == "cannot_tell"
                 or (word == "yes" and rigor.get(item) is False)  # the user knows of a reason against it
-                or (word == "no" and noted and found.reason in _NOTE_COUNTS)
+                or (word == "no" and noted and found.reason in NOTE_COUNTS)
             )
             if not by_user:
                 rigor[item] = word == "yes"

@@ -634,7 +634,8 @@ async def record_evidence(
 ) -> dict[str, Any]:
     """Record experiment evidence from imported runs (design §8.1); ``dry_run`` previews without
     writing (works in a read-only workspace, ignores ``revision`` and ``plan_seq``) and answers with the two
-    it was computed from: send those to record exactly what was previewed."""
+    it was computed from: send those, and nothing is recorded when the point or its plan has changed since. A run
+    imported since is no conflict: the evidence then names it as not used."""
     if body.dry_run:
         preview = await run_in_threadpool(ow.points.preview_evidence, pid, body)
         return {

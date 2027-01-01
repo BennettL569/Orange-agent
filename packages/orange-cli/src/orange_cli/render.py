@@ -652,13 +652,6 @@ def _plan_of_evidence(evidence: Mapping[str, Any]) -> tuple[dict[str, tuple[str,
     return said, plan_lines(found.plan, locale)
 
 
-def evidence_is_open(evidence: Mapping[str, Any]) -> bool:
-    """An answer about the results (which value is the planned metric) would change what the plan says."""
-    answers = _dict(_dict(evidence.get("plan")).get("answers"))
-    reasons = {_dict(answer).get("reason") for answer in answers.values()}
-    return bool(reasons & {"name_open", "split_open", "metric_not_in_plan", "runs_not_in_plan"})
-
-
 def _stat(value: Any) -> str:
     number = num(value)
     return "—" if number is None else f"{number:.4g}"

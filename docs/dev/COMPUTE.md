@@ -362,6 +362,7 @@ One JSON object per line (`schemas/compute/ledger-entry.schema.json`):
   stays empty;
 * entries carry their run's `import_id`; readers (`ExperimentService.ledger`) drop entries whose
   run was never committed or whose `import_id` does not match.
+* a file that is there but cannot be read (permissions, a folder in its place) → `run.ledger_unreadable` (HTTP 500).
 
 ### Marks
 

@@ -45,7 +45,7 @@ def url(ws_id: str, pid: str) -> str:
 def lock(api: Any, url: str, *, plan: dict[str, Any] | None = None, status: int = 200, **body: Any) -> Any:
     view = api.get(url).json()
     seqs = {"draft_seq": view["draft_seq"], "plan_seq": view["plan_seq"]}
-    response = api.post(f"{url}/lock", {"plan": plan, **seqs, **body})
+    response = api.post(f"{url}/lock", {"plan": plan, **seqs, **body}, headers={"X-Orange-Client": "web"})
     assert response.status_code == status, response.text
     return response.json()
 
@@ -55,7 +55,7 @@ def bring(api: Any, clock: FrozenClock, tmp: Path, url: str, name: str, **fields
     label, seed, value = fields.pop("label", None), fields.pop("seed", 1), fields.pop("value", 0.9)
     folder = tmp / name
     folder.mkdir()
-    record = {"seed": seed, "started_at": (LOCK + 24 * HOUR).timestamp(), "exit_code": 0}
+    record = {"seed": seed, "started_at": (LOCK + 24 * HOUR).timestamp(), "exit_code": fields.pop("exit_code", 0)}
     record["labels"] = {"plan": label, "dataset": "cifar100"} if label else {}
     (folder / "run.json").write_text(json.dumps(record), encoding="utf-8")
     (folder / "metrics.json").write_text(json.dumps({fields.pop("metric", "acc"): value}), encoding="utf-8")
@@ -80,6 +80,7 @@ def test_from_an_empty_page_to_a_verdict(api: Any, ow: Any, url: str, pid: str, 
 
     view = lock(api, url, plan=PLAN)
     assert view["current"]["version"] == 1 and view["current"]["file"] == "ok" and view["draft"] is None
+    assert view["versions"][0]["locked_by"] == "web"  # the client that asked
     assert (ow.workspace.root / view["current"]["path"]).is_file()
     assert view["comparison"]["wanted"] == 6 and view["comparison"]["to_run"]
 
@@ -126,6 +127,7 @@ def test_archived_points_keep_their_plan(api: Any, ow: Any, url: str, pid: str, 
     view = lock(api, url, plan=PLAN)
     ow.points.archive(pid, expected_revision=ow.points.get(pid).revision)
     assert api.get(url).json()["current"]["version"] == 1
+    assert view["archived"] is False and api.get(url).json()["archived"] is True
     err(api.put(url, {"plan": {}, "draft_seq": view["draft_seq"]}), 409, "plan.point_archived")
 
 
@@ -173,7 +175,9 @@ def test_the_target_says_what_the_plan_must_provide(api: Any, ow: Any, ws_id: st
     assert api.get(f"/api/workspaces/{ws_id}/points/{own}/plan").json()["target"] is None
 
 
-def test_an_import_says_how_far_the_plan_is(api: Any, clock: FrozenClock, tmp_path: Path, url: str) -> None:
+def test_an_import_says_how_far_the_plan_is(
+    api: Any, ow: Any, clock: FrozenClock, tmp_path: Path, url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     assert bring(api, clock, tmp_path, url, "before", title="old")["plan"] is None
     clock.set(LOCK + 49 * HOUR)
     lock(api, url, plan=PLAN)
@@ -190,6 +194,15 @@ def test_an_import_says_how_far_the_plan_is(api: Any, clock: FrozenClock, tmp_pa
     assert unsaid["plan"]["questions"][0]["kind"] == "run_not_said"
     elsewhere = bring(api, clock, tmp_path, url, "three", label="method", seed=4, title="Another experiment")
     assert elsewhere["experiment_created"]
+    short = bring(api, clock, tmp_path, url, "four", label="method", seed=5, point="P1")
+    assert short["experiment"]["id"] == plan["current"]["experiment_id"]
+    assert short["plan"]["not_counted"] is None
+
+    failed = bring(api, clock, tmp_path, url, "five", label="method", seed=6, exit_code=1)
+    assert failed["plan"]["not_counted"] == "not_succeeded" and failed["plan"]["got"] == short["plan"]["got"]
+    monkeypatch.setattr(ow.plans, "view", lambda pid: {}["nothing"])
+    broken = bring(api, clock, tmp_path, url, "six", label="method", seed=7)  # the run is imported all the same
+    assert broken["plan"] is None and broken["run"]["id"] == "R0007"
 
 
 def test_evidence_records_what_was_previewed(
@@ -228,7 +241,11 @@ def test_evidence_records_what_was_previewed(
     seen = {"revision": second["revision"], "plan_seq": second["plan_seq"]}
     err(api.post(evidence, {**body, **seen}), 409, "conflict")
     third = preview()
+    assert [r["run"] for r in third["evidence"]["plan"]["left_out"]] == []
+    # a run imported since the preview is no conflict: the evidence says that it was not used
+    bring(api, clock, tmp_path, url, "late", label="method", seed=4, value=0.5)
     done = api.post(evidence, {**body, "revision": third["revision"], "plan_seq": third["plan_seq"]})
     assert done.status_code == 200, done.text
     recorded = api.get(f"/api/workspaces/{ws_id}/points/{pid}").json()["experiment_evidence"]
     assert recorded["plan"]["version"] == 2 and recorded["rigor"]["preregistered_metric"] is True
+    assert [(r["run"], r["reason"]) for r in recorded["plan"]["left_out"]] == [("R0007", "not_selected")]

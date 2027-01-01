@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 
 import pytest
@@ -72,7 +73,7 @@ def test_a_later_draft_does_not_replace_the_locked_sheet(workspace: Workspace) -
     service = PlanService(workspace)
     lock(workspace, pid)
     lock(workspace, pid, plan(seeds=12), reason="a reviewer\nasked")
-    assert service.export(pid, draft=True) == service.export(pid)  # no draft: the locked sheet, not marked as one
+    assert "DRAFT" not in service.export(pid, locale="en")[1]
     service.save_draft(pid, plan(seeds=5), draft_seq=service.get(pid).draft_seq)
     text = service.export(pid, locale="en")[1]
     assert "- Version: 2" in text and "- Why this version: a reviewer asked" in text
@@ -104,6 +105,66 @@ def test_the_hypothesis_of_the_card_is_shown_when_it_is_another_one(workspace: W
     assert "card_hypothesis" not in service.version(pid, 1).contract
 
 
+def test_without_a_draft_the_sheet_to_lock_has_the_card_as_it_is_now(workspace: Workspace) -> None:
+    """A new version may differ only in what the card says: nobody locks that text unseen."""
+    pid = add_point(workspace)
+    card, service = PointService(workspace), PlanService(workspace)
+    card.update_fields(pid, {"method": "Top-k keys."})
+    lock(workspace, pid)
+    card.update_fields(pid, {"method": "Learned keys."})
+    name, text = service.export(pid, draft=True, locale="en")
+    assert name == f"{pid}-plan-draft.md" and "DRAFT" in text and "## Method\n\nLearned keys.\n" in text
+    assert PLAN["success"] in text and "SHA-256" not in text
+    assert "Top-k keys." in service.export(pid, locale="en")[1]
+
+
+@pytest.mark.parametrize(
+    ("written", "escaped"),
+    [
+        ("latency<baseline and accuracy>0.9, p < 0.05", "latency\\<baseline and accuracy>0.9, p < 0.05"),
+        ("a*b*c of val_acc, _all_ of `k`", "a\\*b\\*c of val_acc, \\_all\\_ of \\`k\\`"),
+        ("[x](y) ~~no~~ ~5 &lt; R&D |x|", "\\[x](y) ~\\~no\\~\\~ ~5 \\&lt; R&D \\|x\\|"),
+        ("C:\\data \\* \\", "C:\\data \\\\\\* \\\\"),
+        ("# 1", "\\# 1"),
+        ("- 0.5 points", "\\- 0.5 points"),
+        ("-0.5 points", "-0.5 points"),
+        ("3. more", "3\\. more"),
+        ("3.5 more", "3.5 more"),
+        ("> 2", "\\> 2"),
+        ("===", "\\==="),
+    ],
+)
+def test_what_the_user_wrote_stays_text(workspace: Workspace, written: str, escaped: str) -> None:
+    """In every field and name; how a reader shows it is tested with the terminal (``test_cli_exp.py``)."""
+    pid = add_point(workspace, written)
+    PointService(workspace).update_fields(pid, {"method": written})
+    fields = dict.fromkeys(("steps", "success", "stop", "budget", "limits"), written)
+    names = {"metrics": [{"name": f"m {written}", "better": "lower", "note": written}]}
+    lock(workspace, pid, plan(**fields, **names, baselines=[{"name": f"b {written}", "note": written}]))
+    lock(workspace, pid, plan(**fields, **names, seeds=1), reason=written)
+    first, second = (PlanService(workspace).export(pid, version=version, locale="en")[1] for version in (1, 2))
+    assert first.startswith(f"# Experiment plan: {escaped}\n") and first.count(f"\n\n{escaped}\n\n") == 6
+    inside = escaped.replace("\\#", "#") if written.startswith("#") else escaped
+    name = inside if written[0] not in "-3>=" else written
+    assert f"- m {name}: lower is better; {escaped}\n" in first and f"| b {name} ({escaped}) |" in first
+    assert f"- Why this version: {escaped}\n" in second
+
+
+def test_lines_stay_lines(workspace: Workspace) -> None:
+    pid = add_point(workspace)
+    lock(workspace, pid, plan(success="one:\n  a\n\n\ttwo\nthree"))
+    text = PlanService(workspace).export(pid)[1]
+    assert "\n\none:  \n\u00a0\u00a0a\n\n\u00a0two  \nthree\n\n" in text
+
+
+def test_the_sheet_holds_no_control_characters(workspace: Workspace) -> None:
+    pid = add_point(workspace)
+    lock(workspace, pid, plan(success="a\x1b[2Jb \u202ec", baselines=[{"name": "x\x1by"}]))
+    sheet = PlanService(workspace).export(pid, locale="en")[1]
+    assert "a\ufffd\\[2Jb \ufffdc" in sheet and "x\ufffdy" in sheet and '"x\\u001by"' in sheet
+    assert not re.search("[\x00-\x08\x0b-\x1f\u202e]", sheet)
+
+
 def test_special_characters_do_not_break_the_table(workspace: Workspace) -> None:
     pid = add_point(workspace, "A | B")
     content = plan(
@@ -117,9 +178,9 @@ def test_special_characters_do_not_break_the_table(workspace: Workspace) -> None
     assert "Nothing is random: one finished run per row is enough." in text
     rows = [line for line in text.splitlines() if line.startswith("| say")]
     assert rows == [
-        '| say "a\\|b" \\ `c` (line one line \\| two) | D1 | [ ] | '
+        '| say "a\\|b" \\ \\`c\\` (line one line \\| two) | D1 | [ ] | '
         '`` write_run_json(..., plan="say \\"a\\|b\\" \\\\ `c`", dataset="D1") `` |',
-        '| say "a\\|b" \\ `c` | D2 | [ ] | '
+        '| say "a\\|b" \\ \\`c\\` | D2 | [ ] | '
         '`` write_run_json(..., plan="say \\"a\\|b\\" \\\\ `c`", dataset="D2") `` |',
     ]
 

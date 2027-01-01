@@ -1,4 +1,8 @@
-"""The plan as a sheet to read, print or hand to somebody who has no Orange (Markdown)."""
+"""The plan as a sheet to read, print or hand to somebody who has no Orange (Markdown).
+
+What the user wrote is plain text: it is escaped so that every Markdown reader, the terminal included, shows it as it
+was written, ``latency<baseline and accuracy>0.9`` and ``a*b*c`` as well, and line by line.
+"""
 
 from __future__ import annotations
 
@@ -13,16 +17,47 @@ __all__ = ["render_sheet"]
 
 _MAX_BOXES = 10
 
+#: What a Markdown reader would take for more than text. ``_`` inside a word, ``5 < 6`` and ``R&D`` are just text.
+_INLINE = re.compile(
+    r"""\\(?=[!-/:-@\[-`{-~]|$)  # a backslash that escapes something, or breaks the line
+    | [*`\[|]
+    | (?<![^\W_])_ | _(?![^\W_])
+    | <(?=[A-Za-z/!?])
+    | &(?=\#?\w+;)
+    | (?<=\S)~
+    | (?<=\s)\#(?=\#*$)
+    """,
+    re.VERBOSE,
+)
+#: What would make a line a heading, a quote, a list, a rule or a table.
+_BLOCK = re.compile(r"^(?:(?=\#{1,6}(?:\s|$)|>|[-+](?:\s|$)|[-=:| ]+$)|\d{1,9}(?=[.)](?:\s|$)))")
+#: Characters that move the cursor of a terminal or change the order of the text on the screen.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 
-def _cell(text: str) -> str:
-    return " ".join(re.sub(r"(\\*)\|", r"\1\1\\|", text).split())
+
+def _plain(line: str) -> str:
+    return _BLOCK.sub(r"\g<0>\\", _INLINE.sub(r"\\\g<0>", line))
+
+
+def _line(text: str) -> str:
+    """``text`` as plain text in one line."""
+    return _plain(" ".join(text.split()))
+
+
+def _lines(text: str) -> str:
+    """``text`` as plain text that keeps its lines and their indentation."""
+    out = []
+    for line in text.split("\n"):
+        words = line.strip()
+        out.append("\u00a0" * (len(line) - len(line.lstrip())) + _plain(words) if words else "")
+    return re.sub(r"(?<=[^\n])\n(?=[^\n])", "  \n", "\n".join(out))
 
 
 def _code(text: str) -> str:
-    """``text`` as inline code inside a table, whatever it holds."""
+    """``text`` as inline code, whatever it holds."""
     fence = "`" * (max((len(run) for run in re.findall(r"`+", text)), default=0) + 1)
     pad = " " if fence != "`" else ""
-    return f"{fence}{pad}{text}{pad}{fence}".replace("|", "\\|")
+    return f"{fence}{pad}{text}{pad}{fence}"
 
 
 def _quoted(text: str) -> str:
@@ -31,8 +66,9 @@ def _quoted(text: str) -> str:
 
 
 def _call(plan: str, dataset: str = "") -> str:
+    """The call that hands in a run, for a cell of a table."""
     data = f", dataset={_quoted(dataset)}" if dataset else ""
-    return _code(f"write_run_json(..., plan={_quoted(plan)}{data})")
+    return _code(f"write_run_json(..., plan={_quoted(plan)}{data})").replace("|", "\\|")
 
 
 def render_sheet(
@@ -52,9 +88,9 @@ def render_sheet(
         """The name, with the note the first time."""
         first = id(item) not in seen
         seen.add(id(item))
-        return _cell(item.name or tr("open")) + (f" ({_cell(item.note)})" if item.note and first else "")
+        return (_line(item.name) or tr("open")) + (f" ({_line(item.note)})" if item.note and first else "")
 
-    lines = [f"# {tr('title', title=' '.join(title.split()))}", ""]
+    lines = [f"# {tr('title', title=_line(title))}", ""]
     lines.append(f"- {tr('point', point=point)}")
     if version is None:
         lines.append(f"- **{tr('draft')}**")
@@ -63,14 +99,14 @@ def render_sheet(
         lines.append(f"- {tr('version', version=version.version)}")
         lines.append(f"- {tr('locked', time=f'{locked[:16]} (UTC{locked[16:]})')}")
         if version.reason:
-            lines.append(f"- {tr('reason', reason=' '.join(version.reason.split()))}")
+            lines.append(f"- {tr('reason', reason=_line(version.reason))}")
         file = f"contract-v{version.version}.yaml"  # contract.yaml holds the version in force, which may be another
         lines.append(f"- {tr('checksum', file=file, sha256=f'`{version.sha256}`')}")
     lines.append("")
-    lines += section("hypothesis", plan.hypothesis, needed=True)
-    lines += section("card_hypothesis", card_hypothesis(plan, claim))
-    lines += section("method", claim.method)
-    lines += section("steps", plan.steps)
+    lines += section("hypothesis", _lines(plan.hypothesis), needed=True)
+    lines += section("card_hypothesis", _lines(card_hypothesis(plan, claim)))
+    lines += section("method", _lines(claim.method))
+    lines += section("steps", _lines(plan.steps))
 
     comma = "、" if locale.lower().startswith("zh") else ", "
     fixed = plan.seeds == NO_RANDOMNESS
@@ -96,21 +132,21 @@ def render_sheet(
         "- "
         + tr(
             "metric_note" if m.note else "metric",
-            name=m.name or tr("open"),
+            name=_line(m.name) or tr("open"),
             better=tr(m.better) if m.better else tr("open"),
-            note=" ".join(m.note.split()),
+            note=_line(m.note),
         )
         for m in plan.metrics
     ]
     lines += section("metrics", "\n".join(metrics), needed=True)
-    lines += section("success", plan.success, needed=True)
-    lines += section("stop", plan.stop, needed=True)
-    lines += section("budget", plan.budget)
-    lines += section("limits", plan.limits)
+    lines += section("success", _lines(plan.success), needed=True)
+    lines += section("stop", _lines(plan.stop), needed=True)
+    lines += section("budget", _lines(plan.budget))
+    lines += section("limits", _lines(plan.limits))
 
     labels = {"plan": "method", **({"dataset": plan.datasets[0].name} if plan.datasets else {})}
     lines += [f"## {tr('hand_in')}", ""]
     lines += [tr("hand_in_text", labels=_code(f'"labels": {json.dumps(labels, ensure_ascii=False)}')), ""]
     lines += [f"## {tr('changes')}", "", f"| {tr('date')} | {tr('what')} | {tr('why')} |", "|---|---|---|"]
     lines += ["| | | |"] * 4 + ["", tr("changes_text"), ""]
-    return "\n".join(lines)
+    return _CONTROL.sub("\ufffd", "\n".join(lines))

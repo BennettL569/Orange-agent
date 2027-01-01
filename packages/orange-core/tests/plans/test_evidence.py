@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from orange_core.errors import ConflictError
+from orange_core.experiments import LedgerUnreadable
 from orange_core.i18n import t
 from orange_core.points.model import ExperimentEvidence
 from orange_core.points.plan_text import answer_text, plan_lines
@@ -339,7 +340,7 @@ def test_every_code_has_its_words(lab: Lab, locale: str) -> None:
     ).split()
     whys = (
         "not_said set_aside before_plan other_item other_dataset dataset_not_said no_start start_impossible close"
-        " no_zone date_only clock_back imported_before started_before"
+        " no_zone date_only zone_not_noted clock_back imported_before started_before"
     ).split()
     runs = [{"run": f"R{n:04d}", "why": why} for n, why in enumerate([*whys, ""], 1)]
     for reason in reasons:
@@ -363,12 +364,16 @@ def test_an_unreadable_result_file_does_not_hide_the_plan(
     def broken(*args: Any, **kwargs: Any) -> Any:
         raise OSError("input/output error")
 
-    monkeypatch.setattr("orange_core.experiments.service.ExperimentService.ledger", broken)
+    monkeypatch.setattr("orange_core.experiments.service.read_ledger", broken)
     with caplog.at_level(logging.WARNING):
         view = lab.plans.view(lab.pid)
     assert view.results_unreadable is True and view.comparison is None
     assert view.current is not None and view.current.version == 1
     assert "input/output error" in caplog.text
+    with pytest.raises(LedgerUnreadable):
+        lab.say(values={"acc": [{"name": "acc"}]})
+    lab.say(values={"acc": "not_measured"})  # needs no result to look at
+    lab.say(values={"acc": None})
 
 
 def test_without_a_locked_plan_there_is_nothing_to_compare(lab: Lab) -> None:

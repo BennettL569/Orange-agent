@@ -493,7 +493,8 @@ export interface paths {
          * Record Evidence
          * @description Record experiment evidence from imported runs (design §8.1); ``dry_run`` previews without
          *     writing (works in a read-only workspace, ignores ``revision`` and ``plan_seq``) and answers with the two
-         *     it was computed from: send those to record exactly what was previewed.
+         *     it was computed from: send those, and nothing is recorded when the point or its plan has changed since. A run
+         *     imported since is no conflict: the evidence then names it as not used.
          */
         post: operations["record_evidence_api_workspaces__ws__points__pid__evidence_post"];
         delete?: never;
@@ -3953,6 +3954,8 @@ export interface components {
             not_counted: components["schemas"]["RunAside"][];
             /** Runs */
             runs: components["schemas"]["ComparisonRun"][];
+            /** Started */
+            started: string[];
             /** Pairs */
             pairs: components["schemas"]["EvidencePair"][];
             /**
@@ -4005,6 +4008,8 @@ export interface components {
              * @enum {string}
              */
             source: "user" | "label" | "none";
+            /** Not Counted */
+            not_counted: ("void" | "not_succeeded" | "duplicate_files") | "other_dataset" | null;
         };
         /**
          * ComparisonTime
@@ -4025,6 +4030,8 @@ export interface components {
             first_run: string | null;
             /** First Started At */
             first_started_at: string | null;
+            /** First Check */
+            first_check: ("zoned" | "no_zone" | "date_only" | "impossible") | null;
             /** Unknown */
             unknown: components["schemas"]["PlanAnswerRun"][];
         };
@@ -5128,6 +5135,8 @@ export interface components {
         PlanPage: {
             /** Point Id */
             point_id: string;
+            /** Archived */
+            archived: boolean;
             draft: components["schemas"]["PlanContent"] | null;
             /** Draft Seq */
             draft_seq: number;
@@ -5796,11 +5805,8 @@ export interface components {
         RunAside: {
             /** Run */
             run: string;
-            /**
-             * Reason
-             * @enum {string}
-             */
-            reason: "set_aside" | "void" | "not_succeeded" | "duplicate_files";
+            /** Reason */
+            reason: ("void" | "not_succeeded" | "duplicate_files") | "set_aside";
             /**
              * Why
              * @default

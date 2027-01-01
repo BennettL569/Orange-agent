@@ -59,6 +59,7 @@
   "plans.why.close": "开始时间在定稿前十分钟以内",
   "plans.why.no_zone": "开始时间没有时区",
   "plans.why.date_only": "开始时间没有写到分钟",
+  "plans.why.zone_not_noted": "由旧版 Orange 导入，当时没有记录开始时间是否带时区",
   "plans.why.clock_back": "这台电脑的时钟改动过",
   "plans.why.imported_before": "在定稿之前导入",
   "plans.why.started_before": "依据 run.json 里的时间，在定稿之前开始",
@@ -123,7 +124,7 @@
   "plans.time.fit": "时间对得上",
   "plans.time.no_fit": "时间对不上",
   "plans.time.cannot_tell": "无法判断",
-  "plans.time.first": "{state}。第 1 版在 {locked} 定稿。依据 run.json 里的时间，最早的运行（{run}）在 {started} 开始。",
+  "plans.time.first": "{state}。第 1 版在 {locked} 定稿。依据 run.json 里的时间，最早的运行（{run}）在 {started} 开始{check, select, zoned {} no_zone {（run.json 没有写时区，按 UTC 读取）} date_only {（UTC；run.json 没有写到分钟）} other {（UTC；由旧版 Orange 导入，当时没有记录 run.json 是否写了时区）}}。",
   "plans.time.no_start": "{state}。第 1 版在 {locked} 定稿。所有运行的 run.json 里都没有可用的开始时间。",
   "plans.time.unknown": "无法判断在定稿之前还是之后开始：{runs}。",
 
@@ -153,6 +154,7 @@
   "plans.file.missing": "{path} 没能写出或读取。计划照样已定稿。",
 
   "plans.note.claim_differs": "卡片的假设或方法和定稿时不同。如果实验要检验的是新的说法，请定稿新的一版。",
+  "plans.note.archived": "这个研究点已归档。计划书可以查看；要修改计划书或记录证据，请先恢复研究点。",
   "plans.note.clock_back": "各版本的日期先后不一致，说明这台电脑的时钟在中间改动过。因此只能根据保存的顺序判断先后。",
 
   "plans.target.expects": "你的目标 {name} 要求证据分达到 {e, number}：至少 {seeds, number} 个种子{ablation, select, yes {和一个消融实验} other {}}。",
@@ -167,7 +169,7 @@
 
   "plans.lock.question": "将第 {version} 版定稿？Orange 会记录日期和校验值。以后仍可修改：修改会产生第 {next} 版并需要写明原因，第 {version} 版仍可查看。",
   "plans.lock.why": "为什么修改计划？",
-  "plans.lock.runs_before": "已有 {n, number} 次运行是在之前的版本下开始的。对它们来说，以那一版的指标为准。",
+  "plans.lock.runs_before": "已有 {n, number} 次运行：{runs}。对它们来说，以开始时生效的那一版的指标为准，不看新的一版。",
   "plans.lock.leave_out": "这 {n, number} 次运行不计入计划。计划书不对它们作判断，仍以你自己的回答为准。",
   "plans.lock.count": "计入计划。对它们，“预先注册了指标”会被判为“未通过”。仅凭这些运行，这个研究点不能算“实验验证”，除非你写明之前在哪里、什么时候定过指标。以后的新运行不受影响。"
 }

@@ -10,6 +10,7 @@ from __future__ import annotations
 import shlex
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from datetime import UTC
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
@@ -38,7 +39,7 @@ if TYPE_CHECKING:
     from orange_core.plans.comparison import Comparison, ComparisonRun, EvidencePair, Question
     from orange_core.points.model import PlanOpenItem
 
-__all__ = ["after_import", "exp_app", "run_line"]
+__all__ = ["after_import", "evidence_hints", "exp_app", "run_line"]
 
 exp_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
 
@@ -152,15 +153,20 @@ def _question_text(question: Question) -> str:
     )
 
 
-def run_line(raw: ComparisonRun | Mapping[str, Any]) -> str:
-    """What a run is in the plan."""
+def run_line(raw: ComparisonRun | Mapping[str, Any]) -> tuple[str, str]:
+    """What a run is in the plan, and why it is no result of it; with the style of the line."""
     from orange_core.plans.comparison import ComparisonRun
 
     row = ComparisonRun.model_validate(raw)
     if row.kind in (None, "none"):
-        return msg(f"cli.exp.run_is_{'nothing' if row.kind is None else 'none'}", run=row.run)
-    key = "cli.exp.run_is_on" if row.datasets else "cli.exp.run_is"
-    return msg(key, run=row.run, item=_item_text(row.kind, row.name), datasets=_list(row.datasets))
+        text = msg(f"cli.exp.run_is_{'nothing' if row.kind is None else 'none'}", run=row.run)
+    else:
+        key = "cli.exp.run_is_on" if row.datasets else "cli.exp.run_is"
+        text = msg(key, run=row.run, item=_item_text(row.kind, row.name), datasets=_list(row.datasets))
+    if row.not_counted is None:
+        return text, "green"
+    group = "plans.why" if row.not_counted == "other_dataset" else "points.evidence.run_reason"
+    return msg("cli.exp.run_not_counted", run=text, why=msg(f"{group}.{row.not_counted}")), "yellow"
 
 
 def after_import(pid: str, plan: Mapping[str, Any]) -> list[tuple[str, str]]:
@@ -179,6 +185,12 @@ def _command(*args: str) -> str:
     return shlex.join(["orange", *args])
 
 
+def _metric_command(pid: str, metric: str, *options: str) -> str:
+    """A name such as ``-ELBO`` would be read as an option, unless it stands behind ``--``."""
+    named = [*options, "--", metric] if metric.startswith("-") else [metric, *options]
+    return _command("exp", "metric", pid, *named)
+
+
 def _how_to_answer(view: PlanView, question: Question) -> list[str]:
     """What can be said, and the command that says it."""
     assert view.current is not None
@@ -195,14 +207,13 @@ def _how_to_answer(view: PlanView, question: Question) -> list[str]:
     else:
         out.append(msg("plans.question.values", values=_list(_value(v.name, v.split) for v in question.values)))
     names = list(dict.fromkeys(v.name for v in question.values))
-    args = ["exp", "metric", view.point_id, question.metric or ""]
     if question.kind == "split_open":
-        args += ["--is", names[0] if len(names) == 1 else "NAME", "--split", "SPLIT"]
+        args = ["--is", names[0] if len(names) == 1 else "NAME", "--split", "SPLIT"]
     else:
-        args += ["--is", "NAME"]
+        args = ["--is", "NAME"]
     if len(question.datasets) < len(plan.datasets):  # an answer without --data replaces those for other datasets too
         args += [part for name in question.datasets for part in ("--data", name)]
-    out.append(msg("cli.exp.answer", command=_command(*args)))
+    out.append(msg("cli.exp.answer", command=_metric_command(view.point_id, question.metric or "", *args)))
     return [*out, msg(f"cli.exp.answer.{'split' if question.kind == 'split_open' else 'metric'}")]
 
 
@@ -220,12 +231,12 @@ def _deviations(view: PlanView, found: Comparison) -> list[str]:
             reason=d.reason,
         )
         out.append(text)
-        if d.kind == "metric_absent" and d.metric:
+        if d.kind == "metric_absent" and d.metric and not view.archived:
             said = view.values.get(d.metric)
             words = said.values if said is not None and isinstance(said.values, list) else []
             if not any(w.split or w.dataset for w in words):  # else the command would forget where they count
                 also = [part for name in [*(w.name for w in words), "NAME"] for part in ("--is", name)]
-                out.append("  " + msg("cli.exp.answer", command=_command("exp", "metric", view.point_id, d.metric, *also)))
+                out.append("  " + msg("cli.exp.answer", command=_metric_command(view.point_id, d.metric, *also)))
     return out
 
 
@@ -262,11 +273,13 @@ def _time_lines(found: Comparison, locale: str) -> list[str]:
     if time is None:
         return []
     state = msg(f"plans.time.{time.state}")
-    if time.first_run is None:
-        out = [msg("plans.time.no_start", state=state, locked=_time(time.locked_at))]
+    about = {"state": state, "locked": _time(time.locked_at)}
+    if time.first_run is None or time.first_started_at is None:
+        out = [msg("plans.time.no_start", **about)]
     else:
-        started = _time(time.first_started_at)
-        out = [msg("plans.time.first", state=state, locked=_time(time.locked_at), run=time.first_run, started=started)]
+        zoned, at = time.first_check == "zoned", time.first_started_at
+        started = _time(at) if zoned else at.astimezone(UTC).strftime("%Y-%m-%d %H:%M")  # as it stands in run.json
+        out = [msg("plans.time.first", **about, run=time.first_run, started=started, check=time.first_check or "not_noted")]
     if time.unknown:
         out.append(msg("plans.time.unknown", runs=runs_text(time.unknown, locale)))
     return [*out, msg("plans.evidence.limit")]
@@ -318,6 +331,33 @@ def _evidence_command(pid: str, pair: EvidencePair) -> str:
     return _command("point", "evidence", pid, *args)
 
 
+def evidence_hints(pid: str, evidence: Mapping[str, Any]) -> list[str]:
+    """The ways out of an answer of the plan that is open, or that the user knows better, as commands."""
+    from orange_core.plans.rules import NOTE_COUNTS
+    from orange_core.points.model import ExperimentEvidence
+
+    if not evidence.get("plan"):
+        return []
+    found = ExperimentEvidence.model_validate(evidence)
+    assert found.plan is not None
+    answers, out = found.plan.answers, []
+    reasons = {answer.reason for answer in answers.values()}
+    if reasons & {"name_open", "split_open", "runs_not_in_plan"}:
+        out.append(msg("cli.exp.evidence_open", id=pid))
+    if "metric_not_in_plan" in reasons:
+        names = list(dict.fromkeys(other.metric for other in found.plan.other_metrics))
+        said = ["--is", found.metric, *(["--split", found.split] if found.split else [])]
+        command = _metric_command(pid, names[0] if len(names) == 1 else "NAME", *said)
+        out.append(msg("cli.exp.evidence_metric", metric=found.metric, command=command))
+        if len(names) > 1:
+            out.append(msg("cli.exp.answer.datasets", names=_list(names)))
+    firm = [item.value for item, a in answers.items() if a.source == "plan" and a.answer == "no" and a.reason in NOTE_COUNTS]
+    if firm:
+        options = [part for item in firm for part in ("--rigor", f"{item}=yes", "--note", f"{item}=TEXT")]
+        out.append(msg("cli.exp.evidence_note", options=shlex.join(options)))
+    return out
+
+
 def _target_line(raw: Mapping[str, Any], plan: PlanContent) -> str:
     """What the target venue expects of evidence and the plan does not provide for; empty when it does."""
     target = raw.get("target")
@@ -357,6 +397,8 @@ def _show_open(state: AppState, raw: Mapping[str, Any], view: PlanView) -> None:
     for line in (_target_line(raw, plan), _count_line(plan)):
         if line:
             state.text(line)
+    if view.archived:
+        return
     if view.missing:
         state.text(msg("cli.exp.needed", fields=_fields(view.missing, plan)), style="yellow")
         state.text(msg("cli.exp.edit_hint", id=view.point_id), style="dim")
@@ -367,6 +409,17 @@ def _show_open(state: AppState, raw: Mapping[str, Any], view: PlanView) -> None:
 def _show_file(state: AppState, view: PlanView) -> None:
     if view.current is not None and view.current.file != "ok":
         state.text(msg(f"plans.file.{view.current.file}", path=view.current.path), style="yellow")
+
+
+def _show_archived(state: AppState, view: PlanView) -> None:
+    if view.archived:
+        state.text(msg("plans.note.archived"), style="yellow")
+
+
+def _writable(view: PlanView) -> None:
+    """Say it before the user writes a text or reads a question."""
+    if view.archived:
+        raise CliError("plan.point_archived", "the point is archived", details={"point_id": view.point_id})
 
 
 def _markdown(state: AppState, text: str) -> None:
@@ -461,17 +514,19 @@ def _problem(error: Mapping[str, Any]) -> str:
 
 
 @contextmanager
-def _worded(state: AppState, said: Mapping[str, Any] | Sequence[Mapping[str, Any]] | str | None) -> Iterator[None]:
-    """Name what the server refuses of ``said`` (by run, or the values of one metric) as the user wrote it."""
+def _worded(
+    state: AppState, said: Mapping[str, Any] | Sequence[Mapping[str, Any]] | str | None = None
+) -> Iterator[None]:
+    """Say what the server refuses; an entry of ``said`` (by run, or the values of one metric) as the user wrote it."""
     try:
         yield
     except OrangeApiError as exc:
         errors = [dict(error) for error in exc.details.get("errors") or []]
-        for error in errors:  # runs.R0004.datasets, values.<metric>.1.name
-            entry, field = str(error.get("field")).split(".")[-2:]
+        for error in errors:  # reason, runs.R0004.datasets, values.<metric>.1.name
+            entry, field = ["", *str(error.get("field")).split(".")][-2:]
             sent = said.get(entry) if isinstance(said, Mapping) else said[int(entry)] if entry.isdigit() and said else {}
-            value = (sent or {}).get(field)
-            error["where"] = _list(value) if isinstance(value, list) else value if value else field
+            value = (sent or {}).get(field) if error.get("code") != "too_long" else None
+            error["where"] = _list(value) if isinstance(value, list) else value or _field(field, {})
         if not errors:
             raise
         refused = CliError(exc.code, exc.message, details={**exc.details, "errors": errors})
@@ -509,6 +564,7 @@ def exp_plan(ctx: typer.Context, pid: Annotated[str, typer.Argument()], version:
         if view.prefill_cut:
             state.text(msg("cli.exp.cut", fields=_fields(view.prefill_cut, None)), style="yellow")
         _show_file(state, view)
+        _show_archived(state, view)
         if view.current is None:
             _show_open(state, raw, view)
             return
@@ -524,7 +580,7 @@ def exp_plan(ctx: typer.Context, pid: Annotated[str, typer.Argument()], version:
             state.text(msg("plans.note.clock_back"), style="yellow")
         if view.claim_differs:
             state.text(msg("plans.note.claim_differs"), style="yellow")
-        if view.draft is not None:
+        if view.draft is not None and not view.archived:
             state.text(msg("cli.exp.has_draft", time=_time(view.draft_saved_at), id=view.point_id))
 
     state.result(raw, show)
@@ -542,6 +598,7 @@ def exp_edit(
     if file is not None and discard:
         raise typer.BadParameter(msg("cli.exp.edit.one_way"))
     raw, view = _open(state, pid)
+    _writable(view)
 
     def put(plan: dict[str, Any] | None) -> dict[str, Any]:
         return state.ws_call(state.client().save_plan, view.point_id, plan, draft_seq=view.draft_seq)
@@ -599,6 +656,7 @@ def exp_lock(
     state = get_state(ctx)
     client = state.client()
     _, view = _open(state, pid)
+    _writable(view)
     pid, last = view.point_id, view.current
     plan = view.draft or (last.plan if last else view.prefill)
     assert plan is not None
@@ -617,14 +675,12 @@ def exp_lock(
         if not reason and not ask:
             raise CliError("plan.reason_required", "give --reason")
     if not state.json_output:
-        if last is None or view.draft is not None:
-            _markdown(state, state.ws_call(client.export_plan, pid, draft=True, locale=state.locale))
+        _markdown(state, state.ws_call(client.export_plan, pid, draft=True, locale=state.locale))
         if last is not None:
             fields = _fields(changed, None)
             state.text(msg("cli.exp.lock.changes", version=last.version, fields=fields))
-            counted = {run for item in view.comparison.items for run in item.runs} if view.comparison else set()
-            if counted:
-                state.text(msg("plans.lock.runs_before", n=len(counted)))
+            if started := view.comparison.started if view.comparison else []:
+                state.text(msg("plans.lock.runs_before", n=len(started), runs=_list(started)))
     if last is not None and not reason:
         reason = typer.prompt(msg("plans.lock.why")).strip()
     if last is None and view.earlier_runs:
@@ -641,14 +697,15 @@ def exp_lock(
             state.text(choices["2" if count_earlier_runs else "1"])
     question = msg("plans.lock.question", version=number, next=number + 1)
     common.confirm(state, question, yes=yes, aborted_key="cli.exp.lock.aborted")
-    after = state.ws_call(
-        client.lock_plan,
-        pid,
-        draft_seq=view.draft_seq,
-        plan_seq=view.plan_seq,
-        reason=reason or "",
-        count_earlier_runs=count_earlier_runs,
-    )
+    with _worded(state):
+        after = state.ws_call(
+            client.lock_plan,
+            pid,
+            draft_seq=view.draft_seq,
+            plan_seq=view.plan_seq,
+            reason=reason or "",
+            count_earlier_runs=count_earlier_runs,
+        )
     now = _view(after)
 
     def show() -> None:
@@ -690,12 +747,14 @@ def exp_check(ctx: typer.Context, pid: Annotated[str, typer.Argument()]) -> None
         for line in (*_time_lines(found, state.locale), *_aside(found, state.locale)):
             state.text(line)
         _show_file(state, view)
+        _show_archived(state, view)
         if view.claim_differs:
             state.text(msg("plans.note.claim_differs"), style="yellow")
         block("plans.deviation.title", _deviations(view, found))
         asked = []
         for question in found.questions:
-            asked += [_question_text(question), *("  " + line for line in _how_to_answer(view, question))]
+            answers = [] if view.archived else _how_to_answer(view, question)
+            asked += [_question_text(question), *("  " + line for line in answers)]
         block("plans.question.title", asked)
         if (numbers := _numbers_table(found)) is not None:
             state.text("\n" + msg("plans.compare.numbers"), style="bold")
@@ -703,6 +762,8 @@ def exp_check(ctx: typer.Context, pid: Annotated[str, typer.Argument()]) -> None
         if found.got:
             state.text("\n" + msg("cli.exp.success", text=" ".join(plan.plan.success.split())))
             _show_verdict(state, view)
+        if view.archived:
+            return
         if found.pairs:
             state.text("\n" + msg("cli.exp.evidence"))
             state.text("  " + _evidence_command(pid, found.pairs[0]))
@@ -720,7 +781,8 @@ def _show_verdict(state: AppState, view: PlanView) -> None:
     said = view.verdict
     if said is None:
         state.text(msg("cli.exp.verdict_line", verdict=msg("plans.verdict.open")))
-        state.text(msg("cli.exp.verdict_hint", id=view.point_id), style="dim")
+        if not view.archived:
+            state.text(msg("cli.exp.verdict_hint", id=view.point_id), style="dim")
         return
     verdict = msg("plans.verdict.version", verdict=msg(f"plans.verdict.{said.verdict}"), version=said.version)
     state.text(msg("cli.exp.verdict_line", verdict=verdict))
@@ -769,7 +831,10 @@ def exp_assign(
     why: Annotated[str | None, typer.Option("--why")] = None,
     reset: Annotated[bool, typer.Option("--reset")] = False,
 ) -> None:
-    """Without ``--data`` the datasets that the user named before stay; ``--data`` alone keeps the item."""
+    """Without ``--data`` the datasets that the user named before stay while the plan has them; ``--data`` alone keeps
+    the item."""
+    from orange_core.plans.model import norm
+
     state = get_state(ctx)
     client = state.client()
     if sum((item is not None or bool(data), not_in_plan, reset)) != 1:
@@ -781,6 +846,7 @@ def exp_assign(
     _, view = _open(state, pid)
     if view.current is None:
         raise CliError("plan.not_locked", "nothing is locked", details={"point_id": pid})
+    planned = {norm(d.name) for d in view.current.plan.datasets}
     now = {row.run: row for row in view.comparison.runs} if view.comparison else {}
     said: dict[str, Any] = {}
     if reset:
@@ -794,8 +860,8 @@ def exp_assign(
                 raise CliError("cli.exp.item_first", "say what the runs are", details={"runs": _list(unsaid)})
         for rid in ids:
             kind, name = _as_planned(view.current.plan, item) if item is not None else (now[rid].kind, now[rid].name)
-            before = view.runs.get(rid)
-            said[rid] = {"kind": kind, "name": name, "datasets": data or (before.datasets if before else None)}
+            before = [d for d in (view.runs[rid].datasets if rid in view.runs else None) or [] if norm(d) in planned]
+            said[rid] = {"kind": kind, "name": name, "datasets": data or before or None}
     with _worded(state, said):
         after = state.ws_call(client.match_plan, pid, plan_seq=view.plan_seq, runs=said)
     found = _view(after).comparison
@@ -805,7 +871,8 @@ def exp_assign(
             return
         for row in found.runs:
             if row.run in said:
-                state.text(run_line(row), style="green")
+                text, style = run_line(row)
+                state.text(text, style=style)
         state.text(_progress_text(found.got, found.wanted, found.to_run))
         if found.questions:
             state.text(msg("cli.exp.questions", id=pid), style="dim")
@@ -864,6 +931,8 @@ def exp_metric(
             state.text(msg("cli.exp.metric.said_none", metric=found[0]), style="green")
         if any(v["dataset"] is None for v in kept):
             state.text(msg("cli.exp.metric.both"), style="yellow")
+        if now.comparison is None:
+            state.text(msg("plans.compare.unreadable"), style="yellow")
         for question in now.comparison.questions if now.comparison else ():
             if question.metric and norm(question.metric) == norm(metric):
                 state.text(_question_text(question), style="yellow")
@@ -883,7 +952,8 @@ def exp_verdict(
 ) -> None:
     state = get_state(ctx)
     said = None if verdict is Verdict.reset else verdict.value.replace("-", "_")
-    after = state.ws_call(state.client().judge_plan, common.normalize_id(pid, "P"), said, note=note or "")
+    with _worded(state):
+        after = state.ws_call(state.client().judge_plan, common.normalize_id(pid, "P"), said, note=note or "")
     now = _view(after)
 
     def show() -> None:

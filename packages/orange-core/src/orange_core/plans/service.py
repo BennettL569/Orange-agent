@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field
 from orange_core.clock import utcnow
 from orange_core.errors import ConflictError
 from orange_core.events import Actor, NewEvent
-from orange_core.experiments import ExperimentService, RunMark, normalize_display_id
+from orange_core.experiments import ExperimentService, LedgerUnreadable, RunMark, normalize_display_id
 from orange_core.i18n import t
 from orange_core.plans import events as ev
 from orange_core.plans.comparison import Comparison
@@ -141,6 +141,8 @@ class PlanView(BaseModel):
     """What a client shows of a point's plan."""
 
     point_id: str
+    archived: bool
+    """The research point is archived: its plan can be read, and no change is taken."""
     draft: PlanContent | None
     draft_seq: int
     draft_saved_at: datetime | None
@@ -255,7 +257,7 @@ class PlanService:
         """Every value of the project; ``None`` when the file cannot be read: the plan is shown all the same."""
         try:
             return ExperimentService(self.ws).ledger()
-        except OSError as exc:
+        except LedgerUnreadable as exc:
             log.warning("cannot read the results: %s", exc)
             return None
 
@@ -328,6 +330,7 @@ class PlanService:
             )
         return PlanView(
             point_id=pid,
+            archived=card.is_archived,
             draft=plan.draft,
             draft_seq=plan.draft_seq,
             draft_saved_at=plan.draft_saved_at,
@@ -373,12 +376,12 @@ class PlanService:
         self, pid: str, *, version: int | None = None, draft: bool = False, locale: str | None = None
     ) -> tuple[str, str]:
         """``(file name, Markdown)`` of the sheet: of ``version``, else of the version in force. With ``draft``, or
-        when nothing is locked yet, of the draft, which may be what the card says already; a locked plan without a
-        draft has no draft sheet."""
+        when nothing is locked yet, of what a lock would lock now: the draft, without one the version in force or what
+        the card says already, each with the hypothesis and method of the card as it is now."""
         card, plan = self._point(pid), self.get(pid)
         locale = locale or self.ws.config.locale.ui_locale
-        if version is None and (not plan.versions or (draft and plan.draft is not None)):
-            content = plan.draft or self.prefill(pid)[0]
+        if version is None and (draft or not plan.versions):
+            content = plan.draft or (plan.locked.plan if plan.locked else self.prefill(pid)[0])
             text = render_sheet(
                 content, point=pid, title=card.title, claim=_claim(card), version=None, locale=locale
             )
@@ -567,15 +570,18 @@ class PlanService:
         return out
 
     def _said_values(self, pid: str, plan: PointPlan, raw: Mapping[str, Any]) -> dict[str, Any]:
-        """A metric that only an earlier version has can be explained too: that version is still looked at."""
+        """A metric that only an earlier version has can be explained too: that version is still looked at. What was
+        said before may be sent again, although the run that held the value is void now."""
         if not raw:
             return {}
         metrics = {norm(m.name): m.name for v in plan.versions for m in v.plan.metrics}
         unknown = [name for name in raw if norm(name) not in metrics]
         if unknown:
             raise PlanMetricUnknown(f"{', '.join(unknown)}: not in the plan", details={"metrics": unknown})
-        runs = set(self.runs_of(pid))
-        names = {e.name for e in ExperimentService(self.ws).ledger() if e.run_id in runs}
+        names: set[str] = set()
+        if any(isinstance(value, list) for value in raw.values()):
+            runs = set(self.runs_of(pid))
+            names = {e.name for e in ExperimentService(self.ws).ledger() if e.run_id in runs}
         datasets = [d for v in reversed(plan.versions) for d in v.plan.datasets]
         out: dict[str, Any] = {}
         for metric, value in raw.items():
@@ -585,11 +591,12 @@ class PlanService:
                 continue
             if not isinstance(value, list) or not value:
                 raise _refused(f"values.{name}", "invalid")
-            out[name] = []
+            out[name], old = [], plan.said_values(name)
+            before = old.values if old is not None and isinstance(old.values, list) else []
             for i, entry in enumerate(value):
                 at = f"values.{name}.{i}"
                 said = read_input(PlanValue, entry, at=at)
-                if said.name not in names:
+                if said.name not in names and said not in before:
                     raise _refused(f"{at}.name", "not_in_results")
                 data = None if said.dataset is None else _planned(said.dataset, datasets, f"{at}.dataset")
                 out[name].append({"name": said.name, "split": said.split, "dataset": data})

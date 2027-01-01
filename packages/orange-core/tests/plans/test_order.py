@@ -93,7 +93,7 @@ def test_runs_imported_by_an_earlier_orange_count_as_without_a_zone(lab: Lab) ->
     runs = lab.ws.state.experiments.runs
     for rid in (near, far, future):
         runs[rid] = runs[rid].model_copy(update={"start_check": None})
-    assert _order(lab, near) == ("unknown", "no_zone")
+    assert _order(lab, near) == ("unknown", "zone_not_noted")  # nobody knows that run.json has no zone
     assert _order(lab, far) == ("after", "")
     assert _order(lab, future) == ("unknown", "start_impossible")
 

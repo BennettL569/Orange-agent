@@ -62,6 +62,7 @@ from orange_core.experiments.errors import (
     ExperimentPointMismatch,
     ExperimentPointNotFound,
     InvalidRunMark,
+    LedgerUnreadable,
     RunAlreadyImported,
     RunNotCitable,
     RunNotFound,
@@ -307,16 +308,20 @@ class ExperimentService:
         return sorted(out)
 
     def ledger(self, *, run_id: str | None = None, citable_only: bool = False) -> list[LedgerEntry]:
-        """Ledger entries of committed runs (optionally of one run / only citable runs)."""
+        """Ledger entries of committed runs (optionally of one run / only citable runs). Raises
+        :class:`LedgerUnreadable`."""
         runs = dict(self._state().runs)
         key = normalize_display_id(run_id, RUN_PREFIX) if run_id else None
         out = []
-        for entry in read_ledger(self.ledger_path, runs=runs):
-            if key and entry.run_id != key:
-                continue
-            if citable_only and not runs[entry.run_id].citable:
-                continue
-            out.append(entry)
+        try:
+            for entry in read_ledger(self.ledger_path, runs=runs):
+                if key and entry.run_id != key:
+                    continue
+                if citable_only and not runs[entry.run_id].citable:
+                    continue
+                out.append(entry)
+        except OSError as exc:
+            raise LedgerUnreadable(f"results/ledger.jsonl cannot be read: {exc.strerror or exc}") from exc
         return out
 
     def ledger_view(

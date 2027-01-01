@@ -1605,7 +1605,7 @@
           "points"
         ],
         "summary": "Record Evidence",
-        "description": "Record experiment evidence from imported runs (design §8.1); ``dry_run`` previews without\nwriting (works in a read-only workspace, ignores ``revision`` and ``plan_seq``) and answers with the two\nit was computed from: send those to record exactly what was previewed.",
+        "description": "Record experiment evidence from imported runs (design §8.1); ``dry_run`` previews without\nwriting (works in a read-only workspace, ignores ``revision`` and ``plan_seq``) and answers with the two\nit was computed from: send those, and nothing is recorded when the point or its plan has changed since. A run\nimported since is no conflict: the evidence then names it as not used.",
         "operationId": "record_evidence_api_workspaces__ws__points__pid__evidence_post",
         "parameters": [
           {
@@ -14130,6 +14130,13 @@
             "type": "array",
             "title": "Runs"
           },
+          "started": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Started"
+          },
           "pairs": {
             "items": {
               "$ref": "#/components/schemas/EvidencePair"
@@ -14159,6 +14166,7 @@
           "set_aside",
           "not_counted",
           "runs",
+          "started",
           "pairs",
           "to_run"
         ],
@@ -14266,6 +14274,26 @@
               "none"
             ],
             "title": "Source"
+          },
+          "not_counted": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "void",
+                  "not_succeeded",
+                  "duplicate_files"
+                ]
+              },
+              {
+                "type": "string",
+                "const": "other_dataset"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Not Counted"
           }
         },
         "type": "object",
@@ -14274,7 +14302,8 @@
           "kind",
           "name",
           "datasets",
-          "source"
+          "source",
+          "not_counted"
         ],
         "title": "ComparisonRun",
         "description": "What a run of the point is in the plan."
@@ -14318,6 +14347,23 @@
             ],
             "title": "First Started At"
           },
+          "first_check": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "zoned",
+                  "no_zone",
+                  "date_only",
+                  "impossible"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Check"
+          },
           "unknown": {
             "items": {
               "$ref": "#/components/schemas/PlanAnswerRun"
@@ -14332,6 +14378,7 @@
           "locked_at",
           "first_run",
           "first_started_at",
+          "first_check",
           "unknown"
         ],
         "title": "ComparisonTime",
@@ -16961,6 +17008,10 @@
             "type": "string",
             "title": "Point Id"
           },
+          "archived": {
+            "type": "boolean",
+            "title": "Archived"
+          },
           "draft": {
             "anyOf": [
               {
@@ -17108,6 +17159,7 @@
         "type": "object",
         "required": [
           "point_id",
+          "archived",
           "draft",
           "draft_seq",
           "draft_saved_at",
@@ -18587,12 +18639,19 @@
             "title": "Run"
           },
           "reason": {
-            "type": "string",
-            "enum": [
-              "set_aside",
-              "void",
-              "not_succeeded",
-              "duplicate_files"
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "void",
+                  "not_succeeded",
+                  "duplicate_files"
+                ]
+              },
+              {
+                "type": "string",
+                "const": "set_aside"
+              }
             ],
             "title": "Reason"
           },

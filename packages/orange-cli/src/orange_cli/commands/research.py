@@ -25,6 +25,7 @@ from orange_cli.commands.common import (
     parse_model_options,
     parse_selection,
 )
+from orange_cli.commands.exp import evidence_hints
 from orange_cli.commands.point_drafts import follow_draft, split_papers
 from orange_cli.commands.ratings import show_held_back, target_names
 from orange_cli.progress import (
@@ -1532,8 +1533,8 @@ def point_evidence(
     assessment = preview.get("assessment") or {}
     if not state.json_output:
         state.print(render.evidence_block(preview.get("evidence") or {}))
-        if render.evidence_is_open(preview.get("evidence") or {}):
-            state.text(msg("cli.exp.evidence_open", id=real_id), style="dim")
+        for hint in evidence_hints(real_id, preview.get("evidence") or {}):
+            state.text(hint, style="yellow")
         status = preview.get("status") or {}
         state.text(_status_line(status.get("from"), status.get("to")))
         line = render.conclusion_line(preview)
@@ -1552,7 +1553,7 @@ def point_evidence(
         state.result(preview, lambda: state.text(msg("cli.point.evidence.dry_run"), style="dim"))
         return
     confirm(state, msg("cli.point.evidence.confirm", id=real_id), yes=yes)
-    # exactly what was previewed: another revision, or another plan by now, is a conflict
+    # what was previewed: another revision, or another plan by now, is a conflict
     seen = {"revision": preview.get("revision"), "plan_seq": preview.get("plan_seq")}
     result = state.ws_call(client.record_evidence, real_id, {**body, **seen})
 

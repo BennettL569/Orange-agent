@@ -890,7 +890,8 @@ class OrangeClient:
 
     def record_evidence(self, ws: str, pid: str, body: Mapping[str, Any]) -> dict[str, Any]:
         """``POST /points/{pid}/evidence`` (``dry_run: true``: the preview, nothing written; else the
-        point plus ``assessment``). Send ``revision`` and ``plan_seq`` of the preview to record exactly that."""
+        point plus ``assessment``). Send ``revision`` and ``plan_seq`` of the preview: a point or
+        plan that has changed since is a conflict."""
         return self._post(f"/workspaces/{_seg(ws)}/points/{_seg(pid)}/evidence", dict(body))
 
     # --- experiment plans ----------------------------------------------------------------------

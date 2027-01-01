@@ -518,6 +518,25 @@ def test_answers_that_fit_nothing_are_refused(
     assert svc.get(pid).plan_seq == seq
 
 
+def test_what_was_said_may_be_sent_again_when_its_run_is_void(
+    svc: PlanService, workspace: Workspace, pid: str, tmp_path: Path
+) -> None:
+    """An answer for one dataset is sent with those for the others, which may be about a run that is void by now."""
+    lock(workspace, pid, plan(datasets=[{"name": "toy"}, {"name": "SVHN"}]))
+    rid = bring_run(workspace, tmp_path / "a", pid)
+    old = {"name": "acc", "split": None, "dataset": "toy"}
+    seq = svc.match(pid, plan_seq=svc.get(pid).plan_seq, values={"accuracy": [old]}).plan_seq
+    ExperimentService(workspace).mark_run(rid, "void", reason="wrong")
+    for other in ({**old, "dataset": "SVHN"}, {**old, "name": "top1"}):  # new, and in no result
+        with pytest.raises(PlanInvalid):
+            svc.match(pid, plan_seq=seq, values={"accuracy": [old, other]})
+    with pytest.raises(PlanInvalid):
+        svc.match(pid, plan_seq=seq, values={"peak memory": [old]})
+    bring_run(workspace, tmp_path / "b", pid)
+    said = svc.match(pid, plan_seq=seq, values={"accuracy": [old, {**old, "dataset": "SVHN"}]})
+    assert (kept := said.said_values("accuracy")) is not None and len(kept.values) == 2
+
+
 def test_the_metric_of_an_earlier_version_can_still_be_explained(
     svc: PlanService, workspace: Workspace, pid: str, tmp_path: Path
 ) -> None:
@@ -556,8 +575,9 @@ def test_an_archived_point_keeps_its_plan_and_takes_no_changes(
     svc: PlanService, workspace: Workspace, pid: str
 ) -> None:
     locked = lock(workspace, pid)
+    assert svc.view(pid).archived is False
     PointService(workspace).archive(pid)
-    assert svc.view(pid).current is not None and svc.export(pid)[1]
+    assert svc.view(pid).archived and svc.view(pid).current is not None and svc.export(pid)[1]
     for write in (
         lambda: svc.save_draft(pid, plan(seeds=5), draft_seq=locked.draft_seq),
         lambda: lock(workspace, pid, plan(seeds=5), reason="x"),

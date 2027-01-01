@@ -6,6 +6,7 @@ import json
 import shlex
 import sys
 import tempfile
+import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -16,13 +17,14 @@ import pytest
 import respx
 import yaml
 from fastapi.testclient import TestClient
-from orange_cli import sdk
+from orange_cli import sdk, state
 from orange_cli.commands import common
 from orange_cli.testing import BASE_URL, PORT, run_cli, write_server_json
 from orange_core.clock import FrozenClock, frozen_clock
 from orange_core.testing import FakeRuntime
 from orange_server.app import create_app
 from orange_server.settings import ServerSettings
+from rich.console import Console
 
 LOCK = datetime(2026, 12, 31, 17, 12, tzinfo=UTC)
 HOUR = timedelta(hours=1)
@@ -76,16 +78,29 @@ def server(orange_home: Path, tmp_path: Path, clock: FrozenClock) -> Iterator[Te
 
 
 @pytest.fixture
-def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, server: TestClient) -> Path:
-    """A project with the research point P0001, which is the current folder."""
+def ow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, server: TestClient) -> Any:
+    """The open project, with the research point P0001; its folder is the current one."""
     root = tmp_path / "proj"
     made = server.post("/api/workspaces", json={"path": str(root), "init": True, "name": "Demo"})
     assert made.status_code == 201, made.text
-    state = server.app.state.orange  # type: ignore[attr-defined]
-    ow = state.workspaces.get(made.json()["id"])
+    ow = server.app.state.orange.workspaces.get(made.json()["id"])  # type: ignore[attr-defined]
     assert ow.points.add_user_point("Does sparse attention keep accuracy?", hypothesis="H1").id == "P0001"
     monkeypatch.chdir(root)
-    return root
+    return ow
+
+
+@pytest.fixture
+def project(ow: Any) -> Path:
+    return ow.workspace.root
+
+
+@pytest.fixture
+def shanghai(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    with monkeypatch.context() as patch:
+        patch.setenv("TZ", "Asia/Shanghai")
+        time.tzset()
+        yield
+    time.tzset()
 
 
 def out(*args: str, code: int = 0, **kw: Any) -> str:
@@ -111,7 +126,7 @@ def locked(tmp_path: Path, **changes: Any) -> dict[str, Any]:
     return as_json("exp", "lock", "P0001", "--yes")
 
 
-def results(tmp: Path, name: str, plan: str | None, seed: int, metrics: dict[str, Any], **record: Any) -> str:
+def results(tmp: Path, name: str, plan: str | None, seed: Any, metrics: dict[str, Any], **record: Any) -> str:
     """A folder with the results of a run that started a day after the lock."""
     folder = tmp / name
     folder.mkdir()
@@ -492,3 +507,325 @@ def test_results_that_cannot_be_read(project: Path, tmp_path: Path) -> None:
     ledger.mkdir(parents=True)
     assert "Orange cannot read the results" in out("exp", "check", "P0001", code=1)
     assert "Version: 1" in out("exp", "plan", "P0001")
+
+
+def test_a_start_is_shown_as_it_stands_in_run_json(
+    ow: Any, tmp_path: Path, clock: FrozenClock, shanghai: None
+) -> None:
+    """``datetime.now().isoformat()`` names no zone: read as UTC, and shown as local time, it was eight hours later."""
+    locked(tmp_path)  # 01:12 in Shanghai
+    clock.set(LOCK + HOUR)
+    out("run", "import", results(tmp_path, "a", "method", 1, {"acc": 1}, started_at="2027-01-01T01:20:15"), "--point", "P1")
+    text = out("exp", "check", "P1")
+    assert "Version 1 was locked 2027-01-01 01:12." in text
+    assert "the first run (R0001) started 2027-01-01 01:20, read as UTC because run.json names no time zone." in text
+    zh = out("--lang", "zh-CN", "exp", "check", "P1")
+    assert "最早的运行（R0001）在 2027-01-01 01:20 开始（run.json 没有写时区，按 UTC 读取）。" in zh
+    assert "09:20" not in text + zh
+
+    clock.set(LOCK + 48 * HOUR)
+    runs = ow.workspace.state.experiments.runs
+    runs["R0001"] = runs["R0001"].model_copy(update={"start_check": None})  # imported by an older Orange
+    text = out("exp", "check", "P1")
+    assert "started 2027-01-01 01:20 (UTC); an older version of Orange imported it" in text
+    assert "without a time zone" not in text and "R0001 (imported by an older version of Orange" in text
+    day = results(tmp_path, "b", "method", 2, {"acc": 1}, started_at="2027-01-01")
+    out("run", "import", day, "--point", "P1")
+    assert "(R0002) started 2027-01-01 00:00 (UTC); run.json names no minutes." in out("exp", "check", "P1")
+
+
+def test_a_start_with_a_zone_is_shown_in_local_time(
+    project: Path, tmp_path: Path, clock: FrozenClock, shanghai: None
+) -> None:
+    locked(tmp_path)
+    clock.set(LOCK + 48 * HOUR)
+    out("run", "import", results(tmp_path, "a", "method", 1, {"acc": 1}), "--point", "P1")
+    assert "(R0001) started 2027-01-02 01:12.\n" in out("exp", "check", "P1")
+
+
+def test_a_terminal_shows_the_texts_as_they_were_written(
+    ow: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def terminal(*, stderr: bool = False) -> Console:
+        stream = sys.stderr if stderr else sys.stdout
+        return Console(file=stream, force_terminal=True, color_system=None, width=300, markup=False, highlight=False)
+
+    written = ["Reached when latency<baseline and accuracy>0.9", "a*b*c, _all_, `k`, [x](y) &lt; 1", "- 0.5 points", "2. x"]
+    text, name = "\n".join(written), "acc<top1> *b*"
+    ow.points.update_fields("P0001", {"method": text})
+    plan = {"success": text, "stop": f"{text}\x1b[2J", "metrics": [{"name": name, "better": "higher", "note": "<b>"}]}
+    out("exp", "edit", "P1", "--file", write_plan(tmp_path, **plan))
+    monkeypatch.setattr(state, "_make_console", terminal)
+    for args, options in ((["exp", "plan", "P1"], {}), (["exp", "lock", "P1"], {"input": "y\n"})):
+        shown = out(*args, **options)
+        lines = [" ".join(line.split()) for line in shown.splitlines()]
+        for line in written[:-1]:
+            assert lines.count(line) == 3, line
+        assert lines.count("2. x") == 2 and "2. x\ufffd[2J" in lines
+        assert any(f"{name}: higher is better; <b>" in line for line in lines)
+        assert "\x1b[2J" not in shown
+
+
+def test_the_lock_of_a_later_version_names_the_runs_that_it_does_not_change(
+    project: Path, tmp_path: Path, clock: FrozenClock
+) -> None:
+    clock.set(LOCK - HOUR)
+    early = {"started_at": (LOCK - 2 * HOUR).timestamp()}
+    old = results(tmp_path, "old", "method", 1, {"acc": 1}, **early)
+    out("run", "import", old, "--point", "P0001", "--title", "Old")
+    clock.set(LOCK)
+    out("exp", "edit", "P1", "--file", write_plan(tmp_path))
+    text = out("exp", "lock", "P1", "--yes", "--count-earlier-runs")
+    assert "1  " not in text and "2  " not in text and "Count them." in text
+    assert as_json("exp", "check", "P1")["comparison"]["got"] == 1  # counted, as asked for
+
+    change = ["exp", "edit", "P1", "--file", write_plan(tmp_path, metrics=[{"name": "f1", "better": "higher"}])]
+    out(*change)
+    assert "already" not in out("exp", "lock", "P1", input="f1 is what matters\nn\n", code=1)  # R0001 is older than all
+    clock.set(LOCK + 48 * HOUR)
+    folders = [results(tmp_path, "new", "method", 2, {"acc": 1}), results(tmp_path, "unsaid", None, 3, {"acc": 1})]
+    out("run", "import", *folders, "--point", "P0001")
+    text = out("exp", "lock", "P1", input="f1 is what matters\nn\n", code=1)
+    assert "2 runs are there already: R0002, R0003." in text and "the version in force when it started" in text
+    zh = out("--lang", "zh-CN", "exp", "lock", "P1", "--yes", "--reason", "f1")
+    assert "已有 2 次运行：R0002、R0003。" in zh
+
+
+def test_a_new_version_shows_what_changed_on_the_card(ow: Any, tmp_path: Path) -> None:
+    ow.points.update_fields("P0001", {"method": "Each token keeps its k strongest keys."})
+    locked(tmp_path)
+    ow.points.update_fields("P0001", {"method": "Keys are learned per layer."})
+    assert "The card has another hypothesis or method" in out("exp", "plan", "P1")
+    assert "The card has another hypothesis or method" in out("exp", "check", "P1")
+    text = out("exp", "lock", "P1", input="the method is another one\ny\n")
+    assert "Changed since version 1: Method." in text and "Keys are learned per layer." in text
+    assert text.index("Keys are learned") < text.index("Lock version 2?")
+
+
+def test_texts_that_are_too_long_are_named(project: Path, tmp_path: Path, clock: FrozenClock) -> None:
+    locked(tmp_path)
+    assert "Note: Too long: at most 2,000 characters." in out(
+        "exp", "verdict", "P1", "reached", "--note", "x" * 2001, code=1
+    )
+    out("exp", "edit", "P1", "--file", write_plan(tmp_path, seeds=5))
+    text = out("exp", "lock", "P1", "--yes", "--reason", "x" * 1001, code=1)
+    assert "Why the plan changes: Too long: at most 1,000 characters." in text and "reason: too_long" not in text
+    zh = out("--lang", "zh-CN", "exp", "lock", "P1", "--yes", "--reason", "原" * 1001, code=1)
+    assert "为什么修改计划：太长：最多 1,000 个字符。" in zh.replace(": ", "：")
+    clock.set(LOCK + 48 * HOUR)
+    out("run", "import", results(tmp_path, "a", "method", 1, {"acc": 1}), "--point", "P1")
+    text = out("exp", "assign", "R1", "--not-in-plan", "--why", "x" * 501, code=1)
+    assert "Too long: at most 500 characters." in text and "xxx" not in text
+
+
+def test_a_run_that_does_not_count_says_why(project: Path, tmp_path: Path, clock: FrozenClock) -> None:
+    locked(tmp_path)
+    clock.set(LOCK + 48 * HOUR)
+    data = {"labels": {"plan": "method", "dataset": "ImageNet"}}
+    folders = [
+        results(tmp_path, "open", "method", 1, {"accuracy": 1}, exit_code=None),
+        results(tmp_path, "other", None, 2, {"accuracy": 1}, **data),
+        results(tmp_path, "good", "method", 3, {"accuracy": 1}),
+    ]
+    text = out("run", "import", *folders, "--point", "P1")
+    assert "R0001: Our method (CIFAR-100). Not counted (did not finish successfully" in text
+    assert "R0002: Our method. Not counted (dataset not in the plan)." in text
+    assert "R0003: Our method (CIFAR-100)\n" in text and "1 of 7 results in" in text
+    assert "R0001: Dense transformer (CIFAR-100). Not counted (" in out("exp", "assign", "R1", "--as", "dense transformer")
+    out("run", "mark", "R3", "void", "--reason", "wrong data")
+    zh = out("--lang", "zh-CN", "exp", "assign", "R3", "--as", "method")
+    assert "R0003：本文方法（CIFAR-100）。不计入（已作废）。" in zh
+
+
+def test_an_archived_point_gets_no_commands_that_are_refused(
+    ow: Any, tmp_path: Path, clock: FrozenClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    locked(tmp_path)
+    clock.set(LOCK + 48 * HOUR)
+    out("run", "import", *seven(tmp_path), results(tmp_path, "unsaid", None, 9, {"x": 1}), "--point", "P1")
+    out("exp", "edit", "P1", "--file", write_plan(tmp_path, seeds=5))
+    empty = ow.points.add_user_point("Another idea").id
+    for pid in ("P0001", empty):
+        ow.points.archive(pid)
+    editor(tmp_path, monkeypatch, "")
+    for args in (["plan", "P1"], ["check", "P1"], ["plan", empty]):
+        text = out("exp", *args)
+        assert "The research point is archived. Its plan can be read" in text
+        assert "orange exp " not in text and "orange point evidence" not in text and "orange run import" not in text
+    text = out("exp", "check", "P1")
+    assert "What are these runs in the plan: R0008?" in text and "4.02 ± 0.01 (3)" in text
+    for args in (["edit", "P1"], ["edit", "P1", "--discard"], ["lock", "P1"]):
+        text = out("exp", *args, code=1)
+        assert "Restore it before you change its experiment plan." in text and "Lock version" not in text
+    assert not (tmp_path / "opened").exists()  # nothing is typed in vain
+
+
+def test_a_rename_needs_one_answer_for_all_its_runs(project: Path, tmp_path: Path, clock: FrozenClock) -> None:
+    """The name that the plan no longer has is not sent again by a command in which the user did not type it."""
+    two = [{"name": "toy"}, {"name": "SVHN"}]
+    locked(tmp_path, datasets=two)
+    clock.set(LOCK + 48 * HOUR)
+    folders = [results(tmp_path, f"r{s}", None, s, {"accuracy": 0.9}) for s in (1, 2, 3)]
+    out("run", "import", *folders, "--point", "P0001")
+    out("exp", "assign", "R1", "R2", "--as", "dense transformer", "--data", "SVHN")
+    out("exp", "assign", "R3", "--as", "dense transformer", "--data", "toy")
+    changed = {"baselines": [{"name": "Dense (official)"}], "datasets": [{"name": "toy"}, {"name": "SVHN cropped"}]}
+    out("exp", "edit", "P1", "--file", write_plan(tmp_path, **changed))
+    out("exp", "lock", "P1", "--yes", "--reason", "clearer names")
+    assert "orange exp assign R0001 R0002 R0003 --as NAME" in out("exp", "check", "P1")
+    text = out("exp", "assign", "R1", "R2", "R3", "--as", "Dense (official)")
+    assert "R0001: Dense (official)\n" in text and "R0003: Dense (official) (toy)" in text
+    assert "orange exp assign R0001 R0002 --data NAME" in out("exp", "check", "P1")
+    assert "R0002: Dense (official) (SVHN cropped)" in out("exp", "assign", "R1", "R2", "r0001", "--data", "svhn cropped")
+
+
+def test_an_answer_about_a_void_run_does_not_stop_the_next_one(
+    project: Path, tmp_path: Path, clock: FrozenClock
+) -> None:
+    locked(tmp_path, datasets=[{"name": "toy"}, {"name": "SVHN"}])
+    clock.set(LOCK + 48 * HOUR)
+    labels = [{"labels": {"plan": "method", "dataset": name}} for name in ("toy", "SVHN")]
+    folders = [results(tmp_path, n, None, 1, {n: 0.9}, **label) for n, label in zip(("acc", "top1"), labels, strict=True)]
+    out("run", "import", *folders, "--point", "P0001")
+    out("exp", "metric", "P1", "accuracy", "--is", "acc", "--data", "toy")
+    out("run", "mark", "R1", "void", "--reason", "wrong data")
+    assert "acc (toy), top1 (SVHN)" in out("exp", "metric", "P1", "accuracy", "--is", "top1", "--data", "SVHN")
+
+
+def test_a_name_that_begins_with_a_minus(project: Path, tmp_path: Path, clock: FrozenClock) -> None:
+    locked(tmp_path, metrics=[{"name": "-ELBO", "better": "lower"}])
+    clock.set(LOCK + 48 * HOUR)
+    out("run", "import", *seven(tmp_path), "--point", "P0001")
+    text = out("exp", "check", "P1")
+    command = printed(text, "orange exp metric")
+    assert "-ELBO in the results: acc." in out(*["acc" if part == "NAME" else part for part in command])
+    assert "orange exp metric" not in out("exp", "check", "P1")
+
+
+def printed(text: str, start: str) -> list[str]:
+    """The arguments of the one command in ``text`` that begins with ``start``."""
+    [line] = [line for line in text.splitlines() if start in line]
+    return shlex.split(line[line.index(start) :])[1:]
+
+
+def test_a_firm_no_names_the_command_that_repairs_it(project: Path, tmp_path: Path, clock: FrozenClock) -> None:
+    """The files hold two metrics, and the planned name stands for the wrong one."""
+    locked(tmp_path, metrics=[{"name": "acc", "better": "higher"}])
+    clock.set(LOCK + 48 * HOUR)
+    folders = [
+        results(tmp_path, f"{plan}-{s}", plan, s, {"acc": 0.5, "f1": value + s / 1000})
+        for plan, value in (("method", 0.9), ("dense transformer", 0.8))
+        for s in (1, 2, 3)
+    ]
+    out("run", "import", *folders, "--point", "P0001")
+    command = printed(out("exp", "check", "P1"), "orange point evidence")
+    command[command.index("acc")] = "f1"
+    text = out(*command, "--rigor", "all=yes", "--dry-run")
+    assert "Metric pre-registered: failed" in text and "--note" not in text  # a note would not change it
+    repair = printed(text, "orange exp metric")
+    assert repair == ["exp", "metric", "P0001", "acc", "--is", "f1"]
+    out(*repair)
+    text = out(*command, "--rigor", "all=yes", "--dry-run")
+    assert "Metric pre-registered: passed (from the experiment plan)" in text and "orange exp metric" not in text
+
+    out("exp", "metric", "P1", "acc", "--is", "f1", "--is", "acc")
+    text = out(*command, "--rigor", "all=yes", "--dry-run")  # now two values may be meant
+    assert "What is open, and how to answer it: orange exp check P0001" in text and "orange exp metric" not in text
+
+    # with several planned metrics the user says which one it is
+    metrics = [{"name": "acc", "better": "higher"}, {"name": "recall", "better": "higher"}]
+    out("exp", "metric", "P1", "acc", "--reset")
+    out("exp", "edit", "P1", "--file", write_plan(tmp_path, metrics=metrics))
+    out("exp", "lock", "P1", "--yes", "--reason", "recall too")
+    zh = out("--lang", "zh-CN", *command, "--dry-run")
+    assert "只是名称不同（只针对一个数据集时加上 --data）：orange exp metric P0001 acc --is f1" in zh
+
+
+@pytest.mark.parametrize("version", [0, 1])
+def test_a_no_that_a_note_can_correct_names_the_options(
+    project: Path, tmp_path: Path, clock: FrozenClock, version: int
+) -> None:
+    """The runs started before the plan (0), or while an earlier version was in force (1)."""
+    metrics = [{"name": "acc", "better": "higher"}]
+    locked(tmp_path, metrics=metrics if version == 0 else [{"name": "loss", "better": "lower"}])
+    if version:
+        clock.set(LOCK + 2 * HOUR)
+        out("exp", "edit", "P1", "--file", write_plan(tmp_path, metrics=metrics))
+        out("exp", "lock", "P1", "--yes", "--reason", "loss says little")
+    clock.set(LOCK + 48 * HOUR)
+    start = {"started_at": (LOCK + (1 if version else -1) * HOUR).timestamp()}
+    folders = [
+        results(tmp_path, f"{plan}-{s}", plan, s, {"acc": value + s / 1000, "loss": 1}, **start)
+        for plan, value in (("method", 0.9), ("dense transformer", 0.8))
+        for s in (1, 2, 3)
+    ]
+    out("run", "import", *folders, "--point", "P0001")
+    command = [*printed(out("exp", "check", "P1"), "orange point evidence"), "--rigor", "all=yes", "--dry-run"]
+    text = out(*command)
+    assert "Metric pre-registered: failed" in text and "orange exp metric" not in text
+    options = printed(text.replace("TEXT: --rigor", "TEXT: x --rigor"), "x --rigor")
+    assert options.count("--note") == 1 + version
+    text = out(*command, *(part.replace("TEXT", "proposal of 2026-11-02") for part in options))
+    assert "Metric pre-registered: passed (your statement) — proposal of 2026-11-02" in text and "TEXT" not in text
+
+
+def test_the_evidence_command_names_the_split(project: Path, tmp_path: Path, clock: FrozenClock) -> None:
+    locked(tmp_path, metrics=[{"name": "acc", "better": "higher"}])
+    clock.set(LOCK + 48 * HOUR)
+    for plan, value in (("method", 0.9), ("dense transformer", 0.8)):
+        folder = Path(results(tmp_path, plan, plan, 1, {}))
+        rows = [{"name": "acc", "value": value + d, "split": split} for split, d in (("test", 0), ("val", 0.1))]
+        (folder / "metrics.jsonl").write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+        out("run", "import", str(folder), "--point", "P0001")
+    out("exp", "metric", "P1", "acc", "--is", "acc", "--split", "test")
+    command = printed(out("exp", "check", "P1"), "orange point evidence")
+    assert command[command.index("--split") + 1] == "test"
+    assert "0.8" in out(*command, "--dry-run")
+
+
+def test_the_command_for_a_missing_value_keeps_the_answers(project: Path, tmp_path: Path, clock: FrozenClock) -> None:
+    locked(tmp_path, metrics=[{"name": "accuracy", "better": "higher"}])
+    clock.set(LOCK + 48 * HOUR)
+    folders = [results(tmp_path, n, "method", s, {n: 0.9}) for s, n in enumerate(("acc", "top1"), 1)]
+    out("run", "import", *folders, "--point", "P0001")
+    out("exp", "metric", "P1", "accuracy", "--is", "acc")
+    text = out("exp", "check", "P1")
+    assert "R0002: no value for accuracy." in text
+    command = printed(text, "orange exp metric")
+    assert command == ["exp", "metric", "P0001", "accuracy", "--is", "acc", "--is", "NAME"]
+    out("exp", "metric", "P1", "accuracy", "--is", "acc", "--data", "CIFAR-100")
+    text = out("exp", "check", "P1")  # the command would forget for which dataset that was
+    assert "R0002: no value for accuracy." in text and "orange exp metric" not in text
+
+
+def test_what_the_page_adds_when_something_is_odd(project: Path, tmp_path: Path, clock: FrozenClock) -> None:
+    ablations = [{"name": f"without part {n}"} for n in range(1, 12)]
+    locked(tmp_path, ablations=ablations)
+    assert "without part 8: 0 of 1; and 3 more." in out("exp", "check", "P1")
+    clock.set(LOCK + 48 * HOUR)
+    out("run", "import", results(tmp_path, "a", "method", {"data": 1, "model": 2}, {"acc": 1}), "--point", "P1")
+    assert "Our method (CIFAR-100): 1 run has no single known seed." in out("exp", "check", "P1")
+    clock.set(LOCK - 48 * HOUR)
+    out("exp", "edit", "P1", "--file", write_plan(tmp_path, seeds=5))
+    out("exp", "lock", "P1", "--yes", "--reason", "more")
+    assert "the clock of this computer was changed in between" in out("exp", "plan", "P1")
+
+
+def test_a_card_that_says_more_than_fits(ow: Any) -> None:
+    ow.points.update_fields("P0001", {"hypothesis": "x" * 4001})
+    assert "The card says more than fits here: Hypothesis." in out("exp", "plan", "P1")
+
+
+def test_answers_while_the_results_cannot_be_read(project: Path, tmp_path: Path, clock: FrozenClock) -> None:
+    locked(tmp_path)
+    clock.set(LOCK + 48 * HOUR)
+    out("run", "import", results(tmp_path, "a", None, 1, {"acc": 1}), "--point", "P1")
+    ledger = project / "results" / "ledger.jsonl"
+    ledger.rename(tmp_path / "kept.jsonl")
+    ledger.mkdir()
+    for args in (["assign", "R1", "--as", "method"], ["metric", "P1", "accuracy", "--is", "acc"]):
+        text = out("exp", *args, code=1)
+        assert "Orange cannot read the results (results/ledger.jsonl)." in text and "internal" not in text
+    text = out("exp", "metric", "P1", "accuracy", "--none")
+    assert "accuracy: not measured." in text and "cannot compare them with the plan" in text
+    assert "Nothing is said about accuracy" in out("exp", "metric", "P1", "accuracy", "--reset")

@@ -17,8 +17,10 @@ runs nothing of it, and nothing here starts a job.
 * ``POST …/points/{pid}/plan/verdict`` ``{verdict | null, note?}`` → the view. The user's own word on what counts as
   success.
 * ``GET …/points/{pid}/plan/export?version=&draft=&locale=`` → the sheet as a Markdown attachment: the version in force
-  (or ``version``); with ``draft``, or while nothing is locked, the draft.
+  (or ``version``); with ``draft``, or while nothing is locked, what a lock would lock now: the draft, or the version
+  in force or what the card says, with the card's hypothesis and method as they are now.
 
+``archived`` in the view: the point is archived and takes no changes (409 ``plan.point_archived``).
 ``draft_seq`` and ``plan_seq`` are the numbers of the view that the request was made from; another number is a 409
 ``conflict``. Refusals: 422 ``plan.invalid`` (``details.errors``: ``[{field, code, limit?}]``), ``plan.incomplete``
 (``details.missing``), ``plan.reason_required``, ``plan.unchanged``, ``plan.run_unknown``, ``plan.metric_unknown``;

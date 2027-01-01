@@ -2545,6 +2545,7 @@ export interface ImportRunPlan {
   version: number;
   item: Pick<components['schemas']['ComparisonRun'], 'kind' | 'name' | 'source'>;
   datasets: string[];
+  not_counted: components['schemas']['ComparisonRun']['not_counted'];
   got: number;
   wanted: number;
   to_run: components['schemas']['ComparisonItem'][];

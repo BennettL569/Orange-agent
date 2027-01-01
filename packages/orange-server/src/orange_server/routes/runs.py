@@ -25,7 +25,7 @@
   a retry after a client gave up) → 409 ``run.already_imported`` with ``details.run``, unless
   ``allow_duplicate``. When the research point has a locked experiment plan, ``point`` without ``experiment`` and
   ``title`` adds the run to the experiment of the plan, and ``plan`` says what the run is in it and what is still
-  to run: ``{version, item: {kind, name, source}, datasets, got, wanted, to_run, questions}`` (as in the
+  to run: ``{version, item: {kind, name, source}, datasets, not_counted, got, wanted, to_run, questions}`` (as in the
   ``comparison`` of ``GET …/points/{pid}/plan``); null without a plan.
 * ``POST …/runs/{rid}/mark`` ``{mark: for_paper|void|none, reason?, revision?}`` → the run. ``void``
   needs a reason and is final; void runs can never be cited. Voiding a run used as experiment
@@ -167,6 +167,7 @@ def _plan_after_import(ow: OpenWorkspace, run: RunSummary) -> dict[str, Any] | N
         "version": view.current.version,
         "item": {key: own[key] for key in ("kind", "name", "source")},
         "datasets": own["datasets"],
+        "not_counted": own["not_counted"],
         **{key: now[key] for key in ("got", "wanted", "to_run", "questions")},
     }
 
