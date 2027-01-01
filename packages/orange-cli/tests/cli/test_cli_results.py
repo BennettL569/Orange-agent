@@ -238,7 +238,9 @@ def test_repro_export(server: FakeServer, tmp_path: Path, lang: str) -> None:
 
 
 @pytest.mark.parametrize("lang", LOCALES)
-@pytest.mark.parametrize("code", ["time_without_zone", "start_after_import"])
+@pytest.mark.parametrize(
+    "code", ["time_without_zone", "start_without_time", "start_after_import", "start_too_early"]
+)
 def test_run_import_says_what_is_wrong_with_the_start_time(
     server: FakeServer, tmp_path: Path, lang: str, code: str
 ) -> None:

@@ -77,7 +77,7 @@ from orange_core.experiments.errors import (
     RunImportSymlinkEscape,
     RunImportTooLarge,
 )
-from orange_core.experiments.model import METRIC_NAME_RE
+from orange_core.experiments.model import METRIC_NAME_RE, TimeKind
 
 __all__ = [
     "META_FILES",
@@ -521,20 +521,28 @@ _DROPPABLE = (
 )  # fmt: skip
 
 
-def parse_time(value: Any) -> tuple[datetime | None, bool]:
-    """``(time in UTC, whether it says its zone)``: Unix seconds, or ISO text. Without a zone it is read as UTC."""
+#: ISO text that stops at the hour, with or without a zone (``2027-01-02T09``, ``2027-01-02 09+08:00``).
+_NO_MINUTES = re.compile(r"[T ]\d\d(?:[+-]|$)", re.IGNORECASE)
+_DATE_CHARS = 10
+
+
+def parse_time(value: Any) -> tuple[datetime | None, TimeKind]:
+    """``(time in UTC, how it is written)``: Unix seconds, or ISO text. Without a zone it is read as UTC."""
     if isinstance(value, bool):
-        return None, False
+        return None, "no_zone"
     if isinstance(value, (int, float)) and math.isfinite(value) and 0 <= value < 1e11:
-        return datetime.fromtimestamp(float(value), tz=UTC), True
+        return datetime.fromtimestamp(float(value), tz=UTC), "zoned"
     if isinstance(value, str) and value.strip():
         text = value.strip().replace("Z", "+00:00")
         try:
             dt = datetime.fromisoformat(text)
         except ValueError:
-            return None, False
-        return (dt.replace(tzinfo=UTC), False) if dt.tzinfo is None else (dt.astimezone(UTC), True)
-    return None, False
+            return None, "no_zone"
+        kind: TimeKind = "no_zone" if dt.tzinfo is None else "zoned"
+        if len(text) <= _DATE_CHARS or _NO_MINUTES.search(text):
+            kind = "date_only"
+        return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC), kind
+    return None, "no_zone"
 
 
 def _seeds(value: Any) -> dict[str, int] | None:

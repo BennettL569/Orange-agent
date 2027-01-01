@@ -6,7 +6,8 @@
   what differs from the plan is a *deviation*; what only the user can say is a *question*. Names are never guessed.
 * :meth:`PlanCheck.evidence`: whether the metric of some evidence was planned before the runs it uses started. The
   versions that may have been in force at the start of each run decide that, not the version of today. *yes* and
-  *no* come from the plan; where it *cannot tell*, the user's own answer counts, as without a plan.
+  *no* come from the plan; where it *cannot tell*, the user's own answer counts, as without a plan. So it does when
+  the user says no against a *yes*, or says with a note that a *no* rests on a wrong time in ``run.json``.
 
 What a run is (method, baseline, ablation, dataset) is read under the version in force today: the user's word, else
 the labels ``plan`` and ``dataset`` of ``run.json``.
@@ -32,6 +33,7 @@ from orange_core.experiments.model import (
     ZONE_BEHIND,
     LedgerEntry,
     RunSummary,
+    StartCheck,
     check_start,
 )
 from orange_core.plans.comparison import (
@@ -49,7 +51,15 @@ from orange_core.plans.comparison import (
     RunAside,
 )
 from orange_core.plans.events import PlanVersion, PointPlan
-from orange_core.plans.model import METHOD_KEYS, PlannedMetric, PlanValue, changed_fields, norm
+from orange_core.plans.model import (
+    BEFORE_PLAN,
+    METHOD_KEYS,
+    PlannedMetric,
+    PlanValue,
+    changed_fields,
+    mentions,
+    norm,
+)
 from orange_core.points.evidence import ArmStats, Observation, assess_arms
 from orange_core.points.experiment_evidence import run_observations
 from orange_core.points.model import (
@@ -71,6 +81,14 @@ __all__ = ["Finding", "PlanCheck"]
 _DEVIATING = ("hypothesis", "card_hypothesis", "method", "metrics", "baselines", "ablations", "datasets", "seeds", "success", "stop")  # fmt: skip
 _MAX_VALUES = 200
 _METHOD = ("method", "")
+#: How much earlier or later than written a start may really be, by how exactly it is written.
+_EARLY_LATE = {
+    "zoned": (timedelta(), CLOCK_SLACK),
+    "no_zone": (ZONE_AHEAD, ZONE_BEHIND),
+    "date_only": (ZONE_AHEAD, ZONE_BEHIND + timedelta(days=1)),
+}
+#: A *no* that rests on the times in run.json (or on this plan being the first): the user may know better.
+_NOTE_COUNTS = ("locked_after_runs", "other_version")
 
 _Item = tuple[Any, str]
 """``(kind, name)``: ``method``, ``baseline``, ``ablation``, or ``none`` for a run that is not part of the plan."""
@@ -101,6 +119,14 @@ class _Match:
         """A result of the plan. An ablation may use any planned dataset and need not say which."""
         anywhere = self.kind == "ablation" and not self.other
         return self.kind not in (None, "none") and bool(self.datasets or anywhere)
+
+
+class _Which(NamedTuple):
+    """Which value of the results a planned metric is on one dataset."""
+
+    state: Literal["found", "split_open", "name_open", "not_measured"]
+    values: set[_Key]
+    """That value; while it is open, every value that it may be."""
 
 
 class Finding(NamedTuple):
@@ -156,7 +182,7 @@ class PlanCheck:
         self.usable = [run for run in self.own if run.id not in self.unusable]
         self._clock_changed = not self._dates_rise()
         self._matches: dict[str, _Match] = {}
-        self._values: dict[tuple[str, str], list[tuple[LedgerEntry, PlanValue | None]]] = {}
+        self._values: dict[tuple[str, str, str], list[tuple[LedgerEntry, PlanValue | None]]] = {}
 
     # --- what a run is -------------------------------------------------------------------------
     def match(self, run: RunSummary) -> _Match:
@@ -217,25 +243,36 @@ class PlanCheck:
         return True
 
     def order(self, run: RunSummary, version: PlanVersion) -> tuple[Order, str]:
-        """Whether ``run`` started before or after the lock of ``version``, and why it is not *after*."""
+        """Whether ``run`` started before or after the lock of ``version``, and why it is not *after*. Only
+        ``imported_before`` is certain: everything else is what ``run.json`` says."""
         lock, start = version.locked_at, run.started_at
-        if self._first_import[run.content_sha256 or run.id] < version.seq:
+        if self._imported(run) < version.seq:
             return "before", "imported_before"
         if start is None:
             return "unknown", "no_start"
         if self._clock_changed:
             return "unknown", "clock_back"
-        check = run.start_check
-        if check is None:  # a run from before Orange looked at the zone
-            check = check_start(start, run.ended_at, run.imported_at or start, start_zoned=False, end_zoned=False)
-        if check == "impossible":
+        check = self._start_check(run)
+        if check is None or check == "impossible":
             return "unknown", "start_impossible"
-        early, late = (timedelta(), CLOCK_SLACK) if check == "zoned" else (ZONE_AHEAD, ZONE_BEHIND)
+        early, late = _EARLY_LATE[check]
         if start >= lock + early:
             return "after", ""
         if start < lock - late:
             return "before", "started_before"
-        return "unknown", "close" if check == "zoned" else "no_zone"
+        return "unknown", "close" if check == "zoned" else check
+
+    @staticmethod
+    def _start_check(run: RunSummary) -> StartCheck | None:
+        """A run from before Orange looked at the zone has none."""
+        imported = run.imported_at or run.started_at
+        if run.start_check is not None or imported is None:
+            return run.start_check
+        return check_start(run.started_at, run.ended_at, imported, start="no_zone", end="no_zone")
+
+    def _imported(self, run: RunSummary) -> int:
+        """Log number of the first import of the same files."""
+        return self._first_import[run.content_sha256 or run.id]
 
     def _in_force(self, run: RunSummary) -> range:
         """The versions that may have been in force when ``run`` started; 0 stands for none."""
@@ -249,47 +286,83 @@ class PlanCheck:
         return self.order(run, self.plan.versions[0])[0] == "before"
 
     # --- which value is a planned metric -------------------------------------------------------
-    def _hits(self, metric: PlannedMetric, run: RunSummary) -> list[tuple[LedgerEntry, PlanValue | None]]:
-        """The values of ``run`` that are ``metric``, each with the word of the user that says so (``None``: it has
-        the same name). A name the user explained is taken as explained."""
+    def _words(self, metric: PlannedMetric) -> list[PlanValue]:
+        """The values that the user said are ``metric``."""
+        said = self.plan.said_values(metric.name)
+        return said.values if said is not None and isinstance(said.values, list) else []
+
+    def _hits(self, metric: PlannedMetric, dataset: str, run: RunSummary) -> list[tuple[LedgerEntry, PlanValue | None]]:
+        """The values of ``run`` that are ``metric`` on ``dataset``, each with the word of the user that says so, else
+        (``None``) those of the same name. The user's word replaces the name: in every run that holds what the user
+        named, and everywhere once one run holds both."""
         name = norm(metric.name)
-        if (name, run.id) not in self._values:
-            said = self.plan.said_values(metric.name)
-            words = said.values if said is not None and isinstance(said.values, list) else []
+        if (name, dataset, run.id) not in self._values:
+            here = [w for w in self._words(metric) if w.dataset is None or norm(w.dataset) == norm(dataset)]
             hits: list[tuple[LedgerEntry, PlanValue | None]] = []
             for entry in self._entries(run):
-                word = next((w for w in words if _covers(w, entry)), None)
-                same = name and norm(entry.name) == name and all(w.name != entry.name for w in words)
-                if word is not None or same:
+                if word := next((w for w in here if _covers(w, entry)), None):
                     hits.append((entry, word))
-            self._values[name, run.id] = hits
-        return self._values[name, run.id]
+            if name and not hits and not (here and self._both(name, here)):
+                away = self._elsewhere(metric, dataset, run)
+                same = [e for e in self._entries(run) if norm(e.name) == name and _key(e) not in away]
+                hits = [(e, None) for e in same if all(w.name != e.name for w in here)]
+            self._values[name, dataset, run.id] = hits
+        return self._values[name, dataset, run.id]
 
-    def _state(self, metric: PlannedMetric, runs: Iterable[RunSummary]) -> str:
-        """``found``, ``split_open``, ``not_measured`` or ``name_open``. A value that is there counts more than an
-        earlier "it was not measured"."""
-        hits = [hit for run in runs for hit in self._hits(metric, run)]
-        if len({entry.split or "" for entry, word in hits if word is None}) > 1:
-            return "split_open"
-        said = self.plan.said_values(metric.name)
-        return "found" if hits else "not_measured" if said and said.values == "not_measured" else "name_open"
+    def _both(self, name: str, words: Sequence[PlanValue]) -> bool:
+        """Some run holds a value the user named, and beside it another one with the name of the metric."""
+        named = {word.name for word in words}
+        return any(
+            any(_covers(word, entry) for word in words for entry in entries)
+            and any(norm(entry.name) == name and entry.name not in named for entry in entries)
+            for entries in map(self._entries, self.usable)
+        )
+
+    def _elsewhere(self, metric: PlannedMetric, dataset: str, run: RunSummary) -> set[_Key]:
+        """The values that the user said are ``metric`` on another dataset of ``run``."""
+        others = {norm(name) for name in self.match(run).datasets} - {norm(dataset)}
+        words = [word for word in self._words(metric) if word.dataset and norm(word.dataset) in others]
+        return {_key(entry) for entry in self._entries(run) if any(_covers(word, entry) for word in words)}
+
+    def _which(
+        self, metric: PlannedMetric, dataset: str, runs: Sequence[RunSummary], beside: Iterable[PlannedMetric]
+    ) -> _Which:
+        """Which value of ``runs`` is ``metric`` on ``dataset``. ``beside``: what else is planned. It is open while there
+        is none, while there are several for one number, and while the value only has the name of the metric and another
+        one mentions it (``accuracy``, ``val_accuracy``). A value that is there counts more than an earlier "it was not
+        measured"."""
+        held = [{_key(entry): word for entry, word in self._hits(metric, dataset, run)} for run in runs]
+        values, said = {key for keys in held for key in keys}, self.plan.said_values(metric.name)
+        if not values and said is not None and said.values == "not_measured":
+            return _Which("not_measured", values)
+        others: set[_Key] = set()
+        if not values or any(word is None for keys in held for word in keys.values()):
+            for run in runs:
+                others |= set(map(_key, self._entries(run))) - self._elsewhere(metric, dataset, run)
+                others -= {_key(e) for m in beside if m is not metric for e, _ in self._hits(m, dataset, run)}
+        alike = {key for key in others - values if not values or mentions(key[0], metric.name)}
+        if not values or alike or any(len({name for name, _ in keys}) > 1 for keys in held):
+            return _Which("name_open", values | alike)
+        return _Which("split_open" if len(values) > len({name for name, _ in values}) else "found", values)
 
     def _on(self, metric: PlannedMetric, dataset: str, run: RunSummary) -> dict[_Key, list[LedgerEntry]]:
         """The values of ``metric`` on ``dataset``, by name and split. In a run on several datasets the user has to
         say which value belongs to which."""
-        datasets, out = self.match(run).datasets, {}
-        for entry, word in self._hits(metric, run):
-            said = word.dataset if word else None
-            here = norm(said) == norm(dataset) if said else datasets in ((dataset,), ())
-            if here:
+        alone, out = self.match(run).datasets in ((dataset,), ()), {}
+        for entry, word in self._hits(metric, dataset, run):
+            if alone or (word is not None and word.dataset):
                 out.setdefault(_key(entry), []).append(entry)
         return out
+
+    def _there(self, runs: Iterable[RunSummary], dataset: str) -> list[RunSummary]:
+        """The ones of ``runs`` that are on ``dataset``, or do not say on which."""
+        return [run for run in runs if dataset in (self.match(run).datasets or (dataset,))]
 
     def _stats(self, metric: PlannedMetric, dataset: str, runs: Iterable[RunSummary]) -> ArmStats:
         observations = []
         for run in runs:
             found = self._on(metric, dataset, run)
-            if dataset in self.match(run).datasets and len(found) == 1:  # with two names nobody can say which
+            if dataset in self.match(run).datasets and len(found) == 1:
                 for entry, seed in run_observations(run, *found.values()) or []:
                     observations.append(Observation(run_id=run.id, entry_id=entry.id, seed=seed, value=entry.value))
         return assess_arms(observations, [], better=metric.better or "higher", ablation_runs=0).method
@@ -297,7 +370,12 @@ class PlanCheck:
     # --- the comparison ------------------------------------------------------------------------
     def compare(self) -> Comparison:
         arms = [run for run in self.counted if self.match(run).kind != "ablation"]
-        states = {metric.name: self._state(metric, arms) for metric in self.now.metrics} if arms else {}
+        states = {
+            (metric.name, dataset): self._which(metric, dataset, runs, self.now.metrics).state
+            for dataset in self.datasets
+            if (runs := self._there(arms, dataset))
+            for metric in self.now.metrics
+        }
         items, first = self._plan_items(), self.plan.versions[0]
         matches = [(run, self.match(run)) for run in self.own]
         aside = [(run, m) for run, m in matches if m.kind == "none" and run.id not in self.unusable]
@@ -307,7 +385,7 @@ class PlanCheck:
             items=items,
             time=self._time(),
             deviations=self._deviations(arms, states),
-            questions=self._questions(arms, states),
+            questions=self._questions(arms),
             numbers=self._numbers(arms, states),
             set_aside=[
                 RunAside(run=run.id, reason="set_aside", why=m.why, started=self.order(run, first)[0], at=m.at)
@@ -323,6 +401,12 @@ class PlanCheck:
             pairs=self._pairs(states),
         )  # fmt: skip
 
+    def _seeds(self, run: RunSummary) -> set[int]:
+        """The seeds of its values, else the only one in ``run.json``. Several there are kinds of seed (data, model)
+        of one result, as for evidence (:func:`run_observations`)."""
+        own = set(run.seeds.values())
+        return {e.seed for e in self._entries(run) if e.seed is not None} or (own if len(own) == 1 else set())
+
     def _plan_items(self) -> list[ComparisonItem]:
         """Progress: one finished run per cell without randomness, else every seed once; one run per ablation."""
         each, out = self.now.seeds if isinstance(self.now.seeds, int) else None, []
@@ -335,9 +419,7 @@ class PlanCheck:
                 ]
                 got, blind, wanted = len(here), 0, 1
                 if each is not None and dataset is not None:
-                    seeds = [
-                        {*run.seeds.values(), *(e.seed for e in self._entries(run) if e.seed is not None)} for run in here
-                    ]
+                    seeds = [self._seeds(run) for run in here]
                     blind, wanted = seeds.count(set()), each
                     got = len(set().union(*seeds)) + blind
                 out.append(
@@ -354,7 +436,8 @@ class PlanCheck:
         first = self.plan.versions[0]
         orders = [(run.id, *self.order(run, first)) for run in self.counted]
         found = {order for _, order, _ in orders}
-        starts = [(run.started_at, run.id) for run in self.counted if run.started_at is not None]
+        known = [run for run in self.counted if self._start_check(run) != "impossible"]
+        starts = [(run.started_at, run.id) for run in known if run.started_at is not None]
         at, rid = min(starts, default=(None, None))
         return ComparisonTime(
             state="no_fit" if "before" in found else "cannot_tell" if "unknown" in found else "fit",
@@ -364,7 +447,7 @@ class PlanCheck:
             unknown=[PlanAnswerRun(run=rid, why=why) for rid, order, why in orders if order == "unknown"],
         )
 
-    def _deviations(self, arms: Sequence[RunSummary], states: Mapping[str, str]) -> list[Deviation]:
+    def _deviations(self, arms: Sequence[RunSummary], states: Mapping[tuple[str, str], str]) -> list[Deviation]:
         out: list[Deviation] = []
         elsewhere: dict[tuple[tuple[str, ...], bool], list[str]] = {}
         for run in self.usable:
@@ -383,32 +466,56 @@ class PlanCheck:
                 about: dict[str, Any] = {"version": version.version, "changed": changed, "reason": version.reason}
                 out.append(Deviation(kind="changed_after_start", runs=ids, **about))
         for metric in self.now.metrics:
-            if states.get(metric.name) == "not_measured":
+            here = {dataset: states[metric.name, dataset] for dataset in self.datasets if (metric.name, dataset) in states}
+            if "not_measured" in here.values():
                 out.append(Deviation(kind="not_measured", metric=metric.name))
-            lack = [run.id for run in arms if not self._hits(metric, run)]
-            if lack and states.get(metric.name) in ("found", "split_open"):
+            there = [dataset for dataset, state in here.items() if state in ("found", "split_open")]
+            lack = [
+                run.id
+                for run in arms
+                if any(d in self.match(run).datasets and not self._hits(metric, d, run) for d in there)
+            ]
+            if lack:
                 out.append(Deviation(kind="metric_absent", metric=metric.name, runs=lack))
         return out
 
-    def _questions(self, arms: Sequence[RunSummary], states: Mapping[str, str]) -> list[Question]:
+    def _questions(self, arms: Sequence[RunSummary]) -> list[Question]:
         out: list[Question] = []
         if runs := [run.id for run in self.usable if self.match(run).item is None]:
             out.append(Question(kind="run_not_said", runs=runs))
-        if runs := [run.id for run in self.usable if self._outside(run) == "dataset_not_said"]:
-            out.append(Question(kind="dataset_not_said", runs=runs))
-        for metric in self.now.metrics:
-            state = states.get(metric.name)
-            if state == "name_open":
-                keys = {_key(entry) for run in arms for entry in self._entries(run)}
-            elif state == "split_open":
-                keys = {_key(entry) for run in arms for entry, _ in self._hits(metric, run)}
-            else:
-                continue
-            values = [FoundValue(name=name, split=split or None) for name, split in sorted(keys)[:_MAX_VALUES]]
-            out.append(Question(kind=state, metric=metric.name, values=values))
+        unplaced = [run for run in self.usable if self._outside(run) == "dataset_not_said"]
+        if unplaced:
+            out.append(Question(kind="dataset_not_said", runs=[run.id for run in unplaced]))
+        unplaced = [run for run in unplaced if self.match(run).kind != "ablation"]
+        # a metric of the version at the start of a run is asked for although it has left the plan since
+        asked: set[str] = set()
+        for version in [self.locked, *reversed(self._in_question([*arms, *unplaced]))]:
+            for metric in version.plan.metrics:
+                if norm(metric.name) not in asked:
+                    asked.add(norm(metric.name))
+                    out += self._open(metric, version, arms, unplaced)
         return out
 
-    def _numbers(self, arms: Sequence[RunSummary], states: Mapping[str, str]) -> list[NumberTable]:
+    def _open(
+        self, metric: PlannedMetric, version: PlanVersion, arms: Sequence[RunSummary], unplaced: Sequence[RunSummary]
+    ) -> list[Question]:
+        """Which value ``metric`` is. Values can name the datasets of runs that do not, so these are asked about too
+        where no other run is."""
+        out = []
+        found = {
+            dataset: self._which(metric, dataset, runs, version.plan.metrics)
+            for dataset in self.datasets
+            if (runs := self._there(arms, dataset) or unplaced)
+        }
+        for state in ("name_open", "split_open"):
+            where = [dataset for dataset, which in found.items() if which.state == state]
+            keys = sorted(set().union(*(found[dataset].values for dataset in where)))[:_MAX_VALUES]
+            if where:
+                values = [FoundValue(name=name, split=split or None) for name, split in keys]
+                out.append(Question(kind=state, metric=metric.name, values=values, datasets=where))
+        return out
+
+    def _numbers(self, arms: Sequence[RunSummary], states: Mapping[tuple[str, str], str]) -> list[NumberTable]:
         out = []
         for metric in self.now.metrics if arms else ():
             for dataset in self.datasets:
@@ -417,7 +524,7 @@ class PlanCheck:
                     if kind == "ablation":
                         continue
                     runs = [run for run in arms if self.match(run).item == (kind, name)]
-                    stats = self._stats(metric, dataset, runs if states[metric.name] == "found" else [])
+                    stats = self._stats(metric, dataset, runs if states.get((metric.name, dataset)) == "found" else [])
                     gap = _minus(rows[0].mean, stats.mean) if rows else None
                     rows.append(
                         NumberRow(kind=kind, name=name, mean=stats.mean, std=stats.std, n=stats.n, difference=gap)
@@ -425,7 +532,7 @@ class PlanCheck:
                 out.append(NumberTable(metric=metric.name, better=metric.better or "higher", dataset=dataset, rows=rows))
         return out
 
-    def _pairs(self, states: Mapping[str, str]) -> list[EvidencePair]:
+    def _pairs(self, states: Mapping[tuple[str, str], str]) -> list[EvidencePair]:
         """Runs that started before the plan are left out as long as the item has others."""
         arms: dict[_Item, list[RunSummary]] = {}
         for item in self.items:
@@ -442,8 +549,8 @@ class PlanCheck:
             return out
 
         out = []
-        for metric in (m for m in self.now.metrics if states.get(m.name) == "found"):
-            for dataset in self.datasets:
+        for metric in self.now.metrics:
+            for dataset in (name for name in self.datasets if states.get((metric.name, name)) == "found"):
                 ours, checked = holding(metric, dataset, arms[_METHOD]), holding(metric, dataset, checks)
                 for baseline in self.now.baselines:
                     theirs = holding(metric, dataset, arms["baseline", baseline.name])
@@ -464,27 +571,36 @@ class PlanCheck:
         if match.item is None:
             return "not_said"
         if match.kind == "none":
-            return "set_aside"
+            return BEFORE_PLAN if match.why == BEFORE_PLAN else "set_aside"
         if arm is not None and match.kind != arm:
             return "other_item"
         return "" if match.counts else "other_dataset" if match.other else "dataset_not_said"
 
-    def _says(self, version: PlanVersion, runs: Sequence[RunSummary], key: _Key, better: str) -> str:
-        """What ``version`` says about the value ``key``: it is one of its metrics (``named``), one with an open split,
-        one with the other direction; or one of its metrics is still to be found (``name_open``); or ``other``."""
-        words = set()
-        for metric in version.plan.metrics:
-            state, said = self._state(metric, runs), self.plan.said_values(metric.name)
-            explained = said.values if said is not None and isinstance(said.values, list) else []
-            if any(_key(entry) == key for run in runs for entry, _ in self._hits(metric, run)):
-                good = "named" if metric.better == better else "direction_differs"
-                words.add("split_open" if state == "split_open" else good)
-            elif any(word.name == key[0] for word in explained):
-                words.add("split_open")  # the user named another split of this value
-            else:
-                words.add("name_open" if state == "name_open" else "other")
-        order = ("named", "split_open", "direction_differs", "name_open", "other")
-        return next(word for word in order if word in words)
+    def _says(self, version: PlanVersion, runs: Sequence[RunSummary], key: _Key, better: str) -> dict[str, str]:
+        """What ``version`` says about the value ``key``, for each of the runs: it is one of its metrics (``named``), or
+        with the other direction; it may be one (``name_open``, ``split_open``); or ``other``."""
+        found = [
+            (metric, dataset, self._which(metric, dataset, there, version.plan.metrics))
+            for dataset in self.datasets
+            if (there := self._there(runs, dataset))
+            for metric in version.plan.metrics
+        ]
+        out = {}
+        for run in runs:
+            words = set()
+            for metric in version.plan.metrics:
+                here = [which for m, dataset, which in found if m is metric and self._there([run], dataset)]
+                states = {which.state for which in here if key in which.values}
+                splits = [word.split for word in self._words(metric) if word.name == key[0]]
+                if still_open := states - {"found"}:
+                    words |= still_open
+                elif states:
+                    words.add("named" if metric.better == better else "direction_differs")
+                elif splits:  # the user named another split of it, or it on another dataset
+                    words.add("name_open" if {None, key[1]} & set(splits) else "split_open")
+            order = ("named", "split_open", "direction_differs", "name_open")
+            out[run.id] = next((word for word in order if word in words), "other")
+        return out
 
     def answers(self, arms: Mapping[str, str], metric: str, split: str | None, better: str) -> Finding:
         """What the plan says about evidence on ``metric`` from the runs ``arms`` (``{run: arm}``), which all hold
@@ -495,25 +611,30 @@ class PlanCheck:
         if outside := [(run.id, why) for run in runs if (why := self._outside(run, arms[run.id]))]:
             return Finding("cannot_tell", "cannot_tell", "runs_not_in_plan", outside)
         in_force = {run.id: self._in_force(run) for run in runs}
-        versions = self._in_question(runs)
-        says = {v.version: self._says(v, runs, (metric, split or ""), better) for v in versions} | {0: "no_plan"}
-        words = {rid: {says[number] for number in numbers} for rid, numbers in in_force.items()}
+        says = {v.version: self._says(v, runs, (metric, split or ""), better) for v in self.plan.versions}
+        says[0] = dict.fromkeys(arms, "no_plan")
+        words = {rid: {says[number][rid] for number in numbers} for rid, numbers in in_force.items()}
+        first = self.plan.versions[0]
 
-        def having(only: str) -> list[tuple[str, str]]:
-            return [(rid, "") for rid, own in words.items() if own == {only}]
+        def having(only: str) -> list[RunSummary]:
+            return [run for run in runs if words[run.id] == {only}]
 
         if found := having("other"):
-            return Finding("no", "no", "metric_not_in_plan", found)
+            # the log alone leaves open which version before the import it was: a time in run.json decided
+            by_log = {run.id: [v.version for v in self.plan.versions if v.seq < self._imported(run)] for run in found}
+            sure = [rid for rid, numbers in by_log.items() if all(says[n][rid] == "other" for n in numbers)]
+            reason = "metric_not_in_plan" if sure else "other_version"
+            return Finding("no", "no", reason, [(rid, "") for rid in sure or by_log])
         if found := having("no_plan"):
-            return Finding("no", "cannot_tell", "locked_after_runs", found)
+            return Finding("no", "cannot_tell", "locked_after_runs", [(run.id, self.order(run, first)[1]) for run in found])
         if len(having("named")) == len(runs):
-            if any(version.claim_differs(self.card) for version in versions):
+            if any(version.claim_differs(self.card) for version in self._in_question(runs)):
                 return Finding("cannot_tell", "cannot_tell", "other_hypothesis", [])
             earliest = min(numbers.start for numbers in in_force.values())
             return Finding("yes", "yes", "planned_before_runs", [], earliest)
         for word in ("name_open", "split_open", "direction_differs"):
-            if found := [(rid, "") for rid, own in words.items() if word in own]:
-                return Finding("cannot_tell", "cannot_tell", word, found)
+            if which := [(rid, "") for rid, own in words.items() if word in own]:
+                return Finding("cannot_tell", "cannot_tell", word, which)
         open_ = [run for run in runs if words[run.id] != {"named"}]
         orders = [(run.id, *self.order(run, version)) for run in open_ for version in self.plan.versions]
         unknown = {rid: why for rid, order, why in orders if order == "unknown"}
@@ -532,14 +653,18 @@ class PlanCheck:
             (RigorItem.PREREGISTERED_METRIC, found.preregistered),
             (RigorItem.NO_POST_HOC_METRIC_SWAP, found.no_swap),
         ):
-            elsewhere = rigor.get(item) is True and bool((evidence.rigor_notes.get(item) or "").strip())
-            by_user = word == "cannot_tell" or (found.reason == "locked_after_runs" and elsewhere)
+            noted = rigor.get(item) is True and bool((evidence.rigor_notes.get(item) or "").strip())
+            by_user = (
+                word == "cannot_tell"
+                or (word == "yes" and rigor.get(item) is False)  # the user knows of a reason against it
+                or (word == "no" and noted and found.reason in _NOTE_COUNTS)
+            )
             if not by_user:
                 rigor[item] = word == "yes"
             answers[item] = PlanAnswer(
                 answer=word,
                 reason=found.reason,
-                runs=[PlanAnswerRun(run=rid, why=why) for rid, why in found.runs],
+                runs=[self._about(rid, why) for rid, why in found.runs],
                 version=found.version,
                 source="user" if by_user else "plan",
             )
@@ -552,36 +677,53 @@ class PlanCheck:
         )
         return evidence.model_copy(update={"plan": plan, "rigor": rigor})
 
+    def _about(self, rid: str, why: str) -> PlanAnswerRun:
+        match = self.match(self.runs[rid])
+        words = match.why if why == "set_aside" else ""
+        return PlanAnswerRun(run=rid, why=why, said=words, at=match.at if why in ("set_aside", BEFORE_PLAN) else None)
+
     def _beside(self, evidence: ExperimentEvidence, arms: Mapping[str, str]) -> dict[str, Any]:
         """What a reader has to know besides the answers: compared with what, what was left out, what the user said,
         what is still to run, and what else was planned for these runs, whatever came of it."""
         runs, key = [self.runs[rid] for rid in arms], (evidence.metric, evidence.split or "")
         sides = [[run for run in runs if arms[run.id] == arm] for arm in ("method", "baseline")]
         planned = {norm(m.name): m for v in reversed(self._in_question(runs) or [self.locked]) for m in v.plan.metrics}
-        words = [(metric, self.plan.said_values(metric.name)) for metric in planned.values()]
         said: list[PlanSaid] = []
-        datasets: set[str] = set()
-        for run in (run for side in sides for run in side):
-            hits = [word for m in planned.values() for entry, word in self._hits(m, run) if _key(entry) == key]
-            named = {word.dataset for word in hits if word is not None and word.dataset}
-            datasets |= {norm(name) for name in named or self.match(run).datasets}
-        for metric, word in words:
+        for metric in planned.values():
+            word = self.plan.said_values(metric.name)
             if word is not None and isinstance(word.values, list):
-                covering = [v for v in word.values if v.name == key[0] and v.split in (None, key[1])]
-                said += [PlanSaid(metric=metric.name, at=word.at, **v.model_dump()) for v in covering]
+                own = norm(key[0]) == norm(metric.name)  # then what the user named instead matters
+                about = [v for v in word.values if own or (v.name == key[0] and v.split in (None, key[1]))]
+                said += [PlanSaid(metric=metric.name, at=word.at, **v.model_dump()) for v in about]
             elif word is not None:
                 said.append(PlanSaid(metric=metric.name, name=None, at=word.at))
-        on = [name for name in self.datasets if norm(name) in datasets]
+
+        def is_(metric: PlannedMetric, dataset: str, run: RunSummary) -> bool:
+            return any(_key(entry) == key for entry, _ in self._hits(metric, dataset, run))
+
+        compared = [run for side in sides for run in side]
+        used_on = {
+            run.id: {d for d in self.match(run).datasets if any(is_(m, d, run) for m in planned.values())}
+            or set(self.match(run).datasets)
+            for run in compared
+        }
+        on = [name for name in self.datasets if any(name in names for names in used_on.values())]
         against = {self.match(run).item for run in sides[1]}
         baselines = [name for kind, name in self.items if kind == "baseline" and (kind, name) in against]
+        later = [b for b in baselines if self._later("baselines", b, [r for r in sides[1] if self.match(r).item == ("baseline", b)])]
+        later += [name for name in on if self._later("datasets", name, [r for r in compared if name in used_on[r.id]])]
 
         others = []
         for metric in planned.values():
-            if any(_key(entry) == key for run in runs for entry, _ in self._hits(metric, run)):
+            if any(is_(metric, dataset, run) for run in runs for dataset in self.datasets):
                 continue
-            there = self._state(metric, [run for side in sides for run in side]) == "found"
             for dataset in on:
-                ours, theirs = (self._stats(metric, dataset, side if there else []).mean for side in sides)
+                there = self._there(compared, dataset)
+                which = self._which(metric, dataset, there, planned.values())
+                if which.state != "found" and key in which.values:  # it may be this one; the answers say so
+                    continue
+                known = sides if which.state == "found" else [[], []]
+                ours, theirs = (self._stats(metric, dataset, side).mean for side in known)
                 others.append(
                     PlanOtherMetric(
                         metric=metric.name, better=metric.better or "higher", dataset=dataset,
@@ -592,7 +734,8 @@ class PlanCheck:
         fields = set(PlanOpenItem.model_fields)
         return {
             "compared": PlanCompared(
-                baselines=baselines, baselines_planned=len(self.now.baselines), datasets=on, datasets_planned=len(self.datasets)
+                baselines=baselines, baselines_planned=len(self.now.baselines),
+                datasets=on, datasets_planned=len(self.datasets), added_later=later,
             ),
             "left_out": self._left_out({run.run_id for run in evidence.runs}, against, set(on)),
             "said": said,
@@ -604,6 +747,15 @@ class PlanCheck:
             "other_metrics": others,
         }  # fmt: skip
 
+    def _later(self, group: str, name: str, runs: Iterable[RunSummary]) -> bool:
+        """One of ``runs`` certainly started before a version that has this name. That the whole plan is later is said
+        by the answers, so a run from before it is measured by the first version."""
+
+        def has(version: PlanVersion) -> bool:
+            return any(norm(item.name) == norm(name) for item in getattr(version.plan, group))
+
+        return any(not any(map(has, self._in_question([run]) or self.plan.versions[:1])) for run in runs)
+
     def _left_out(self, named: set[str], against: set[_Item | None], on: set[str]) -> list[PlanLeftOut]:
         """Usable runs of what was compared that the evidence does not name, so that picking the best ones shows; and
         runs that were set aside or never explained, unless they certainly started before the plan."""
@@ -614,7 +766,8 @@ class PlanCheck:
                 continue
             if match.kind in (None, "none"):
                 if not early:
-                    out.append(PlanLeftOut(run=run.id, reason="set_aside" if match.kind else "not_said", why=match.why))
+                    reason = "set_aside" if match.kind else "not_said"
+                    out.append(PlanLeftOut(run=run.id, reason=reason, why=match.why, at=match.at))
             elif match.counts and (match.kind != "baseline" or match.item in against):
                 if not match.datasets or on & set(match.datasets):
                     out.append(PlanLeftOut(run=run.id, reason="before_lock" if early else "not_selected"))

@@ -55,8 +55,8 @@ class RunImportedData(BaseModel):
     started_at: str | None = None
     ended_at: str | None = None
     start_check: StartCheck | None = None
-    """Absent without a start time. ``no_zone``: it has no time zone and was read as UTC; ``impossible``: the start
-    or the end is later than the import."""
+    """Absent without a start time. ``no_zone``: it has no time zone and was read as UTC; ``date_only``: it has no
+    minutes; ``impossible``: it is before the year 2000, or the start or the end is later than the import."""
     backend: RunBackendData = Field(default_factory=RunBackendData)
     provenance: str | None = None
     """``complete`` / ``partial``."""

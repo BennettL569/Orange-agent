@@ -32,7 +32,7 @@ class ComparisonItem(PlanOpenItem):
 
     runs: list[str]
     without_seed: int = 0
-    """Runs that name no seed; each counts as one result."""
+    """Runs of which no seed is known (none given, or several kinds of seed); each counts as one result."""
 
 
 class ComparisonRun(BaseModel):
@@ -54,7 +54,7 @@ class ComparisonTime(BaseModel):
     locked_at: datetime
     """Of version 1."""
     first_run: str | None
-    """The run with the earliest start time."""
+    """The run with the earliest start time that can be right."""
     first_started_at: datetime | None
     unknown: list[PlanAnswerRun]
     """Runs for which it is open, and why (``plans.why.<code>``). Information only: no answer changes it."""
@@ -93,6 +93,8 @@ class Question(BaseModel):
     metric: str | None = None
     values: list[FoundValue] = Field(default_factory=list)
     """What to choose from."""
+    datasets: list[str] = Field(default_factory=list)
+    """``name_open``, ``split_open``: where it is open. An answer for one dataset leaves the question for the others."""
 
 
 class NumberRow(BaseModel):

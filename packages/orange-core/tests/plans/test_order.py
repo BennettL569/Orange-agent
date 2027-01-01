@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
-from orange_core.experiments.model import check_start
+from orange_core.experiments.model import TimeKind, check_start
 
 from .lab import HOUR, IMPORT, LOCK, PRE, START, SWAP, Lab, metric
 
@@ -36,39 +36,54 @@ def _text(at: datetime) -> str:
         (_text(LOCK + 14 * HOUR - SECOND), ("unknown", "no_zone")),
         (_text(LOCK - 12 * HOUR), ("unknown", "no_zone")),
         (_text(LOCK - 12 * HOUR - SECOND), ("before", "started_before")),
+        ("2026-12-31", ("unknown", "date_only")),
+        ("2026-12-30", ("before", "started_before")),
+        ("2027-01-01", ("unknown", "date_only")),
+        ("2027-01-02", ("after", "")),
+        ("2026-12-31T17Z", ("unknown", "date_only")),
         (None, ("unknown", "no_start")),
         ("some day", ("unknown", "no_start")),
+        (12345.6, ("unknown", "start_impossible")),
+        (0, ("unknown", "start_impossible")),
     ],
 )
-def test_limits(lab: Lab, start: datetime | str | None, expected: tuple[str, str]) -> None:
+def test_limits(lab: Lab, start: datetime | str | float | None, expected: tuple[str, str]) -> None:
     lab.lock()
     assert _order(lab, lab.run("method", 1, {"acc": 0.9}, start=start)) == expected
 
 
 @pytest.mark.parametrize(
-    ("start", "end", "zoned", "expected"),
+    ("start", "end", "kind", "expected"),
     [
-        (10 * MINUTE, None, True, "zoned"),
-        (10 * MINUTE + SECOND, None, True, "impossible"),
-        (-HOUR, 10 * MINUTE + SECOND, True, "impossible"),
-        (14 * HOUR + 10 * MINUTE, None, False, "no_zone"),
-        (14 * HOUR + 10 * MINUTE + SECOND, None, False, "impossible"),
-        (HOUR, 14 * HOUR + 11 * MINUTE, False, "impossible"),
-        (None, None, True, None),
+        (10 * MINUTE, None, "zoned", "zoned"),
+        (10 * MINUTE + SECOND, None, "zoned", "impossible"),
+        (-HOUR, 10 * MINUTE + SECOND, "zoned", "impossible"),
+        (14 * HOUR + 10 * MINUTE, None, "no_zone", "no_zone"),
+        (14 * HOUR + 10 * MINUTE + SECOND, None, "no_zone", "impossible"),
+        (HOUR, 14 * HOUR + 11 * MINUTE, "no_zone", "impossible"),
+        (14 * HOUR, None, "date_only", "date_only"),
+        (15 * HOUR, None, "date_only", "impossible"),
+        (None, None, "zoned", None),
     ],
 )
 def test_a_start_or_end_after_the_import(
-    start: timedelta | None, end: timedelta | None, zoned: bool, expected: str | None
+    start: timedelta | None, end: timedelta | None, kind: TimeKind, expected: str | None
 ) -> None:
     at = [None if delta is None else IMPORT + delta for delta in (start, end)]
-    assert check_start(at[0], at[1], IMPORT, start_zoned=zoned, end_zoned=zoned) == expected
+    assert check_start(at[0], at[1], IMPORT, start=kind, end=kind) == expected
 
 
 def test_each_time_has_its_own_zone() -> None:
     later = IMPORT + 8 * HOUR
-    assert check_start(IMPORT - HOUR, later, IMPORT, start_zoned=True, end_zoned=False) == "zoned"
-    assert check_start(IMPORT - HOUR, later, IMPORT, start_zoned=False, end_zoned=True) == "impossible"
-    assert check_start(datetime.min.replace(tzinfo=LOCK.tzinfo), None, IMPORT, start_zoned=False, end_zoned=False) == "no_zone"
+    assert check_start(IMPORT - HOUR, later, IMPORT, start="zoned", end="no_zone") == "zoned"
+    assert check_start(IMPORT - HOUR, later, IMPORT, start="no_zone", end="zoned") == "impossible"
+
+
+def test_no_run_started_before_the_year_2000() -> None:
+    at = datetime(2000, 1, 1, tzinfo=UTC)
+    assert check_start(at, None, IMPORT, start="zoned", end="zoned") == "zoned"
+    assert check_start(at - SECOND, None, IMPORT, start="zoned", end="zoned") == "impossible"
+    assert check_start(datetime.min.replace(tzinfo=UTC), None, IMPORT, start="no_zone", end="no_zone") == "impossible"
 
 
 def test_runs_imported_by_an_earlier_orange_count_as_without_a_zone(lab: Lab) -> None:
@@ -168,8 +183,9 @@ def test_a_version_between_two_runs(lab: Lab) -> None:
     lab.run("method", 1, {"acc": 0.9, "f1": 0.8}, start=START, imported=START + HOUR)
     lab.lock(START + 2 * HOUR, metrics=F1)
     lab.run("Dense transformer", 1, {"acc": 0.8, "f1": 0.7}, start=START + 3 * HOUR)
-    for name, guilty in (("acc", "R0002"), ("f1", "R0001")):
+    # R0001 was imported before version 2, whatever its times say; only run.json says that R0002 is younger than it
+    for name, guilty, reason in (("acc", "R0002", "other_version"), ("f1", "R0001", "metric_not_in_plan")):
         evidence = lab.evidence(name)
         assert evidence.plan is not None
         answer = evidence.plan.answers[PRE]
-        assert (answer.answer, answer.reason, [r.run for r in answer.runs]) == ("no", "metric_not_in_plan", [guilty])
+        assert (answer.answer, answer.reason, [r.run for r in answer.runs]) == ("no", reason, [guilty])

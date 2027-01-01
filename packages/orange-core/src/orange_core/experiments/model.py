@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any, Literal
 
@@ -13,6 +13,7 @@ from orange_core.compute.record import RunCost
 
 __all__ = [
     "CLOCK_SLACK",
+    "EARLIEST_START",
     "EXPERIMENT_PREFIX",
     "LEDGER_VERSION",
     "METRIC_NAME_RE",
@@ -25,6 +26,7 @@ __all__ = [
     "RunMark",
     "RunSummary",
     "StartCheck",
+    "TimeKind",
     "check_start",
 ]
 
@@ -40,7 +42,12 @@ CLOCK_SLACK = timedelta(minutes=10)
 #: A local time read as UTC is at most this much later (written in UTC+14) or earlier (UTC-12) than what was meant.
 ZONE_AHEAD, ZONE_BEHIND = timedelta(hours=14), timedelta(hours=12)
 
-StartCheck = Literal["zoned", "no_zone", "impossible"]
+#: An earlier start is no Unix time: ``time.perf_counter()``, for example, counts from some other moment.
+EARLIEST_START = datetime(2000, 1, 1, tzinfo=UTC)
+
+TimeKind = Literal["zoned", "no_zone", "date_only"]
+"""How a time is written: with its zone; without one (read as UTC); or only the day, or the day and the hour."""
+StartCheck = Literal["zoned", "no_zone", "date_only", "impossible"]
 
 
 def check_start(
@@ -48,21 +55,20 @@ def check_start(
     ended: datetime | None,
     imported: datetime,
     *,
-    start_zoned: bool,
-    end_zoned: bool,
+    start: TimeKind,
+    end: TimeKind,
 ) -> StartCheck | None:
-    """What the start time in ``run.json`` is worth at the import: a time with a zone, one without (read as UTC), or
-    ``impossible``, because the start or the end is later than the import, whatever zone was meant. ``None``
+    """What the start time in ``run.json`` is worth at the import: how it is written, or ``impossible``, because it
+    is no Unix time, or because the start or the end is later than the import, whatever zone was meant. ``None``
     without a start time."""
     if started is None:
         return None
     latest = imported + CLOCK_SLACK
-    if any(
-        at is not None and at > latest + (timedelta() if zoned else ZONE_AHEAD)
-        for at, zoned in ((started, start_zoned), (ended, end_zoned))
-    ):
-        return "impossible"
-    return "zoned" if start_zoned else "no_zone"
+    later = any(
+        at is not None and at > latest + (timedelta() if kind == "zoned" else ZONE_AHEAD)
+        for at, kind in ((started, start), (ended, end))
+    )
+    return "impossible" if later or started < EARLIEST_START else start
 
 
 class RunMark(StrEnum):

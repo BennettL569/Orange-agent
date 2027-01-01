@@ -19,6 +19,7 @@ from orange_core.plans.errors import PlanInvalid
 from orange_core.points.events import claim_texts
 
 __all__ = [
+    "BEFORE_PLAN",
     "MAX_REASON_CHARS",
     "NO_RANDOMNESS",
     "PlanClaim",
@@ -29,6 +30,7 @@ __all__ = [
     "PlannedMetric",
     "card_hypothesis",
     "changed_fields",
+    "mentions",
     "missing",
     "norm",
     "parse_plan",
@@ -38,6 +40,8 @@ __all__ = [
 _M = TypeVar("_M", bound=BaseModel)
 
 NO_RANDOMNESS = "none"
+#: Why a run is set aside when it was left out at the first lock; anything else is the user's own words.
+BEFORE_PLAN = "before_plan"
 MAX_REASON_CHARS = 1000
 _MAX_NAME = 120
 _MAX_NOTE = 500
@@ -58,6 +62,19 @@ def norm(text: str | None) -> str:
     key = re.sub(r"[\s_]+", " ", _JOINER.sub(" ", key))
     key = re.sub(r"(?<!\d) | (?!\d)", "", key)
     return key if any(map(str.isalnum, key)) else ""
+
+
+@lru_cache(maxsize=8192)
+def mentions(text: str, name: str) -> bool:
+    """``name`` is a word of ``text``: ``accuracy`` of ``val_accuracy``, ``acc`` of ``svhn/acc``, but not of
+    ``vaccine``. So ``text`` may mean the same; only the user knows."""
+    whole, part = (
+        re.sub(r"[\W_]+", " ", unicodedata.normalize("NFKC", t).casefold()).strip() for t in (text, name)
+    )
+    if not part:
+        return False
+    before, after = (edge if char.isascii() else "" for edge, char in ((r"(?<![a-z0-9])", part[0]), (r"(?![a-z0-9])", part[-1])))
+    return re.search(f"{before}{re.escape(part)}{after}", whole) is not None
 
 
 METHOD_KEYS = frozenset(norm(name) for name in _METHOD_NAMES)

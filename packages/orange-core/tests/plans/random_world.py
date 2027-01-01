@@ -15,11 +15,10 @@ from orange_core.plans.events import PlanVersion, PointPlan
 from orange_core.plans.rules import PlanCheck
 
 BEGIN = datetime(2027, 1, 1, tzinfo=UTC)
-HOUR, MINUTE = timedelta(hours=1), timedelta(minutes=1)
+HOUR, MINUTE, SECOND = timedelta(hours=1), timedelta(minutes=1), timedelta(seconds=1)
 SLACK = 10 * MINUTE
 METRICS = ("acc", "f1", "loss")
-SAID = {"acc2": "acc"}
-"""The user may have said that ``acc2`` in the results is the planned ``acc``."""
+VALUES = (*METRICS, "val_acc", "acc2")
 SOURCE = LedgerSource(file="experiments/E0001/runs/R0001/metrics.json", sha256="0")
 
 
@@ -40,6 +39,9 @@ class World:
     true_start: dict[str, datetime]
     is_: dict[str, tuple[str, list[str]] | None]
     """Arm and datasets of a run as its labels say; ``None`` without labels."""
+    meant: str = "acc"
+    """The value that the user means by the planned ``acc``. Another one than ``acc`` shows when the results hold both
+    ``acc`` and ``val_acc``, or when the user said so."""
     untraceable: set[str] = field(default_factory=set)
     """Runs whose start is wrong in a way nothing shows: a local time written with a Z, imported much later."""
 
@@ -94,9 +96,9 @@ def make(rng: random.Random) -> World:
     def dated(at: datetime) -> datetime:
         return at + wrong[2] * HOUR if wrong[0] <= (at - BEGIN) / HOUR < wrong[1] else at
 
-    def shows() -> bool:
+    def shows() -> bool:  # by more than a second: a lock has the date of the next full second
         dates = [(dated(at), what) for at, what, _ in log]
-        return any(a > b and "lock" in (x, y) for i, (b, y) in enumerate(dates) for a, x in dates[:i])
+        return any(a > b + SECOND and "lock" in (x, y) for i, (b, y) in enumerate(dates) for a, x in dates[:i])
 
     for _ in range(20 if rng.random() < 0.3 else 0):
         begin = rng.uniform(-20, 60)
@@ -115,27 +117,31 @@ def make(rng: random.Random) -> World:
     for i, run in enumerate(made):
         rid, start, imported = f"R{i + 1:04d}", run["start"], dated(run["imported"])
         if run["files"] not in written:
-            kind, zoned, noted = rng.random(), True, start
+            kind, exact, noted, zone = rng.random(), "zoned", start, rng.choice([-12, -8, -5, 0, 1, 8, 9, 12, 14]) * HOUR
             if kind < 0.15:
                 noted = start + rng.uniform(-10, 10) * MINUTE
-            elif kind < 0.35:
-                zoned, noted = False, start + rng.choice([-12, -8, -5, 0, 1, 8, 9, 12, 14]) * HOUR
+            elif kind < 0.3:
+                exact, noted = "no_zone", start + zone
+            elif kind < 0.45:
+                noted = start + rng.choice([8, -8]) * HOUR
             elif kind < 0.5:
-                noted = start + 8 * HOUR
-            elif kind < 0.6:
                 noted = None
+            elif kind < 0.6:
+                exact, noted = "date_only", (start + zone).replace(hour=0, minute=0, second=0, microsecond=0)
+            elif kind < 0.63:
+                noted = datetime(1970, 1, 1, tzinfo=UTC) + rng.uniform(0, 400) * HOUR  # time.perf_counter()
             arm, name = rng.choice([("method", "ours"), ("baseline", "b1"), ("baseline", "b2"), ("ablation", "a1")])
             datasets = rng.choice([["D1"], ["D1"], ["D2"], ["D1", "D2"], ["ImageNet"], []])
             labelled = rng.random() < 0.95
             values = [
                 (metric, split)
-                for metric in rng.sample([*METRICS, *SAID], rng.randint(1, 3))
+                for metric in rng.sample(VALUES, rng.randint(1, 3))
                 for split in rng.choice([[None], ["test"], ["test", "val"]])
             ]
-            written[run["files"]] = (zoned, noted, arm, name, datasets, labelled, values, 0.35 <= kind < 0.5)
-        zoned, noted, arm, name, datasets, labelled, values, false_z = written[run["files"]]
+            written[run["files"]] = (exact, noted, arm, name, datasets, labelled, values, 0.3 <= kind < 0.45)
+        exact, noted, arm, name, datasets, labelled, values, false_z = written[run["files"]]
         ended = noted + run["length"] if noted else None
-        check = check_start(noted, ended, imported, start_zoned=zoned, end_zoned=zoned)
+        check = check_start(noted, ended, imported, start=exact, end=exact)
         world.runs.append(
             RunSummary(
                 id=rid, experiment_id="E0001", dir="", status="succeeded", seeds={"seed": i}, started_at=noted, ended_at=ended,
@@ -155,16 +161,18 @@ def make(rng: random.Random) -> World:
         if false_z and check == "zoned":
             world.untraceable.add(rid)
     said: dict[str, Any] = {}
-    if rng.random() < 0.2:
-        said["values"] = {"acc": {"values": [{"name": "acc2"}], "at": BEGIN}}
+    world.meant = rng.choice(["acc", "acc", "val_acc", "acc2"])
+    if world.meant == "acc2" or rng.random() < 0.3:  # the user said so, now and then for one dataset only
+        apart = all(is_ is None or len(is_[1]) < 2 for is_ in world.is_.values())
+        only = {"dataset": "D1"} if apart and world.meant == "val_acc" and rng.random() < 0.5 else {}
+        said["values"] = {"acc": {"values": [{"name": world.meant, **only}], "at": BEGIN}}
     said["runs"] = {r.id: {"kind": "none", "at": BEGIN} for r in world.runs if rng.random() < 0.05}
     world.plan = PointPlan.model_validate({**world.plan.model_dump(), **said})
     return world
 
 
-def _names(world: World, version: PlanVersion, metric: str) -> bool:
-    known = {metric} | ({SAID[metric]} if metric in SAID and world.plan.values else set())
-    return any(m.name in known for m in version.plan.metrics)
+def _names(world: World, version: PlanVersion, value: str) -> bool:
+    return value in {world.meant if m.name == "acc" else m.name for m in version.plan.metrics}
 
 
 def _near(world: World, rid: str) -> list[PlanVersion | None]:
@@ -181,6 +189,10 @@ def _really(world: World, rid: str, arm: str) -> bool:
     if world.is_[rid] is None or rid in world.plan.runs:
         return False
     kind, datasets = world.is_[rid] or ("", [])
+    if not datasets:  # a value that the user explained for one dataset says where the run was
+        said = world.plan.said_values("acc")
+        held = {entry.name for entry in world.entries[rid]}
+        datasets = [v.dataset for v in said.values if v.dataset and v.name in held] if said else []  # type: ignore[union-attr]
     planned = {d.name for d in world.plan.versions[-1].plan.datasets}
     anywhere = not datasets and (arm == "ablation" or len(planned) == 1)
     return kind == arm and (anywhere or bool(set(datasets) & planned))
@@ -198,24 +210,30 @@ def violations(rules: type[PlanCheck], seed: int, cases: int, *, first: bool = F
         if first and wrong(out):
             break
         world = make(rng)
-        citable = [run for run in world.runs if run.citable]
+        entry = rng.choice([entry for run in world.runs for entry in world.entries[run.id]])
         arms = {
             run.id: rng.choice(["method", "baseline", "ablation"]) if rng.random() < 0.1 else (world.is_[run.id] or ("method",))[0]
-            for run in citable
-            if rng.random() < 0.5
+            for run in world.runs
+            if run.citable and any((e.name, e.split) == (entry.name, entry.split) for e in world.entries[run.id])
+            if rng.random() < 0.7
         }  # fmt: skip
-        entries = [entry for rid in arms for entry in world.entries[rid]]
-        if not entries:
+        if not arms:
             continue
-        entry = rng.choice(entries)
+        entries = [e for rid in arms for e in world.entries[rid]]
         found = world.check(rules).answers(arms, entry.name, entry.split, "higher")
         out[found.preregistered] += 1
         if found.no_swap == "yes" and found.preregistered != "yes":
             out["wrong: no swap without a plan before"] += 1
+        in_force = {rid: _near(world, rid) for rid in arms}
+        if found.reason == "metric_not_in_plan":  # nobody can overrule it, so no wrong time may lead to it
+            named = all(v is not None and _names(world, v, entry.name) for rid in arms for v in in_force[rid])
+            out["wrong: a final no"] += named
         if any(rid in world.untraceable for rid in arms):
             out["nothing shows the false Z"] += 1
             continue
-        in_force = {rid: _near(world, rid) for rid in arms}
+        if entry.name == "acc" != world.meant and not any(e.name == world.meant for e in entries):
+            out["nothing shows what is meant"] += 1
+            continue
         if found.preregistered == "yes":
             fine = all(
                 _really(world, rid, arm)
@@ -223,7 +241,7 @@ def violations(rules: type[PlanCheck], seed: int, cases: int, *, first: bool = F
                 for rid, arm in arms.items()
             )
             out["wrong: yes"] += not fine
-        elif found.reason == "metric_not_in_plan":
+        elif found.reason in ("metric_not_in_plan", "other_version"):
             named = all(v is None or _names(world, v, entry.name) for rid in arms for v in in_force[rid])
             out["wrong: no, not in the plan"] += named
         elif found.reason == "locked_after_runs":

@@ -87,6 +87,7 @@ from orange_core.experiments.importer import (
 )
 from orange_core.experiments.ledger import append_entries, read_ledger
 from orange_core.experiments.model import (
+    EARLIEST_START,
     EXPERIMENT_PREFIX,
     RUN_PREFIX,
     Experiment,
@@ -701,14 +702,13 @@ class ExperimentService:
             warnings.append("provenance_partial")
         if compare_recorded(self.ws.paths, record.provenance.data_manifest_sha256)["status"] == "differs":
             warnings.append("data_manifest_differs")
-        start_zoned, end_zoned = (parse_time(fields.get(name))[1] for name in ("started_at", "ended_at"))
-        start_check = check_start(
-            record.started_at, record.ended_at, now, start_zoned=start_zoned, end_zoned=end_zoned
-        )
-        if record.started_at is not None and not start_zoned:
-            warnings.append("time_without_zone")
-        if start_check == "impossible":
-            warnings.append("start_after_import")
+        started = record.started_at
+        start, end = (parse_time(fields.get(name))[1] for name in ("started_at", "ended_at"))
+        start_check = check_start(started, record.ended_at, now, start=start, end=end)
+        if started is not None and start != "zoned":
+            warnings.append("time_without_zone" if start == "no_zone" else "start_without_time")
+        if started is not None and start_check == "impossible":
+            warnings.append("start_too_early" if started < EARLIEST_START else "start_after_import")
         _write_json(run_dir / "run.json", record.model_dump(mode="json", exclude_none=True))
 
         entries = [

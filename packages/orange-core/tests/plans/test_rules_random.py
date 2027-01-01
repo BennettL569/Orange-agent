@@ -20,8 +20,14 @@ def test_no_answer_contradicts_what_really_happened(seed: int) -> None:
 
 class ZoneIgnored(PlanCheck):
     def order(self, run: Any, version: Any) -> Any:
-        zoned = run.start_check in ("no_zone", "zoned")
+        zoned = run.start_check in ("no_zone", "date_only", "zoned")
         return super().order(run.model_copy(update={"start_check": "zoned"}) if zoned else run, version)
+
+
+class DateIsMidnight(PlanCheck):
+    def order(self, run: Any, version: Any) -> Any:
+        only = run.start_check == "date_only"
+        return super().order(run.model_copy(update={"start_check": "no_zone"}) if only else run, version)
 
 
 class ImpossibleAccepted(PlanCheck):
@@ -54,10 +60,22 @@ class DatesTrusted(PlanCheck):
         self._clock_changed = False
 
 
+class NoOtherCandidate(PlanCheck):
+    """A value with the planned name is the metric, whatever else the results hold."""
+
+    def _which(self, *args: Any) -> Any:
+        which = super()._which(*args)
+        same = {key for key in which.values if key[0] == args[0].name}
+        return type(which)("found", same) if which.state == "name_open" and same else which
+
+
 @pytest.mark.parametrize(
     "rules",
-    [ZoneIgnored, ImpossibleAccepted, UsedRunsNotMatched, FirstVersionOnly, UnknownIsAfter, DatesTrusted],
-)
+    [
+        ZoneIgnored, DateIsMidnight, ImpossibleAccepted, UsedRunsNotMatched, FirstVersionOnly, UnknownIsAfter, DatesTrusted,
+        NoOtherCandidate,
+    ],
+)  # fmt: skip
 def test_wrong_rules_are_noticed(rules: type[PlanCheck]) -> None:
     assert wrong(violations(rules, 1, 40_000, first=True))
 

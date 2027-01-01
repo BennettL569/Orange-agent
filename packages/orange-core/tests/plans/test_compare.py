@@ -5,11 +5,25 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from orange_core.plans.model import mentions
+from orange_core.points.model import ExperimentEvidence
 
 from .lab import HOUR, IMPORT, LOCK, START, Lab, metric
 
+ACCURACY = {"metrics": [metric("accuracy")]}
+
 TWO = [{"name": "CIFAR-100"}, {"name": "SVHN"}]
 DENSE = "Dense transformer"
+
+
+def _asked(lab: Lab) -> list[tuple[str, str | None, list[str], list[str]]]:
+    """The questions about values: kind, metric, what to choose from, for which datasets."""
+    return [(q.kind, q.metric, [v.name for v in q.values], q.datasets) for q in lab.page().questions if q.metric]
+
+
+def _reasons(evidence: ExperimentEvidence) -> set[tuple[str, str]]:
+    assert evidence.plan is not None
+    return {(answer.answer, answer.reason) for answer in evidence.plan.answers.values()}
 
 
 def _runs(lab: Lab) -> dict[str, tuple[str | None, str, list[str], str]]:
@@ -160,13 +174,18 @@ def test_an_explained_name_is_taken_as_explained(lab: Lab) -> None:
     assert numbers == {"CIFAR-100": 0.8, "SVHN": 0.9} and _runs(lab)[rid][2] == ["CIFAR-100", "SVHN"]
 
 
-def test_two_names_for_one_metric_in_one_run_are_not_averaged(lab: Lab) -> None:
+def test_two_names_for_one_metric(lab: Lab) -> None:
+    """Runs may use different names. Two in one run are two values for one number, so it stays a question."""
     lab.lock()
-    lab.run("method", 1, {"acc": 0.9, "top1": 0.5})
+    lab.run("method", 1, {"acc": 0.9})
     lab.run("method", 2, {"top1": 0.7})
     lab.say(values={"acc": [{"name": "acc"}, {"name": "top1"}]})
-    (table,) = lab.page().numbers
-    assert (table.rows[0].mean, table.rows[0].n) == (0.7, 1)
+    page = lab.page()
+    assert page.questions == [] and page.numbers[0].rows[0].mean == pytest.approx(0.8)
+    lab.run("method", 3, {"acc": 0.9, "top1": 0.5})
+    page = lab.page()
+    assert _asked(lab) == [("name_open", "acc", ["acc", "top1"], ["CIFAR-100"])]
+    assert (page.numbers[0].rows[0].mean, page.numbers[0].rows[0].n) == (None, 0)
 
 
 def test_numbers_wait_for_the_answer_which_value_is_meant(lab: Lab) -> None:
@@ -199,16 +218,21 @@ def test_the_method_on_one_split_and_the_baseline_on_another_give_no_number(lab:
     assert all(row.mean is None for row in page.numbers[0].rows)
 
 
-def test_any_split_is_an_answer_but_no_number(lab: Lab) -> None:
-    """The user said that every split of ``acc`` is meant. One number for two splits would be invented."""
-    lab.lock()
+def test_an_answer_without_a_split_leaves_the_question_which_split(lab: Lab) -> None:
+    """One number for two splits would be invented, and an empty table must say why it is empty."""
+    lab.lock(metrics=[metric("accuracy")])
     for plan in ("method", DENSE):
         lab.run(plan, 1, [{"name": "acc", "value": 0.9, "split": split} for split in ("val", "test")])
-    lab.say(values={"acc": [{"name": "acc"}]})
+    lab.say(values={"accuracy": [{"name": "acc"}]})
     page = lab.page()
-    assert page.questions == []
-    assert [(pair.metric, pair.split) for pair in page.pairs] == [("acc", "val"), ("acc", "test")]
-    assert page.numbers[0].rows[0].mean is None
+    assert [(q.kind, [(v.name, v.split) for v in q.values]) for q in page.questions] == [
+        ("split_open", [("acc", "test"), ("acc", "val")])
+    ]
+    assert page.pairs == [] and page.numbers[0].rows[0].mean is None
+    assert _reasons(lab.evidence("acc", split="val")) == {("cannot_tell", "split_open")}
+    lab.say(values={"accuracy": [{"name": "acc", "split": "test"}]})
+    page = lab.page()
+    assert page.questions == [] and page.numbers[0].rows[0].n == 1
 
 
 def test_a_run_whose_value_is_not_a_number_is_not_offered(lab: Lab) -> None:
@@ -297,3 +321,239 @@ def test_left_out_names_only_what_could_have_been_used(lab: Lab) -> None:
     assert evidence.plan is not None
     assert [(run.run, run.reason) for run in evidence.plan.left_out] == [(second, "not_selected")]
     assert evidence.plan.compared.datasets == ["CIFAR-100"]
+
+
+def keras(seed: int, ours: bool) -> Any:
+    """``accuracy`` is the value on the training data."""
+    return {"accuracy": 0.999, "val_accuracy": (0.93 if ours else 0.9) + seed / 1000, "loss": 0.1}
+
+
+def per_dataset(seed: int, ours: bool) -> Any:
+    return {"cifar100/acc": (0.93 if ours else 0.9) + seed / 1000, "svhn/acc": (0.9 if ours else 0.8) + seed / 1000}
+
+
+@pytest.mark.parametrize(
+    ("text", "name", "expected"),
+    [
+        ("val_accuracy", "accuracy", True),
+        ("svhn/acc", "ACC", True),
+        ("Accuracy@1", "accuracy", True),
+        ("train/peak_memory_gb", "peak memory", True),
+        ("验证集acc", "acc", True),
+        ("验证集准确率", "准确率", True),
+        ("top1准确率", "准确率", True),
+        ("vaccine", "acc", False),
+        ("f10", "f1", False),
+        ("accuracy", "val accuracy", False),
+        ("accuracy", "%", False),
+    ],
+)
+def test_a_name_that_mentions_another_one(text: str, name: str, expected: bool) -> None:
+    assert mentions(text, name) is expected
+
+
+def test_a_value_that_mentions_the_metric_is_asked_about_and_never_failed(lab: Lab) -> None:
+    lab.lock(**ACCURACY)
+    lab.all(keras)
+    assert _asked(lab) == [("name_open", "accuracy", ["accuracy", "val_accuracy"], ["CIFAR-100"])]
+    page = lab.page()
+    assert page.pairs == [] and all(row.mean is None for row in page.numbers[0].rows)
+    for name in ("val_accuracy", "accuracy"):
+        evidence = lab.evidence(name)
+        assert _reasons(evidence) == {("cannot_tell", "name_open")}
+        assert evidence.plan is not None and evidence.plan.other_metrics == []  # it may be this very value
+    assert lab.evidence("val_accuracy").passes  # as without a plan
+    loss = lab.evidence("loss", "lower")
+    assert _reasons(loss) == {("no", "metric_not_in_plan")}
+    assert loss.plan is not None
+    assert [(m.metric, m.method_mean) for m in loss.plan.other_metrics] == [("accuracy", None)]
+
+
+def test_the_answer_replaces_the_name(lab: Lab) -> None:
+    lab.lock(**ACCURACY)
+    lab.all(keras)
+    lab.say(values={"accuracy": [{"name": "val_accuracy"}]})
+    page = lab.page()
+    assert page.questions == page.deviations == []
+    assert [(row.mean, row.n) for row in page.numbers[0].rows] == [(pytest.approx(0.932), 3), (pytest.approx(0.902), 3)]
+    assert [pair.metric for pair in page.pairs] == ["val_accuracy"]
+    assert _reasons(lab.evidence("val_accuracy")) == {("yes", "planned_before_runs")}
+    training = lab.evidence("accuracy")
+    assert _reasons(training) == {("no", "metric_not_in_plan")}
+    assert training.plan is not None and [said.name for said in training.plan.said] == ["val_accuracy"]
+    lab.say(values={"accuracy": [{"name": "accuracy"}]})
+    assert lab.page().questions == [] and lab.page().numbers[0].rows[0].mean == pytest.approx(0.999)
+
+
+def test_a_planned_metric_is_no_other_candidate(lab: Lab) -> None:
+    lab.lock(metrics=[metric("accuracy"), metric("val accuracy")])
+    lab.all(keras)
+    assert _asked(lab) == []
+    assert _reasons(lab.evidence("val_accuracy")) == {("yes", "planned_before_runs")}
+
+
+def test_another_candidate_beside_a_name_with_several_splits(lab: Lab) -> None:
+    lab.lock()
+
+    def values(seed: int, ours: bool) -> Any:
+        return [{"name": name, "value": 0.9 + seed / 1000, "split": s} for name, s in (("acc", "a"), ("acc", "b"), ("val_acc", "a"))]
+
+    lab.all(values)
+    assert _asked(lab) == [("name_open", "acc", ["acc", "acc", "val_acc"], ["CIFAR-100"])]
+    assert _reasons(lab.evidence("val_acc")) == {("cannot_tell", "name_open")}
+
+
+def test_later_runs_may_use_the_planned_name(lab: Lab) -> None:
+    """The user explained ``acc`` and then corrected the script."""
+    lab.lock(**ACCURACY)
+    lab.run("method", 1, {"acc": 0.8})
+    lab.say(values={"accuracy": [{"name": "acc"}]})
+    lab.run("method", 2, {"accuracy": 0.9})
+    page = lab.page()
+    assert page.questions == page.deviations == []
+    assert (page.numbers[0].rows[0].mean, page.numbers[0].rows[0].n) == (pytest.approx(0.85), 2)
+
+
+def test_a_name_that_the_user_corrected_does_not_come_back(lab: Lab) -> None:
+    """Where ``val_accuracy`` is missing, the training value must not take its place."""
+    lab.lock(**ACCURACY)
+    lab.run("method", 1, keras(1, True))
+    lab.say(values={"accuracy": [{"name": "val_accuracy"}]})
+    lack = lab.run("method", 2, {"accuracy": 0.999})
+    page = lab.page()
+    assert (page.numbers[0].rows[0].mean, page.numbers[0].rows[0].n) == (pytest.approx(0.931), 1)
+    assert [(d.kind, d.runs) for d in page.deviations] == [("metric_absent", [lack])]
+
+
+def test_an_answer_for_one_dataset_leaves_the_question_for_the_other(lab: Lab) -> None:
+    lab.lock(datasets=TWO, **ACCURACY)
+    lab.all(per_dataset, dataset="CIFAR-100, SVHN")
+    both = ["cifar100/acc", "svhn/acc"]
+    assert _asked(lab) == [("name_open", "accuracy", both, ["CIFAR-100", "SVHN"])]
+    cifar = {"name": "cifar100/acc", "dataset": "CIFAR-100"}
+    lab.say(values={"accuracy": [cifar]})
+    assert _asked(lab) == [("name_open", "accuracy", ["svhn/acc"], ["SVHN"])]
+    numbers = {table.dataset: [row.mean is None for row in table.rows] for table in lab.page().numbers}
+    assert numbers == {"CIFAR-100": [False, False], "SVHN": [True, True]}
+    assert _reasons(lab.evidence("svhn/acc")) == {("cannot_tell", "name_open")}
+    assert _reasons(lab.evidence("cifar100/acc")) == {("yes", "planned_before_runs")}
+    lab.say(values={"accuracy": [cifar, {"name": "svhn/acc", "dataset": "SVHN"}]})
+    assert _asked(lab) == []
+    evidence = lab.evidence("svhn/acc")
+    assert _reasons(evidence) == {("yes", "planned_before_runs")}
+    assert evidence.plan is not None and evidence.plan.compared.datasets == ["SVHN"]
+
+
+def test_a_value_explained_for_another_dataset_is_not_this_one(lab: Lab) -> None:
+    lab.lock(datasets=TWO, **ACCURACY)
+    lab.run("method", 1, {"acc": 0.9}, dataset="SVHN")
+    lab.say(values={"accuracy": [{"name": "acc", "dataset": "SVHN"}]})
+    lab.run("method", 2, {"acc": 0.8}, dataset="CIFAR-100")
+    assert _asked(lab) == [("name_open", "accuracy", ["acc"], ["CIFAR-100"])]
+    here = {"method": ["R0002"], "baseline": ["R0001"]}
+    evidence = lab.evidence("acc", **here)
+    assert evidence.plan is not None  # R0001 is the method, so it cannot be a baseline
+    assert _reasons(evidence) == {("cannot_tell", "runs_not_in_plan")}
+    lab.run(DENSE, 2, {"acc": 0.7}, dataset="CIFAR-100")
+    assert _reasons(lab.evidence("acc", method=["R0002"], baseline=["R0003"])) == {("cannot_tell", "name_open")}
+
+
+def test_values_can_say_the_dataset_of_runs_that_do_not(lab: Lab) -> None:
+    """One answer settles both, so both are asked at once."""
+    lab.lock(datasets=TWO, ablations=[], **ACCURACY)
+    for plan in ("method", DENSE):
+        for seed in (1, 2, 3):
+            lab.run(plan, seed, per_dataset(seed, plan == "method"), dataset=None)
+    assert [q.kind for q in lab.page().questions] == ["dataset_not_said", "name_open"]
+    both = ["cifar100/acc", "svhn/acc"]
+    assert _asked(lab) == [("name_open", "accuracy", both, ["CIFAR-100", "SVHN"])]
+    lab.say(values={"accuracy": [{"name": n, "dataset": d["name"]} for n, d in zip(both, TWO, strict=True)]})
+    page = lab.page()
+    assert (page.got, page.wanted, page.questions) == (12, 12, [])
+    lab.run("method", 4, {"top1": 0.9}, dataset=None)  # where other runs answer it, the metric is not asked again
+    assert [q.kind for q in lab.page().questions] == ["dataset_not_said"]
+
+
+def test_a_run_without_a_dataset_opens_no_question_that_other_runs_have_answered(lab: Lab) -> None:
+    """The numbers are there, so only the dataset is asked; once it is known, so is the second value."""
+    lab.lock(datasets=TWO, **ACCURACY)
+    for dataset in ("CIFAR-100", "SVHN"):
+        lab.run("method", 1, {"accuracy": 0.9}, dataset=dataset)
+    late = lab.run("method", 2, {"accuracy": 0.99, "val_accuracy": 0.9}, dataset=None)
+    page = lab.page()
+    assert [q.kind for q in page.questions] == ["dataset_not_said"]
+    assert [table.rows[0].mean for table in page.numbers] == [0.9, 0.9]
+    lab.say(runs={late: {"kind": "method", "datasets": ["SVHN"]}})
+    assert _asked(lab) == [("name_open", "accuracy", ["accuracy", "val_accuracy"], ["SVHN"])]
+
+
+def test_the_splits_of_one_value_can_be_two_planned_metrics(lab: Lab) -> None:
+    lab.lock(metrics=[metric("test accuracy"), metric("val accuracy")])
+    lab.all(lambda seed, ours: [{"name": "acc", "value": 0.9 + seed / 1000, "split": split} for split in ("val", "test")])
+    lab.say(values={f"{split} accuracy": [{"name": "acc", "split": split}] for split in ("val", "test")})
+    assert lab.page().questions == []
+    for split in ("val", "test"):
+        assert _reasons(lab.evidence("acc", split=split)) == {("yes", "planned_before_runs")}
+
+
+def test_a_metric_that_has_left_the_plan_is_still_asked_for(lab: Lab) -> None:
+    """The user wrote the name of the file into version 2. Whether version 1 meant the same, only the user can say."""
+    lab.lock(**ACCURACY)
+    lab.all()
+    lab.lock(IMPORT + HOUR, metrics=[metric("acc")])
+    assert _reasons(lab.evidence()) == {("cannot_tell", "name_open")}
+    assert _asked(lab) == [("name_open", "accuracy", ["acc"], ["CIFAR-100"])]
+    lab.say(values={"accuracy": [{"name": "acc"}]})
+    assert _asked(lab) == [] and _reasons(lab.evidence()) == {("yes", "planned_before_runs")}
+
+
+def test_several_kinds_of_seed_in_one_run_are_one_result(lab: Lab) -> None:
+    lab.lock()
+    lab.run("method", None, {"acc": 0.9}, seeds={"python": 0, "numpy": 1, "torch": 2})
+    for model in (1, 2):
+        lab.run(DENSE, None, {"acc": 0.8 + model / 100}, seeds={"data": 0, "model": model})
+    page = lab.page()
+    assert [(item.got, item.without_seed) for item in page.items] == [(1, 1), (2, 2), (0, 0)]
+    assert [row.n for row in page.numbers[0].rows] == [1, 2]
+    lab.run("method", None, {"acc": 0.9}, seeds={"python": 7, "numpy": 7})
+    assert (lab.page().items[0].got, lab.page().items[0].without_seed) == (2, 1)
+
+
+def test_the_numbers_hold_the_spread_over_the_seeds(lab: Lab) -> None:
+    lab.lock()
+    lab.all()
+    assert [row.std for row in lab.page().numbers[0].rows] == [pytest.approx(0.001)] * 2
+
+
+def test_ready_evidence_stays_on_one_dataset(lab: Lab) -> None:
+    lab.lock(datasets=TWO)
+    for dataset in ("CIFAR-100", "SVHN"):
+        for plan in ("method", DENSE):
+            lab.run(plan, 1, {"acc": 0.9}, dataset=dataset)
+    expected = [("CIFAR-100", ["R0001"], ["R0002"]), ("SVHN", ["R0003"], ["R0004"])]
+    assert [(pair.dataset, pair.method, pair.baseline) for pair in lab.page().pairs] == expected
+    lab.say(values={"acc": [{"name": "acc", "dataset": dataset} for dataset in ("CIFAR-100", "SVHN")]})
+    assert [(pair.dataset, pair.method, pair.baseline) for pair in lab.page().pairs] == expected
+
+
+def test_runs_left_out_at_the_first_lock_started_before_it(lab: Lab) -> None:
+    early = lab.run("method", 1, {"acc": 0.9}, start=LOCK - 5 * HOUR, imported=LOCK - HOUR)
+    lab.lock()
+    unknown = lab.run("method", 2, {"acc": 0.9}, start=None)
+    lab.say(runs={unknown: {"kind": "none"}})
+    assert [(a.run, a.why, a.started, a.at) for a in lab.page().set_aside] == [
+        (early, "before_plan", "before", LOCK),
+        (unknown, "", "unknown", IMPORT),
+    ]
+
+
+def test_a_time_that_cannot_be_right_is_not_shown_as_the_first_start(lab: Lab) -> None:
+    lab.lock()
+    lab.run("method", 1, {"acc": 0.9}, start=12345.6)
+    page = lab.page()
+    assert page.deviations == [] and page.time is not None
+    assert (page.time.state, page.time.first_run, page.time.first_started_at) == ("cannot_tell", None, None)
+    assert [(run.run, run.why) for run in page.time.unknown] == [("R0001", "start_impossible")]
+    good = lab.run("method", 2, {"acc": 0.9})
+    time = lab.page().time
+    assert time is not None and (time.first_run, time.first_started_at) == (good, START)

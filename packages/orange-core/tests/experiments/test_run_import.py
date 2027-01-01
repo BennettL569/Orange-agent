@@ -856,6 +856,17 @@ def test_an_unreadable_run_json_detects_no_lock(svc: ExperimentService, tmp_path
         # a local time without a zone may be up to 14 hours ahead
         ({"started_at": "2027-01-04T01:00:00"}, "no_zone", ["time_without_zone"]),
         ({"started_at": "2027-01-04T03:00:00"}, "impossible", ["time_without_zone", "start_after_import"]),
+        # the day alone, or the day and the hour
+        ({"started_at": "2027-01-02"}, "date_only", ["start_without_time"]),
+        ({"started_at": "20270102", "ended_at": "2027-01-03"}, "date_only", ["start_without_time"]),
+        ({"started_at": "2027-01-02T09Z"}, "date_only", ["start_without_time"]),
+        ({"started_at": "2027-01-02 09"}, "date_only", ["start_without_time"]),
+        ({"started_at": "2027-01-02T09-08:00"}, "date_only", ["start_without_time"]),
+        ({"started_at": "2027-01-02T09:00Z"}, "zoned", []),
+        ({"started_at": "20270102T0900"}, "no_zone", ["time_without_zone"]),
+        # time.perf_counter() and time.monotonic() do not count from 1970
+        ({"started_at": 12345.6}, "impossible", ["start_too_early"]),
+        ({"started_at": 0, "ended_at": 60}, "impossible", ["start_too_early"]),
         ({"ended_at": "2027-01-05T20:00:00Z"}, None, []),
         ({}, None, []),
     ],
@@ -865,7 +876,8 @@ def test_a_start_without_zone_and_a_start_after_the_import_are_reported(
 ) -> None:
     with frozen_clock(datetime(2027, 1, 3, 12, tzinfo=UTC)):
         outcome = svc.import_run(make_source(tmp_path / "results", run={"exit_code": 0, **times}))
-    assert [w for w in outcome.warnings if w in ("time_without_zone", "start_after_import")] == warnings
+    known = ("time_without_zone", "start_without_time", "start_after_import", "start_too_early")
+    assert [w for w in outcome.warnings if w in known] == warnings
     assert outcome.run.start_check == check
     event = next(event for event in workspace.events.iter_events() if event.type == "run.imported")
     assert event.data.get("start_check") == check and ("start_check" in event.data) is (check is not None)

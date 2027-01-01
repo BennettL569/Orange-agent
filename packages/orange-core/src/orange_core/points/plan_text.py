@@ -5,13 +5,17 @@ Plain text: the caller escapes it. Dates are local ones with their zone, as on t
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime
 
 from orange_core.i18n import t
-from orange_core.points.model import EvidencePlan, ExperimentEvidenceData, PlanAnswer, PlanLeftOut
+from orange_core.points.model import EvidencePlan, ExperimentEvidenceData, PlanAnswerRun, PlanLeftOut
 from orange_core.shared_types import RigorItem
 
 __all__ = ["answer_text", "plan_lines"]
+
+#: Reasons with an answer of their own that the user's may replace; then the sentence is ``<reason>_user``.
+_OVERRULED = ("planned_before_runs", "locked_after_runs", "other_version")
 
 
 def _num(value: float | None) -> str:
@@ -31,16 +35,30 @@ def _comma(locale: str) -> str:
     return t("points.view.list_separator", locale)
 
 
-def _runs(answer: PlanAnswer, locale: str) -> str:
+def _aside(words: str, at: datetime | None, locale: str) -> str:
+    """That the user set a run aside: when, and why in the user's words."""
+    if at is None:
+        return t("plans.why.set_aside", locale)
+    words = " ".join(words.split())
+    return t(f"plans.why.set_aside_{'because' if words else 'on'}", locale, date=_date(at), words=words)
+
+
+def _grouped(runs: Iterable[tuple[str, str]], locale: str) -> str:
     """``R0001, R0002 (no start time); R0003 (...)``: runs with the same reason together."""
     groups: dict[str, list[str]] = {}
-    for run in answer.runs:
-        groups.setdefault(run.why, []).append(run.run)
+    for run, why in runs:
+        groups.setdefault(why, []).append(run)
     parts = []
     for why, ids in groups.items():
-        runs = _comma(locale).join(ids)
-        parts.append(t("plans.answer.runs", locale, runs=runs, why=t(f"plans.why.{why}", locale)) if why else runs)
+        named = _comma(locale).join(ids)
+        parts.append(t("plans.answer.runs", locale, runs=named, why=why) if why else named)
     return t("plans.answer.runs_separator", locale).join(parts)
+
+
+def _why(run: PlanAnswerRun, locale: str) -> str:
+    if run.why == "set_aside":
+        return _aside(run.said, run.at, locale)
+    return t(f"plans.why.{run.why}", locale) if run.why else ""
 
 
 def answer_text(evidence: ExperimentEvidenceData, item: RigorItem, locale: str) -> str:
@@ -48,13 +66,12 @@ def answer_text(evidence: ExperimentEvidenceData, item: RigorItem, locale: str) 
     answer = evidence.plan.answers.get(item) if evidence.plan is not None else None
     if answer is None:
         return ""
-    # the plan alone says no, but a note on where the metric was fixed before makes it the user's answer
-    user = "_user" if answer.reason == "locked_after_runs" and answer.source == "user" else ""
+    user = "_user" if answer.reason in _OVERRULED and answer.source == "user" else ""
     other = "lower" if evidence.better == "higher" else "higher"
     return t(
         f"plans.answer.{answer.reason}{user}",
         locale,
-        runs=_runs(answer, locale),
+        runs=_grouped(((run.run, _why(run, locale)) for run in answer.runs), locale),
         metric=evidence.metric,
         version=answer.version or 0,
         planned=other if answer.reason == "direction_differs" else evidence.better,
@@ -62,9 +79,10 @@ def answer_text(evidence: ExperimentEvidenceData, item: RigorItem, locale: str) 
 
 
 def _left_out(runs: list[PlanLeftOut], locale: str) -> list[str]:
-    def named(run: PlanLeftOut) -> str:
-        why = t("plans.why.started_before", locale) if run.reason == "before_lock" else " ".join(run.why.split())
-        return t("plans.answer.runs", locale, runs=run.run, why=why) if why else run.run
+    def why(run: PlanLeftOut) -> str:
+        if run.reason == "set_aside":
+            return _aside(run.why, run.at, locale)
+        return t("plans.why.before_lock", locale) if run.reason == "before_lock" else ""
 
     out = []
     for key, reasons in (
@@ -72,8 +90,8 @@ def _left_out(runs: list[PlanLeftOut], locale: str) -> list[str]:
         ("set_aside", ("set_aside",)),
         ("not_said", ("not_said",)),
     ):
-        if names := [named(run) for run in runs if run.reason in reasons]:
-            out.append(t(f"plans.evidence.{key}", locale, runs=_comma(locale).join(names)))
+        if here := [(run.run, why(run)) for run in runs if run.reason in reasons]:
+            out.append(t(f"plans.evidence.{key}", locale, runs=_grouped(here, locale)))
     return out
 
 
@@ -101,6 +119,8 @@ def plan_lines(plan: EvidencePlan, locale: str) -> list[str]:
             datasets_planned=did.datasets_planned,
         )
     )
+    if did.added_later:
+        out.append(tr("added_later", names=_comma(locale).join(did.added_later)))
     out += _left_out(plan.left_out, locale)
     if plan.still_to_run:
         items = [

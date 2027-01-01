@@ -332,6 +332,10 @@ class PlanAnswerRun(BaseModel):
     run: str
     why: str = ""
     """Reason code (``plans.why.<code>``); empty when the answer says it."""
+    said: str = ""
+    """``set_aside``: why, in the user's words."""
+    at: datetime | None = None
+    """``set_aside``, ``before_plan``: when the user said so."""
 
 
 class PlanAnswer(BaseModel):
@@ -339,7 +343,8 @@ class PlanAnswer(BaseModel):
 
     answer: Literal["yes", "no", "cannot_tell"]
     reason: str
-    """Reason code (``plans.answer.<code>``)."""
+    """Reason code (``plans.answer.<code>``; ``<code>_user`` when the user's answer counts although the plan has
+    one of its own)."""
     runs: list[PlanAnswerRun] = Field(default_factory=list)
     version: int | None = None
     """For *yes*: a version that was locked before every run used here."""
@@ -354,6 +359,8 @@ class PlanCompared(BaseModel):
     baselines_planned: int
     datasets: list[str]
     datasets_planned: int
+    added_later: list[str] = Field(default_factory=list)
+    """Those of ``baselines`` and ``datasets`` that came into the plan only after runs used here had started."""
 
 
 class PlanLeftOut(BaseModel):
@@ -364,6 +371,8 @@ class PlanLeftOut(BaseModel):
     """``set_aside``: the user left it out of the plan; ``not_said``: nobody said what it is in the plan."""
     why: str = ""
     """The user's words for a run that was set aside."""
+    at: datetime | None = None
+    """When the user set it aside."""
 
 
 class PlanSaid(BaseModel):

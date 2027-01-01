@@ -104,6 +104,7 @@
               "enum": [
                 "zoned",
                 "no_zone",
+                "date_only",
                 "impossible"
               ],
               "type": "string"
@@ -113,7 +114,7 @@
             }
           ],
           "default": null,
-          "description": "Absent without a start time. ``no_zone``: it has no time zone and was read as UTC; ``impossible``: the start\nor the end is later than the import.",
+          "description": "Absent without a start time. ``no_zone``: it has no time zone and was read as UTC; ``date_only``: it has no\nminutes; ``impossible``: it is before the year 2000, or the start or the end is later than the import.",
           "title": "Start Check"
         },
         "backend": {

@@ -75,7 +75,7 @@ class Lab:
         seed: int | None,
         metrics: Any,
         *,
-        start: datetime | str | None = START,
+        start: datetime | str | float | None = START,
         end: datetime | str | None = None,
         dataset: str | None = "cifar100",
         imported: datetime = IMPORT,

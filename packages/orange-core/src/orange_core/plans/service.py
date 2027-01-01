@@ -45,6 +45,7 @@ from orange_core.plans.errors import (
 from orange_core.plans.events import PlanVerdict, PlanVersion, PointPlan, SaidItem, SaidValues
 from orange_core.plans.files import contract_path, contract_text, file_state, holds_contract
 from orange_core.plans.model import (
+    BEFORE_PLAN,
     MAX_REASON_CHARS,
     PlanClaim,
     PlanContent,
@@ -79,8 +80,6 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
-#: ``why`` of the runs that were left out when the plan was first locked.
-BEFORE_PLAN = "before_plan"
 NOT_MEASURED = "not_measured"
 _DEFAULT_SEEDS = 3
 _MAX_SUGGESTIONS = 200

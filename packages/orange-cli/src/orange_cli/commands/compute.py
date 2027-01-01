@@ -22,6 +22,15 @@ from orange_cli.state import CliError, LocalizedCommand, LocalizedGroup, cli_com
 
 __all__ = ["compute_app", "run_app"]
 
+#: Warnings of an import that need no more than their own sentence.
+_PLAIN_WARNINGS = (
+    "data_manifest_differs",
+    "time_without_zone",
+    "start_without_time",
+    "start_after_import",
+    "start_too_early",
+)
+
 compute_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
 run_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
 
@@ -307,7 +316,7 @@ def run_import(
                 state.text(msg("cli.run.renamed", path=warning.partition(":")[2]), style="yellow")
             elif warning.startswith("env_lock_detected:"):
                 state.text(msg("cli.run.env_lock_detected", path=warning.partition(":")[2]), style="dim")
-            elif warning in ("data_manifest_differs", "time_without_zone", "start_after_import"):
+            elif warning in _PLAIN_WARNINGS:
                 state.text(msg(f"cli.run.{warning}"), style="yellow")
         if run.get("provenance") != "complete":
             state.text(msg("cli.run.partial", fields=_missing_text(run)), style="yellow")

@@ -309,6 +309,8 @@ export interface PlanAnswer {
 export interface PlanAnswerRun {
   run: string;
   why?: string;
+  said?: string;
+  at?: string | null;
   [key: string]: unknown;
 }
 
@@ -325,6 +327,7 @@ export interface PlanCompared {
   baselines_planned: number;
   datasets: string[];
   datasets_planned: number;
+  added_later?: string[];
   [key: string]: unknown;
 }
 
@@ -352,6 +355,7 @@ export interface PlanLeftOut {
   run: string;
   reason: 'before_lock' | 'not_selected' | 'set_aside' | 'not_said';
   why?: string;
+  at?: string | null;
   [key: string]: unknown;
 }
 
@@ -1881,8 +1885,8 @@ export interface RunImportedData {
   exit_code?: number | null;
   started_at?: string | null;
   ended_at?: string | null;
-  /** Absent without a start time. ``no_zone``: it has no time zone and was read as UTC; ``impossible``: the start or the end is later than the import. */
-  start_check?: 'zoned' | 'no_zone' | 'impossible' | null;
+  /** Absent without a start time. ``no_zone``: it has no time zone and was read as UTC; ``date_only``: it has no minutes; ``impossible``: it is before the year 2000, or the start or the end is later than the import. */
+  start_check?: 'zoned' | 'no_zone' | 'date_only' | 'impossible' | null;
   backend?: RunBackendData;
   /** ``complete`` / ``partial``. */
   provenance?: string | null;

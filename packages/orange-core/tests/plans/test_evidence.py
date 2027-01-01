@@ -14,7 +14,7 @@ from orange_core.points.plan_text import answer_text, plan_lines
 from orange_core.points.views import render_views
 from orange_core.shared_types import RigorItem
 
-from .lab import HOUR, LOCK, PRE, START, SWAP, YES, Lab, metric
+from .lab import HOUR, IMPORT, LOCK, PRE, START, SWAP, YES, Lab, metric
 
 LOCALES = ("en", "zh-CN")
 
@@ -39,7 +39,8 @@ def test_what_the_plan_knows_counts_and_the_other_items_stay_the_users(lab: Lab,
     lab.lock()
     lab.all(lambda seed, ours: {"acc": 0.9 + ours / 50 + seed / 1000, "f1": 0.8 + ours / 50 + seed / 1000})
     rigor = {**YES, PRE: said, SWAP: said, RigorItem.NO_LEAKAGE: False}
-    assert _answers(lab.evidence(rigor=rigor)) == [("yes", "planned_before_runs", "plan", True)] * 2
+    source = ("user", False) if said is False else ("plan", True)
+    assert _answers(lab.evidence(rigor=rigor)) == [("yes", "planned_before_runs", *source)] * 2
     evidence = lab.evidence("f1", rigor=rigor, rigor_notes={PRE: "in the proposal of June"})
     assert _answers(evidence) == [("no", "metric_not_in_plan", "plan", False)] * 2
     assert evidence.rigor[RigorItem.NO_LEAKAGE] is False and evidence.rigor[RigorItem.FAIR_BASELINE] is True
@@ -71,6 +72,149 @@ def test_runs_older_than_the_plan_need_a_note_where_the_metric_was_fixed(
     asks = t("plans.answer.locked_after_runs", "en", runs="", metric="", version=0, planned="")[-30:]
     assert (asks in answer_text(evidence, PRE, "en")) is (source == "plan")
     assert asks not in answer_text(evidence, SWAP, "en")
+
+
+@pytest.mark.parametrize("locale", LOCALES)
+def test_a_no_of_the_user_is_never_turned_into_a_yes(lab: Lab, locale: str) -> None:
+    """Orange only knows the times in run.json; the user may know that the metric was changed."""
+    lab.lock()
+    lab.all()
+    words = "changed from f1 after the first results"
+    request = lab.request(rigor={**YES, SWAP: False}, rigor_notes={SWAP: words})
+    lab.points.record_evidence(lab.pid, request)
+    evidence = lab.points.get(lab.pid).experiment_evidence
+    assert evidence is not None and not evidence.passes
+    assert _answers(evidence) == [
+        ("yes", "planned_before_runs", "plan", True),
+        ("yes", "planned_before_runs", "user", False),
+    ]
+    text = answer_text(evidence, SWAP, locale)
+    assert text == t("plans.answer.planned_before_runs_user", locale, version=1) != answer_text(evidence, PRE, locale)
+    lines = render_views(lab.points.get(lab.pid), locale)["evidence.md"].splitlines()
+    (line,) = [line for line in lines if words in line]
+    assert line.startswith("- [ ]") and t("plans.evidence.by_user", locale) in line
+    assert any(text in line for line in lines)
+
+
+def test_an_older_run_is_named_with_what_orange_knows_about_it(lab: Lab) -> None:
+    """What was imported before the lock is certain. A time in run.json is not: it may be a local time with a Z."""
+    first = lab.run("method", 1, {"acc": 0.93}, start=LOCK - 5 * HOUR, imported=LOCK - HOUR)
+    lab.lock(count_earlier_runs=True)
+    second = lab.run("Dense transformer", 1, {"acc": 0.9}, start=LOCK - 6 * HOUR)
+    evidence = lab.evidence()
+    assert evidence.plan is not None
+    assert [(run.run, run.why) for run in evidence.plan.answers[PRE].runs] == [
+        (first, "imported_before"),
+        (second, "started_before"),
+    ]
+    text = answer_text(evidence, PRE, "en")
+    assert f"{first} (imported before the lock); {second} (by the time in run.json, started before the lock)" in text
+    assert "a time in run.json is wrong" in text
+
+
+@pytest.mark.parametrize("locale", LOCALES)
+def test_a_no_that_rests_on_a_time_in_run_json_can_be_corrected_with_a_note(lab: Lab, locale: str) -> None:
+    """The metric was changed before the runs; the script wrote a local time of UTC-8 with a false Z."""
+    lab.lock()
+    change = LOCK + 20 * HOUR
+    lab.lock(change, metrics=[metric("f1")])
+    lab.all(lambda seed, ours: {"acc": 0.9, "f1": 0.8 + ours / 50 + seed / 1000}, start=change + HOUR - 8 * HOUR)
+    note = {item: "run.json has the local time" for item in (PRE, SWAP)}
+    assert _answers(lab.evidence("f1")) == [("no", "other_version", "plan", False)] * 2
+    assert "run.json" in answer_text(lab.evidence("f1"), PRE, locale)
+    evidence = lab.evidence("f1", rigor_notes=note)
+    assert _answers(evidence) == [("no", "other_version", "user", True)] * 2
+    assert evidence.passes
+    assert answer_text(evidence, PRE, locale) != answer_text(lab.evidence("f1"), PRE, locale)
+
+
+def test_a_no_that_the_log_proves_needs_another_metric(lab: Lab) -> None:
+    """Version 2 was locked after the import, so no time in run.json matters."""
+    lab.lock()
+    lab.all(lambda seed, ours: {"acc": 0.9 + ours / 50 + seed / 1000, "f1": 0.8 + ours / 50 + seed / 1000})
+    lab.lock(START + 100 * HOUR, metrics=[metric("f1")])
+    evidence = lab.evidence("f1", rigor_notes=dict.fromkeys((PRE, SWAP), "the time is wrong"))
+    assert _answers(evidence) == [("no", "metric_not_in_plan", "plan", False)] * 2
+    assert "say so on the plan page" in answer_text(evidence, PRE, "en")
+
+
+@pytest.mark.parametrize("locale", LOCALES)
+def test_what_came_into_the_plan_after_the_runs_is_named(lab: Lab, locale: str) -> None:
+    """A weaker baseline and another dataset, planned once the results were known."""
+    lab.lock()
+    ours = [lab.run("method", seed, {"acc": 0.93 + seed / 1000}, dataset="SVHN") for seed in (1, 2)]
+    weak = [lab.run("weak MLP", seed, {"acc": 0.6 + seed / 1000}, dataset="SVHN") for seed in (1, 2)]
+    lab.lock(START + 100 * HOUR, baselines=[{"name": "weak MLP"}], datasets=[{"name": "SVHN"}])
+    evidence = lab.evidence(method=ours, baseline=weak)
+    assert evidence.plan is not None
+    assert evidence.plan.compared.baselines == ["weak MLP"]
+    assert evidence.plan.compared.added_later == ["weak MLP", "SVHN"]
+    names = t("points.view.list_separator", locale).join(["weak MLP", "SVHN"])
+    assert t("plans.evidence.added_later", locale, names=names) in plan_lines(evidence.plan, locale)
+    lab.lock(START + 101 * HOUR, baselines=[{"name": "weak MLP"}, {"name": "CNN"}], stop="other words")
+    later = [lab.run(plan, 3, {"acc": 0.9}, dataset="SVHN", start=START + 102 * HOUR, imported=START + 110 * HOUR) for plan in ("method", "CNN")]
+    evidence = lab.evidence(method=later[:1], baseline=later[1:])
+    assert evidence.plan is not None and evidence.plan.compared.added_later == []
+    assert not any(t("plans.evidence.added_later", locale, names="")[:-1] in line for line in plan_lines(evidence.plan, locale))
+
+
+def test_runs_from_before_the_whole_plan_are_measured_by_its_first_version(lab: Lab) -> None:
+    """The answer says already that the plan is later; only what version 2 brought is named besides."""
+    days = {"start": LOCK - 5 * HOUR, "imported": LOCK - HOUR}
+    ours = lab.run("method", 1, {"acc": 0.9}, **days)
+    theirs = [lab.run(plan, 1, {"acc": 0.8}, **days) for plan in ("Dense transformer", "weak MLP")]
+    lab.lock(count_earlier_runs=True)
+    lab.lock(LOCK + HOUR, baselines=[{"name": "Dense transformer"}, {"name": "weak MLP"}])
+    for baseline, later in zip(theirs, ([], ["weak MLP"]), strict=True):
+        evidence = lab.evidence(method=[ours], baseline=[baseline])
+        assert evidence.plan is not None and evidence.plan.compared.added_later == later
+
+
+@pytest.mark.parametrize("locale", LOCALES)
+def test_a_run_that_was_set_aside_is_shown_with_its_date_and_the_users_words(lab: Lab, locale: str) -> None:
+    """After a *no*, setting the runs aside makes the user's answer count. That has to be visible."""
+    early = lab.run("method", 9, {"f1": 0.9}, start=LOCK - 5 * HOUR, imported=LOCK - HOUR)
+    lab.lock()
+    ids = lab.all(lambda seed, ours: {"acc": 0.9 + seed / 1000, "f1": 0.8 + ours / 50 + seed / 1000})
+    arms = {"method": [early, *ids[:3]], "baseline": ids[3:6], "ablation": ids[6:]}
+    assert _answers(lab.evidence("f1", **{**arms, "method": ids[:3]}))[0][:2] == ("no", "metric_not_in_plan")
+    lab.say(runs={rid: {"kind": "none", "why": "belongs to\na pilot"} for rid in ids})
+    evidence = lab.evidence("f1", **arms)
+    assert evidence.plan is not None
+    first, *others = evidence.plan.answers[PRE].runs
+    assert (first.run, first.why, first.said, first.at) == (early, "before_plan", "", LOCK)
+    assert {(run.why, run.said, run.at) for run in others} == {("set_aside", "belongs to\na pilot", IMPORT)}
+    text = answer_text(evidence, PRE, locale)
+    assert t("plans.why.before_plan", locale) in text
+    assert t("plans.why.set_aside_because", locale, date="2027-01-03", words="belongs to a pilot") in text
+    lab.say(runs={ids[0]: {"kind": "none"}})
+    left = lab.evidence("f1", method=ids[1:3], baseline=ids[3:6]).plan
+    assert left is not None
+    assert (ids[0], "set_aside", IMPORT) in [(run.run, run.reason, run.at) for run in left.left_out]
+    lines = " ".join(plan_lines(left, locale))
+    assert t("plans.why.set_aside_on", locale, date="2027-01-03") in lines and "belongs to a pilot" in lines
+
+
+def test_the_reason_named_first_is_the_one_the_user_can_settle(lab: Lab) -> None:
+    """Three runs, three versions: for one the name is open, for one the split, for one the direction differs."""
+    lab.lock(metrics=[metric("accuracy")])
+    days = [START + n * 24 * HOUR for n in range(3)]
+    test = {"name": "acc", "value": 0.9, "split": "test"}
+    lab.run("method", 1, [test], start=days[0], imported=days[0] + HOUR)
+    lab.lock(days[0] + 2 * HOUR, metrics=[metric("acc", "lower")])
+    lab.run("Dense transformer", 1, [test], start=days[1], imported=days[1] + HOUR)
+    lab.lock(days[1] + 2 * HOUR, metrics=[metric("top1")])
+    lab.run("method", 2, [test, {**test, "split": "val"}], start=days[2], imported=days[2] + HOUR)
+
+    def reason() -> str:
+        return _answers(lab.evidence("acc", split="test"))[0][1]
+
+    assert reason() == "name_open"
+    here = [{"name": "acc", "split": "test"}]
+    lab.say(values={"accuracy": here, "acc": here, "top1": [{"name": "acc", "split": "val"}]})
+    assert reason() == "split_open"
+    lab.say(values={"top1": here})
+    assert reason() == "direction_differs"
 
 
 def test_what_was_previewed_is_what_gets_recorded(lab: Lab) -> None:
@@ -190,12 +334,12 @@ def test_every_code_has_its_words(lab: Lab, locale: str) -> None:
     evidence = lab.evidence()
     assert evidence.plan is not None
     reasons = (
-        "planned_before_runs metric_not_in_plan locked_after_runs runs_not_in_plan no_run_used other_hypothesis"
-        " name_open split_open direction_differs start_unknown"
+        "planned_before_runs metric_not_in_plan other_version locked_after_runs runs_not_in_plan no_run_used"
+        " other_hypothesis name_open split_open direction_differs start_unknown"
     ).split()
     whys = (
-        "not_said set_aside other_item other_dataset dataset_not_said no_start start_impossible close no_zone"
-        " clock_back imported_before started_before"
+        "not_said set_aside before_plan other_item other_dataset dataset_not_said no_start start_impossible close"
+        " no_zone date_only clock_back imported_before started_before"
     ).split()
     runs = [{"run": f"R{n:04d}", "why": why} for n, why in enumerate([*whys, ""], 1)]
     for reason in reasons:

@@ -541,6 +541,24 @@
           "default": "",
           "title": "Why",
           "type": "string"
+        },
+        "said": {
+          "default": "",
+          "title": "Said",
+          "type": "string"
+        },
+        "at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "At"
         }
       },
       "required": [
@@ -573,6 +591,13 @@
         "datasets_planned": {
           "title": "Datasets Planned",
           "type": "integer"
+        },
+        "added_later": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Added Later",
+          "type": "array"
         }
       },
       "required": [
@@ -605,6 +630,19 @@
           "default": "",
           "title": "Why",
           "type": "string"
+        },
+        "at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "At"
         }
       },
       "required": [
