@@ -317,12 +317,12 @@ export interface LayoutIssue {
   /** ``too_wide``: text inside the table or figure is wider than its column or box. */
   inner?: boolean | null;
   pt?: number | null;
-  /** The printed width of the figure. */
+  /** ``small_text``: the printed width of the figure; on ``font_not_embedded`` only of a ``chart`` that has both. */
   width_mm?: number | null;
   dpi?: number | null;
   font?: string | null;
-  /** A chart that Orange drew. */
-  orange?: boolean | null;
+  /** The file of a chart that Orange drew, as the paper includes it (``small_text``, ``font_not_embedded``). */
+  chart?: string | null;
   [key: string]: unknown;
 }
 

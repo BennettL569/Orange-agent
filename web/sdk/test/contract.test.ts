@@ -182,6 +182,7 @@ const CALLS: Record<string, (c: OrangeClient) => Promise<unknown>> = {
   getFigure: (c) => c.getFigure('w1', 'acc.pdf'),
   registerFigure: (c) => c.registerFigure('w1', 'loss.png', { generator: 'code', script: 'analysis/plot.py', runs: ['R0002'] }),
   createChart: (c) => c.createChart('w1', { name: 'acc', metrics: ['acc'], runs: ['R0002'], kind: 'bar' }),
+  redrawChart: (c) => c.redrawChart('w1', 'acc.pdf', { width_mm: 88 }),
   listTables: (c) => c.listTables('w1'),
   getTable: (c) => c.getTable('w1', 'main'),
   createTable: (c) => c.createTable('w1', { name: 'main', metrics: ['acc'], paper: 'W0001' }),

@@ -2360,9 +2360,10 @@ from the ledger, and records where every number came from.
 
 ```sh
 orange figure chart --name acc-by-rank --metric acc --run R0001 --run R0002 --run R0003
-orange figure chart --name lr-sweep --metric loss --kind line --x label:lr --split test
+orange figure chart --name lr-sweep --metric loss --kind line --x label:lr --split test --width 88
+orange figure redraw lr-sweep.pdf --width 180      # the same values, another width
 orange figure list                    # every image in results/figures/ and its provenance
-orange figure show acc-by-rank
+orange figure show acc-by-rank.pdf
 orange figure register loss.png --script analysis/plot_loss.py --run R0004   # a figure you plotted
 orange figure register overview.pdf --author                               # a diagram you drew
 orange table generate --name main --metric acc --metric f1 --run R0001 --run R0002 --paper W0001
@@ -2376,8 +2377,14 @@ orange table show main
   numeric run label (`--x label:lr`). Several seeds give the mean with an error bar (±1 standard deviation).
   Without `--run`, the citable runs that have the metric are used (at most 40 runs, 6 metrics). If a metric has
   values for several splits, Orange asks you to choose one (`--split`). In a paper:
-  `\includegraphics{figures/<name>}`.
-- Chart labels are plain ASCII (the font is not embedded): metric names that are not are shown as m1, m2 …;
+  `\includegraphics[width=\linewidth]{figures/<name>.pdf}`.
+- `--width` is the width of the chart in the paper, 60 to 200 mm: 88 for one column of a two-column paper, 180 for both;
+  without it, 127. Letters are drawn equally large at every width, so a chart drawn for the place where it stands is easy to
+  read there. When the runs and names do not fit, Orange says how wide the chart must be at least.
+- `figure redraw` draws a chart of Orange again with the values it shows; runs that you imported later stay out. Without
+  `--width` the width stays. A chart whose file you changed, or that shows a run you marked void since, is not drawn again.
+- Charts have their font in the file. Those drawn by an older Orange do not; `orange figure redraw <name>.pdf` puts it in.
+- Chart labels are plain ASCII: metric names that are not are shown as m1, m2 …;
   write titles and captions in another language in the paper itself.
 - `figure register` records the provenance of an image you made (PDF, PNG or JPEG in `results/figures/`):
   the plotting script (its SHA-256 is recorded; `figure list` warns when it changed since) and the runs or
@@ -2387,7 +2394,7 @@ orange table show main
   `.csv`. Every cell is `\ov{…}` of one ledger entry, never a number Orange computed, so the table passes the
   number check. With `--paper` the table is also copied into that paper (`papers/W0001-…/tables/<name>.tex`;
   every value must be one of the paper's values); include it with `\input{tables/<name>}`.
-- Orange never overwrites a figure or table you made; its own charts and tables only with `--overwrite`.
+- Orange never overwrites a figure or table you made; its own charts and tables only with `--overwrite` or `figure redraw`.
 - On the web, **Data & figures** (11) shows every figure's provenance status, a preview and, for an Orange
   chart, the plotted values with their ledger entries; **Chart from the ledger**, **Record provenance…** and
   **Table from the ledger** do what the commands above do.
@@ -2595,8 +2602,10 @@ orange paper mark W1 submittable                # only when every check passes
   that you centre or move with `\centerline`, `\makebox` or negative space: TeX reports nothing for those, even
   when they run to the edge of the paper. A footnote on the last page of the main text that runs on to the next page is
   not counted. When the next section has no heading and begins a page with a figure or table at the top, the main text
-  can be counted one page too long. Look through the PDF yourself before you submit. Charts that Orange draws use a font that is not embedded,
-  and Orange says so: it cannot embed it yet.
+  can be counted one page too long. Look through the PDF yourself before you submit.
+  When the text in a chart that Orange drew is too small, or its font is missing, **Draw it 88 mm wide** on the paper's page
+  (or the command that `orange paper show` prints) draws the chart again as wide as the paper shows it, with the same values; then build again.
+  A chart printed narrower than 52 mm stays too small: give it more room. After a finished self-check, a new drawing counts as a change of the paper: **Accept the round for the current text** (15.3) costs nothing.
 - **The page limit.** A limit counts pages in the venue's own format. Orange's two general templates set the text in
   another size and on another width, so with them it names the limit beside your pages and says "Not compared".
   It compares once the paper uses the venue's official template, which you add yourself (next point).

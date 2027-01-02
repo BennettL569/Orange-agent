@@ -151,6 +151,7 @@ def test_server_and_cli_speak_the_same_version() -> None:
         (3, ["paper", "format", "W0001", "--page-limit", "9"]),
         (3, ["paper", "format", "W0001", "--names", "omit"]),
         (3, ["paper", "accept-format", "W0001", "--gate", "names_printed", "--reason", "the final version"]),
+        (3, ["figure", "redraw", "acc.pdf", "--width", "88"]),
         (3, ["template", "add", "results"]),
         (3, ["template", "list"]),
         (3, ["template", "update", "conf-2027", "--try"]),

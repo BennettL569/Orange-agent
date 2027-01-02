@@ -144,6 +144,17 @@ def test_charts_figures_and_preview(api: Any, err: Any, ws_id: str, tmp_path: Pa
     assert [f["name"] for f in figures] == ["acc.pdf"]
     detail = api.get(f"{base}/figures/acc.pdf").json()
     assert detail["chart"]["metrics"] == ["acc"] and detail["chart_data"]["format"] == "orange-chart"
+    # the same chart for a column of a two-column paper
+    redrawn = api.post(f"{base}/figures/acc.pdf/redraw", {"width_mm": 88})
+    assert redrawn.status_code == 200 and redrawn.json()["chart"] == detail["chart"] | {"width_mm": 88}
+    assert redrawn.json()["provenance"]["ledger_entries"] == detail["provenance"]["ledger_entries"]
+    assert api.post(f"{base}/figures/acc.pdf/redraw", {}).json()["chart"]["width_mm"] == 88
+    err(api.post(f"{base}/figures/acc.pdf/redraw", {"width_mm": 20}), 422, "results.invalid")
+    err(api.post(f"{base}/figures/acc.pdf/redraw", {"runs": []}), 422, "validation_failed")
+    err(api.post(f"{base}/figures/none.pdf/redraw", {}), 404, "results.figure_not_found")
+    wide = {"name": "wide", "metrics": ["acc"], "split": "test", "width_mm": 201}
+    refused = err(api.post(f"{base}/charts", wide), 422, "results.invalid")
+    assert refused["details"] == {"field": "width_mm", "reason": "width"}
     preview = api.get(f"{base}/figures/acc.pdf/preview")
     assert preview.status_code == 200 and preview.headers["content-type"].startswith("image/svg+xml")
     assert preview.headers["x-content-type-options"] == "nosniff"
@@ -152,6 +163,7 @@ def test_charts_figures_and_preview(api: Any, err: Any, ws_id: str, tmp_path: Pa
     folder = tmp_path / "proj" / "results" / "figures"
     (folder / "hand.pdf").write_bytes(b"%PDF-1.4 hand")
     err(api.get(f"{base}/figures/hand.pdf/preview"), 404, "results.no_preview")
+    err(api.post(f"{base}/figures/hand.pdf/redraw", {"width_mm": 88}), 409, "results.chart_not_redrawn")
     err(api.get(f"{base}/figures/.hidden.png/preview"), 422, "results.invalid")
     os.symlink(tmp_path / "proj" / "orange.toml", folder / "link.png")
     err(api.get(f"{base}/figures/link.png/preview"), 422, "results.invalid")

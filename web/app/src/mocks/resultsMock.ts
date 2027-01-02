@@ -274,6 +274,16 @@ export function createResultsMock(deps: ResultsMockDeps) {
       f.problem = null;
       return json(figureView(f));
     }
+    if ((m = sub.match(/^\/figures\/([^/]+)\/redraw$/)) && method === 'POST') {
+      const name = decodeURIComponent(m[1]!);
+      const f = state.figures.find((x) => x.name === name);
+      if (!f) return error(404, 'results.figure_not_found', 'no figure', { name });
+      if (!f.chart || figureView(f).status !== 'ok') return error(409, 'results.chart_not_redrawn', 'no redraw', { name });
+      const { width_mm: width } = (body ?? {}) as { width_mm?: number };
+      if (width !== undefined) f.chart = { ...f.chart, width_mm: width };
+      f.sha256 = fakeSha(`${name}:${f.chart.width_mm ?? ''}`);
+      return json({ ...figureView(f), warnings: [] });
+    }
     if (sub === '/charts' && method === 'POST') {
       const b = (body ?? {}) as ChartRequest;
       if (!NAME_RE.test(b.name ?? '')) return error(422, 'results.invalid', 'name', { field: 'name', reason: 'pattern' });
@@ -305,7 +315,7 @@ export function createResultsMock(deps: ResultsMockDeps) {
         problem: null,
         provenance: { schema_version: 1, generator: 'code', script: 'orange:charts', ledger_entries: ids.map((_, i) => `L${String(i + 10).padStart(4, '0')}`), runs: ids, sha256: fakeSha(b.name), created_at: now(), tool: 'orange-chart' },
         runs: ids.map(runRef),
-        chart: { name: b.name, kind: b.kind ?? 'bar', metrics: b.metrics, runs: ids, split: b.split ?? null, x: b.x ?? 'run', title: b.title ?? null, y_label: b.y_label ?? null },
+        chart: { name: b.name, kind: b.kind ?? 'bar', metrics: b.metrics, runs: ids, split: b.split ?? null, x: b.x ?? 'run', title: b.title ?? null, y_label: b.y_label ?? null, width_mm: b.width_mm ?? null },
         preview: true,
         script_changed: null,
       };

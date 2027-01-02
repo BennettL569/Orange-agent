@@ -87,7 +87,7 @@ from orange_core.papers.errors import (
     TemplateNotReady,
     WordRunning,
 )
-from orange_core.papers.figures import FigureInputs
+from orange_core.papers.figures import CHART_TEXT_PT, CHART_WIDTHS_MM, FigureInputs
 from orange_core.papers.lint import LintReport, lint_files
 from orange_core.papers.model import (
     DEFAULT_SECTIONS,
@@ -95,6 +95,7 @@ from orange_core.papers.model import (
     BuildRecord,
     FormatSettings,
     LayoutFacts,
+    LayoutIssue,
     Paper,
     PaperAuthor,
     PaperToml,
@@ -2412,13 +2413,36 @@ class PaperService:
                 view["pages"]["used_percent"] = max(5, 5 * round(facts.pages.used * 20))
             words = self._format_words(paper, facts)
             view["issues"] = [
-                issue.model_dump(mode="json", exclude_none=True) | ({"what": what} if what else {})
+                issue.model_dump(mode="json", exclude_none=True, exclude={"chart"}) | ({"what": what} if what else {})
+                | self._chart_view(paper, issue)
                 for issue, what in zip(facts.issues, words, strict=True)
             ]
         if problem:  # the pages are those of the last build, and no other build is possible
             why = {key: problem[key] for key in ("problem", "detail") if key in problem}
             view |= {"verdict": problem["gate"], "state": "failed"} | why
         return view
+
+    def _chart_view(self, paper: Paper, issue: LayoutIssue) -> dict[str, Any]:
+        """``chart`` of an issue about a chart that Orange drew: its ``name``, and the ``state``: ``redraw`` (Orange can
+        draw it again, ``width_mm`` wide when it is printed too small), ``changed`` (that was done: the paper is to be
+        built) or ``narrow`` (Orange draws none for a place as narrow as this). Empty for a copy outside of
+        ``results/figures/``, which is the user's."""
+        if issue.chart is None:
+            return {}
+        folder, name = self.paper_dir(paper), issue.chart.removeprefix("figures/")
+        chart = self.ws.paths.results_figures / name
+        if "/" in name or (folder / issue.chart).exists() or not chart.with_suffix(".chart.json").is_file():
+            return {}
+        state, width = "redraw", issue.width_mm
+        if width is not None:
+            drawn = min(max(width, CHART_WIDTHS_MM[0]), CHART_WIDTHS_MM[1])
+            if width * CHART_TEXT_PT < layout.MIN_TEXT_PT * drawn:
+                state, drawn = "narrow" if issue.code == "small_text" else "redraw", None
+            width = drawn
+        with contextlib.suppress(OSError):
+            if (folder / BUILD_DIR / issue.chart).read_bytes() != chart.read_bytes():
+                state = "changed"
+        return {"chart": {"name": name, "state": state} | ({"width_mm": width} if width is not None else {})}
 
     def _format_words(self, paper: Paper, facts: LayoutFacts) -> list[str | None]:
         """The caption or the first words of each issue, from the file that was built (``build/`` has the

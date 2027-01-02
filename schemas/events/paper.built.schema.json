@@ -561,7 +561,7 @@
             }
           ],
           "default": null,
-          "description": "The printed width of the figure.",
+          "description": "``small_text``: the printed width of the figure; on ``font_not_embedded`` only of a ``chart`` that has both.",
           "title": "Width Mm"
         },
         "dpi": {
@@ -588,18 +588,18 @@
           "default": null,
           "title": "Font"
         },
-        "orange": {
+        "chart": {
           "anyOf": [
             {
-              "type": "boolean"
+              "type": "string"
             },
             {
               "type": "null"
             }
           ],
           "default": null,
-          "description": "A chart that Orange drew.",
-          "title": "Orange"
+          "description": "The file of a chart that Orange drew, as the paper includes it (``small_text``, ``font_not_embedded``).",
+          "title": "Chart"
         }
       },
       "required": [

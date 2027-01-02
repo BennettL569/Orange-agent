@@ -1016,6 +1016,12 @@ commands, about 10 s (drawings nested in each other can ask for hours of work in
 6 MB or nested deeper than 8; what was left out, and a PDF figure of the sources that is not found in the PDF, puts
 `figures` into `unchecked`.
 
+*A chart that Orange drew* (its `/Producer` says so) has its file in `chart`, and a `font_not_embedded` of it also the
+`width_mm` of its `small_text`. The view turns that into `chart: {name, state, width_mm?}` for a chart of
+`results/figures/`, and the clients offer `POST …/figures/{name}/redraw` with that width (§7): `redraw`, or `changed` once the
+file is not the one that was built, or `narrow` when the place is narrower than 52 mm (7 pt in the narrowest chart,
+60 mm, would be below 6 pt). A chart that the paper has in its own `figures/` is the user's: no `chart`.
+
 **The page head.** `title_suppressed`: Springer's class prints "Title Suppressed Due to Excessive Length" there when the title is too
 long. It is looked for on pages 2 and 3; a `short_title` helps.
 
@@ -1168,14 +1174,22 @@ files); `results/ledger.jsonl` is never written here. *Orange charts* (`ResultsS
 values are selected from the ledger (`results/select.py`: explicit runs must not be void — `run.not_citable`
 otherwise —, without runs every citable run that has a metric; several splits for one run and metric without a
 chosen split → `results.ambiguous_values` with `details.splits`; several seeds → mean ± sample standard
-deviation; at most 6 metrics, 40 runs). The drawing is Orange's own (`results/draw.py`: a few vector primitives
-to PDF 1.4 and SVG, Helvetica not embedded, Okabe–Ito colours, no new dependency); text is printable ASCII
+deviation; at most 6 metrics, 40 runs). `width_mm` (60 to 200, absent: 127) is the width in the paper: letters, lines and
+margins keep their size, the plot takes what is left, long titles and names of axes are broken into lines, and a chart
+that has no room for its runs or names is refused (`results.chart_too_narrow`, `details.min`). Without a width a chart
+looks as in version 1, except where its title or names were cut off (golden files in `tests/results/golden/`). The drawing is Orange's own (`results/draw.py`: a few vector primitives
+to PDF 1.4 and SVG, Okabe–Ito colours, no new dependency). The PDF embeds `content/fonts/OrangeChartSans.pfb` whole, 29 KB
+in each chart: the ASCII characters of TeX Gyre Heros, which has the widths of Helvetica (GUST Font License, a new name as
+the license requests; `scripts/build_chart_font.py`, `--check`). It writes no author into the PDF. Text is printable ASCII
 (metric names / label values that are not become `m1` … / `v1` … with the warning `label_ascii_fallback`; a
 non-ASCII title or axis label is refused — captions belong in the paper). Same spec and entries → byte-identical
 PDF and SVG. Written: `results/figures/<name>.pdf` + `.svg` (preview) + `.chart.json` (spec and the plotted
 values with their entry ids) + `.pdf.provenance.json` through `figures.write_provenance` (`generator: code`,
-`script: "orange:chart@1"` — a built-in name, the spec being in `.chart.json` —, the runs and entries), so the
-build checks it like any code figure. *Registration*
+`script: "orange:chart@2"` — a built-in name, the spec being in `.chart.json`; 1 had no embedded font —, the runs and entries), so the
+build checks it like any code figure. *Drawing a chart again* (`redraw_chart(name, width_mm=)`, `orange figure redraw`): from
+the spec in `.chart.json` and exactly the ledger entries of the provenance, so a run imported later does not change what the
+paper says about the chart; refused (`results.chart_not_redrawn`) unless the provenance is `ok`. The bytes of the figure are part
+of the paper's sources (`sources_sha256`), so a finished self-check asks again. *Registration*
 (`register_figure`): the user's own image under `results/figures/` (PDF, PNG, JPEG, ≤ 200 MB) gets a provenance
 file — `code` with a workspace-relative script (its SHA-256 is recorded; `list_figures` reports
 `script_changed`) and runs / entries, or `author`; a generative generator is refused as before. *Tables*
@@ -1183,7 +1197,7 @@ file — `code` with a workspace-relative script (its SHA-256 is recorded; `list
 ledger entry with the paper's key scheme `values.ledger_keys`, `--` for a missing value, never a derived
 number) + `.csv` + `.tex.provenance.json`; with `paper` also `papers/<ID>/tables/<name>.tex`, refused
 (`results.table_value_not_in_paper`) unless every key is one of the paper's values, so `\input{tables/<name>}`
-passes lint-numbers. A user's own figure or table is never overwritten; Orange's only with `overwrite`
+passes lint-numbers. A user's own figure or table is never overwritten; Orange's only with `overwrite` or a redraw
 (`results.figure_exists` / `results.table_exists`). `list_figures` / `figure_detail` give each image's
 provenance status (`ok`, `missing`, `invalid`, `mismatch`, `generated`) with the runs and their marks; the
 preview endpoint serves an Orange chart's SVG or a PNG/JPEG (`results.no_preview` otherwise; SVG with
@@ -2862,8 +2876,9 @@ own (the server refuses what is not allowed, and the page shows the refusal with
   this computer, the runs of `runs_data_differs`); figures with their provenance status (`problem` worded by `papers.figure.<code>`,
   like the build), the runs they name with their current marks, a preview (`<img>` of
   `…/figures/{name}/preview`) and, for an Orange chart, the plotted values with their ledger entries;
-  "Chart from the ledger" (citable runs only; a `results.ambiguous_values` refusal offers one button per
-  split of `details.splits`), "Record provenance…" for a figure made elsewhere (code over runs / entries,
+  "Chart from the ledger" (citable runs only; the width as one column, two columns or a number; a
+  `results.ambiguous_values` refusal offers one button per split of `details.splits`; the line for the paper has
+  `width=\linewidth`, without which a chart of 127 mm runs out of a column), "Record provenance…" for a figure made elsewhere (code over runs / entries,
   or the author's illustration); tables with their LaTeX source and CSV, "Table from the ledger"
   (optionally copied into a paper, showing the `\input` line); reproduction packages of a paper or of
   chosen runs (§12 of COMPUTE.md) with the download link, contents, what was left out and warnings. The

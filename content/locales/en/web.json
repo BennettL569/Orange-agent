@@ -1073,6 +1073,7 @@
   "web.paper.format.names_omit": "Leave out",
   "web.paper.format.names_hint": "Left out: “Anonymous Authors” stands in the place of names, affiliations and e-mail addresses, and the acknowledgements are not printed.",
   "web.paper.format.short_title_set": "Short title…",
+  "web.paper.format.redraw": "{width, select, none {Draw it again} other {Draw it {width} mm wide}}",
   "web.paper.format.short_title_no_place": "This template has no place for a short title: it is not printed.",
   "web.paper.new.template_auto": "Automatic: {name}",
   "web.templates.open": "Paper templates…",

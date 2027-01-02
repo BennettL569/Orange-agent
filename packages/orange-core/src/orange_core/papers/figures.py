@@ -35,6 +35,8 @@ from orange_core.experiments.model import LedgerEntry, RunSummary
 from orange_core.papers import files as paper_files
 
 __all__ = [
+    "CHART_TEXT_PT",
+    "CHART_WIDTHS_MM",
     "FigureFinding",
     "FigureInputs",
     "FigureProvenance",
@@ -45,6 +47,10 @@ __all__ = [
 ]
 
 MAX_PROVENANCE_BYTES = 1024 * 1024
+#: The narrowest and the widest chart that Orange draws (:mod:`orange_core.results.charts`), and the size of the
+#: numbers and names in it.
+CHART_WIDTHS_MM = (60, 200)
+CHART_TEXT_PT = 7.0
 #: Generator names that mean "a generative model made the image" (refused with their own code).
 _GENERATIVE_HINTS = (
     "ai", "gen", "diffusion", "dall", "midjourney", "imagen", "firefly", "gpt", "model", "llm",

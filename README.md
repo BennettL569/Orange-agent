@@ -263,7 +263,7 @@ orange venue target add neurips --priority secondary
 | `orange lint-numbers W1` | 同 `orange paper lint-numbers`：找出不是来自证据账本的数字 |
 | `orange run import 结果文件夹` / `list` / `show` / `mark` | 导入在别处算好的实验结果，查看并标记 for_paper / void |
 | `orange data import` / `register` / `list` / `show` / `edit` / `rehash` / `remove` / `manifest` | 数据集登记（来源、许可、版本）与 SHA-256 清单 |
-| `orange figure chart` / `register` / `list` / `show`；`orange table generate` / `list` / `show` | 从证据账本生成图表；记录在别处做的图的来源 |
+| `orange figure chart` / `redraw` / `register` / `list` / `show`；`orange table generate` / `list` / `show` | 从证据账本生成图表；记录在别处做的图的来源 |
 | `orange repro export (--paper W1 \| --run R1 …) [--out] [--zip] [--no-code]` | 导出复现包 |
 | `orange compute list` / `add` / `remove` / `test` / `default` | 登记计算服务器、测试 SSH 连接（不在其上启动作业） |
 | `orange budget [--by role\|stage\|point\|model\|day]` / `budget report` / `budget raise 金额 [--job]` | 查看花费、成本报告、追加预算 |

@@ -993,6 +993,9 @@ export function createClient(options: ClientOptions = {}) {
       request<FigureInfo>('POST', `${ws(id)}/figures/${seg(name)}/provenance`, { body }),
     /** Draw a chart from the ledger into `results/figures/<name>.pdf` (+ SVG preview and provenance). */
     createChart: (id: WorkspaceId, body: ChartRequest) => request<FigureInfo>('POST', `${ws(id)}/charts`, { body }),
+    /** Draw an Orange chart again from the values it shows, `width_mm` wide (absent: as wide as it is). */
+    redrawChart: (id: WorkspaceId, name: string, body: { width_mm?: number } = {}) =>
+      request<FigureInfo>('POST', `${ws(id)}/figures/${seg(name)}/redraw`, { body }),
     listTables: async (id: WorkspaceId) => unwrapList(await request<ListResponse<TableInfo>>('GET', `${ws(id)}/tables`)),
     /** A table with its LaTeX source, CSV and provenance. */
     getTable: (id: WorkspaceId, name: string) => request<TableInfo>('GET', `${ws(id)}/tables/${seg(name)}`),

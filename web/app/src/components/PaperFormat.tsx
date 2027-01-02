@@ -2,12 +2,13 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import type { PaperDetail } from '@orange/sdk';
 import { useT } from '../i18n/useT';
+import { useRedrawChart } from '../api/resultsHooks';
 import { useReadOnly } from '../api/useReadOnly';
 import { formatIssueText, formatSentence, noteText, where } from '../lib/paperText';
 import { PaperFormatDialog } from './PaperFormatDialog';
 import { NamesLine, PlaceList } from './PaperNames';
 import { AddTemplateDialog } from './PaperTemplates';
-import { Section, TONE_CLASSES } from './ui';
+import { Section, TONE_CLASSES, useErrorText } from './ui';
 
 const SHOWN = 5;
 
@@ -94,6 +95,9 @@ export function PaperFormat({ ws, paper, canChange }: { ws: string; paper: Paper
                     {formatIssueText(tr, i)}
                     {i.code === 'title_suppressed' && <span className="ml-2">{open('change', t('web.paper.format.short_title_set'))}</span>}
                     {i.file && <span className="block font-mono opacity-80">{where(i)}</span>}
+                    {i.chart?.state === 'redraw' && (
+                      <RedrawChart key={i.chart.name} ws={ws} name={i.chart.name} width={i.chart.width_mm} disabled={readOnly || !canChange} hint={readOnly ? hint : undefined} />
+                    )}
                     {i.kind === 'reference' && i.key && (
                       <Link to={`/w/${encodeURIComponent(ws)}/references`} className="block">
                         {t('web.paper.refs.library_link')}
@@ -126,5 +130,31 @@ export function PaperFormat({ ws, paper, canChange }: { ws: string; paper: Paper
       {dialog === 'add' && <AddTemplateDialog ws={ws} venue={format?.venue?.id} paper={paper} onClose={() => setDialog(null)} />}
       {dialog && dialog !== 'add' && <PaperFormatDialog ws={ws} paper={paper} link={dialog === 'link'} onClose={() => setDialog(null)} />}
     </Section>
+  );
+}
+
+/** Draws a chart of Orange again, as wide as the paper prints it. */
+function RedrawChart({ ws, name, width, disabled, hint }: { ws: string; name: string; width?: number; disabled: boolean; hint?: string }) {
+  const { t } = useT();
+  const errorText = useErrorText();
+  const redraw = useRedrawChart(ws);
+  return (
+    <span className="mt-1 block">
+      <button
+        type="button"
+        className="btn btn-sm"
+        disabled={disabled || redraw.isPending}
+        title={hint}
+        aria-busy={redraw.isPending}
+        onClick={() => redraw.mutate({ name, width_mm: width })}
+      >
+        {t('web.paper.format.redraw', { width: width ?? 'none' })}
+      </button>
+      {redraw.isError && (
+        <span role="alert" className="mt-1 block text-red-700 dark:text-red-300">
+          {errorText(redraw.error)}
+        </span>
+      )}
+    </span>
   );
 }

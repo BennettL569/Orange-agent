@@ -1427,8 +1427,11 @@ class OrangeClient:
         return self._post(f"/workspaces/{_seg(ws)}/figures/{_seg(name)}/provenance", _drop_none(body))
 
     def create_chart(self, ws: str, body: dict[str, Any]) -> dict[str, Any]:
-        """``POST …/charts {name, kind?, metrics, runs?, split?, x?, title?, y_label?, overwrite?}``."""
+        """``POST …/charts {name, kind?, metrics, runs?, split?, x?, title?, y_label?, width_mm?, overwrite?}``."""
         return self._post(f"/workspaces/{_seg(ws)}/charts", _drop_none(body))
+
+    def redraw_chart(self, ws: str, name: str, *, width_mm: int | None = None) -> dict[str, Any]:
+        return self._post(f"/workspaces/{_seg(ws)}/figures/{_seg(name)}/redraw", _drop_none({"width_mm": width_mm}))
 
     def list_tables(self, ws: str) -> list[dict[str, Any]]:
         return unwrap_items(self._get(f"/workspaces/{_seg(ws)}/tables"))

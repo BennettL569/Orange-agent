@@ -9,8 +9,10 @@
   ``nosniff``, a ``sandbox`` CSP and ``no-store``
 * ``POST …/figures/{name}/provenance`` ``{generator: code|author, script?, runs?, entries?, note?,
   overwrite?}`` → the figure (registers an image made elsewhere)
-* ``POST …/charts`` ``{name, kind?, metrics, runs?, split?, x?, title?, y_label?, overwrite?}`` → 201 the
-  figure (+ ``warnings``)
+* ``POST …/charts`` ``{name, kind?, metrics, runs?, split?, x?, title?, y_label?, width_mm?, overwrite?}`` →
+  201 the figure (+ ``warnings``)
+* ``POST …/figures/{name}/redraw`` ``{width_mm?}`` → the figure (+ ``warnings``): an Orange chart drawn again
+  from the ledger entries it shows, at another width
 * ``GET …/tables`` → ``{items}``; ``GET …/tables/{name}`` → the table with ``tex``, ``csv_text``, provenance
 * ``POST …/tables`` ``{name, metrics, runs?, split?, paper?, overwrite?}`` → 201 the table (+ ``warnings``,
   ``paper_path`` and ``input`` with ``paper``)
@@ -49,7 +51,14 @@ class ChartRequest(BaseModel):
     x: str = Field(default="run", max_length=80, description='"run" or "label:<key>"')
     title: str | None = Field(default=None, max_length=120)
     y_label: str | None = Field(default=None, max_length=120)
+    width_mm: int | None = Field(default=None, description="Width in the paper: 60 to 200 mm; absent: 127")
     overwrite: bool = False
+
+
+class RedrawRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    width_mm: int | None = Field(default=None, description="60 to 200 mm; absent: as wide as it is")
 
 
 class TableRequest(BaseModel):
@@ -126,6 +135,11 @@ def register_figure(
 def create_chart(ow: WorkspaceDep, body: Annotated[ChartRequest, Body()]) -> dict[str, Any]:
     spec = ChartSpec.model_validate(body.model_dump(exclude={"overwrite"}))
     return _svc(ow).generate_chart(spec, overwrite=body.overwrite)
+
+
+@router.post("/workspaces/{ws}/figures/{name}/redraw")
+def redraw_chart(ow: WorkspaceDep, name: str, body: Annotated[RedrawRequest, Body()]) -> dict[str, Any]:
+    return _svc(ow).redraw_chart(name, width_mm=body.width_mm)
 
 
 @router.get("/workspaces/{ws}/tables")

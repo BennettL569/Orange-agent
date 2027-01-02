@@ -1399,6 +1399,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{ws}/figures/{name}/redraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Redraw Chart */
+        post: operations["redraw_chart_api_workspaces__ws__figures__name__redraw_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{ws}/tables": {
         parameters: {
             query?: never;
@@ -4024,6 +4041,11 @@ export interface components {
             /** Y Label */
             y_label?: string | null;
             /**
+             * Width Mm
+             * @description Width in the paper: 60 to 200 mm; absent: 127
+             */
+            width_mm?: number | null;
+            /**
              * Overwrite
              * @default false
              */
@@ -5828,6 +5850,14 @@ export interface components {
             rating: components["schemas"]["PointRating"];
             orange: components["schemas"]["OrangeView"];
             point: components["schemas"]["RatedPoint"];
+        };
+        /** RedrawRequest */
+        RedrawRequest: {
+            /**
+             * Width Mm
+             * @description 60 to 200 mm; absent: as wide as it is
+             */
+            width_mm?: number | null;
         };
         /** ReferencesFromPointsRequest */
         ReferencesFromPointsRequest: {
@@ -9680,6 +9710,45 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    redraw_chart_api_workspaces__ws__figures__name__redraw_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RedrawRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };

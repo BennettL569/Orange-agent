@@ -1938,9 +1938,10 @@ orange data remove D0002          # 取消登记；文件保留不动
 
 ```sh
 orange figure chart --name acc-by-rank --metric acc --run R0001 --run R0002 --run R0003
-orange figure chart --name lr-sweep --metric loss --kind line --x label:lr --split test
+orange figure chart --name lr-sweep --metric loss --kind line --x label:lr --split test --width 88
+orange figure redraw lr-sweep.pdf --width 180      # 同样的数值，换一个宽度
 orange figure list                    # results/figures/ 里的每张图及其来源
-orange figure show acc-by-rank
+orange figure show acc-by-rank.pdf
 orange figure register loss.png --script analysis/plot_loss.py --run R0004   # 你自己画的图
 orange figure register overview.pdf --author                               # 你手绘的示意图
 orange table generate --name main --metric acc --metric f1 --run R0001 --run R0002 --paper W0001
@@ -1953,8 +1954,13 @@ orange table show main
   `--x label:<键>` 则按运行标签分组），每个指标一根柱；`line`：横轴是运行的一个数值标签（`--x label:lr`）。有多个
   随机种子时画平均值和误差线（±1 个标准差）。不写 `--run` 时，用所有有这个指标、可以引用的运行（最多 40 次运行、
   6 个指标）。某个指标在几个数据划分上都有值时，Orange 会请你选一个（`--split`）。在论文里：
-  `\includegraphics{figures/<名称>}`。
-- 图上的文字只用 ASCII（字体不嵌入）：不是 ASCII 的指标名显示为 m1、m2 ……；中文标题和图注请写在论文里。
+  `\includegraphics[width=\linewidth]{figures/<名称>.pdf}`。
+- `--width` 是图在论文里的宽度，60 到 200 毫米：双栏论文的单栏用 88，跨双栏用 180，不写则是 127。无论多宽，文字都画得一样大，
+  所以按图在论文里的宽度来画，印出来就清楚。运行和名称放不下时，Orange 会告诉你至少要多宽。
+- `figure redraw` 用图里原有的数值重新绘制 Orange 画的图，之后导入的运行不会加进去；不写 `--width` 则宽度不变。文件被你改过的图，
+  或者图里有运行后来作废的，不会重新绘制。
+- Orange 画的图带有嵌入的字体。旧版 Orange 画的图没有，用 `orange figure redraw <名称>.pdf` 重新绘制就有了。
+- 图上的文字只用 ASCII：不是 ASCII 的指标名显示为 m1、m2 ……；中文标题和图注请写在论文里。
 - `figure register` 为你自己做的图（`results/figures/` 里的 PDF、PNG 或 JPEG）记录来源：画图脚本（记下它的
   SHA-256；之后脚本有改动，`figure list` 会提示）以及图里用到的运行或账本条目；手绘的示意图用 `--author`。用生成式
   模型做的图不能登记。
@@ -1962,7 +1968,7 @@ orange table show main
   每个单元格都是某一条账本记录的 `\ov{…}`，绝不是 Orange 算出来的数，所以表格能通过数字检查。加 `--paper` 时表格
   还会复制到那篇论文里（`papers/W0001-…/tables/<名称>.tex`；其中每个数值都必须是这篇论文的数值），用
   `\input{tables/<名称>}` 引入。
-- Orange 从不覆盖你自己做的图和表；它自己生成的图表，只有加 `--overwrite` 才会覆盖。
+- Orange 从不覆盖你自己做的图和表；它自己生成的图表，只有加 `--overwrite` 或用 `figure redraw` 才会覆盖。
 - 在 Web 的“数据与图表”页（见第 11 节）上可以看到每张图的来源状态、预览，Orange 图表还会列出绘制的数值及其账本条目；
   “根据账本画图”“记录来源…”和“根据账本生成表”的作用和上面的命令相同。
 
@@ -2122,7 +2128,10 @@ orange paper mark W1 submittable                # 所有检查都通过时才能
   **不检查**：内容重叠、PNG 和 JPEG 图片里的文字、PDF 图中嵌的图片、用 `\resizebox` 缩小的表格，以及用 `\centerline`、`\makebox`
   或负间距居中或移动的过宽内容：即使它们一直伸到纸边，TeX 也不会报告。正文最后一页的脚注如果续到下一页，续的那部分不计入页数。
   如果下一节没有标题，而且它所在的新一页顶部是图或表，正文可能会多算一页。
-  投稿前请自己通读一遍 PDF。Orange 绘制的图表所用的字体没有嵌入，这里会照实列出：目前还不能嵌入。
+  投稿前请自己通读一遍 PDF。
+  如果是 Orange 绘制的图文字太小或者没有嵌入字体，在论文页面点“按 88 毫米重新绘制”（或运行 `orange paper show` 列出的命令），
+  Orange 就会用同样的数值、按论文里的宽度重新绘制，然后请重新编译。印得比 52 毫米还窄的图仍然太小，请给它多留些地方。
+  自查做完之后再重新绘制，也算论文有改动：点“把这一轮算作当前文本的自查”即可（见 15.3），不花钱。
 - **页数上限。** 上限是按期刊或会议自己的格式计算的。Orange 的两个通用模板字号和版心宽度都不同，所以用它们编译时，
   Orange 只在页数旁边写出上限，并注明“未比较”。论文用上投稿目标的官方模板之后才会比较，官方模板由你自己添加（见下一条）。
   ```sh

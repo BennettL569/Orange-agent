@@ -83,8 +83,9 @@ export function formatIssueText(tr: Pick<Translator, 't'>, i: PaperFormatIssue):
     key: i.key ?? 'none',
     page: i.page ?? 'none',
   });
-  const form = i.inner ? '_inside' : i.orange ? '_orange' : '';
-  return tr.t(`papers.format.issue.${i.code}${form}`, { what, mm: i.mm ?? 0, pt: i.pt ?? 0, dpi: i.dpi ?? 0, width: i.width_mm ?? 0, font: i.font ?? '?' });
+  const form = i.inner ? '_inside' : i.chart ? '_orange' : '';
+  const amounts = { mm: i.mm ?? 0, pt: i.pt ?? 0, dpi: i.dpi ?? 0, width: i.width_mm ?? 0, drawn: i.chart?.width_mm ?? 0 };
+  return tr.t(`papers.format.issue.${i.code}${form}`, { what, font: i.font ?? '?', chart: i.chart?.state ?? 'none', ...amounts });
 }
 
 /** A place of the last build that shows who the authors are, or may do so: `papers.names.place.<code>`. */

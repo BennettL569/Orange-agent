@@ -67,12 +67,12 @@ def test_bar_chart_from_two_runs(svc: ResultsService, workspace: Workspace, make
     assert check_figure("figures/acc.pdf", pdf, inputs=_inputs(workspace)) is None
     prov = json.loads((folder / "acc.pdf.provenance.json").read_text(encoding="utf-8"))
     assert (
-        prov["generator"] == "code" and prov["script"] == "orange:chart@1" and prov["tool"] == "orange-chart"
+        prov["generator"] == "code" and prov["script"] == "orange:chart@2" and prov["tool"] == "orange-chart"
     )
     assert prov["spec"] == "results/figures/acc.chart.json" and prov["preview"] == "acc.svg"
     assert sorted(prov["runs"]) == sorted([a.id, b.id]) and len(prov["ledger_entries"]) == 4
     chart = json.loads((folder / "acc.chart.json").read_text(encoding="utf-8"))
-    assert chart["format"] == "orange-chart" and chart["version"] == 1
+    assert chart["format"] == "orange-chart" and chart["version"] == 2
     assert {(d["run"], d["metric"], d["value"]) for d in chart["data"]} == {
         (a.id, "acc", 0.81), (a.id, "f1", 0.7), (b.id, "acc", 0.86), (b.id, "f1", 0.75)
     }  # fmt: skip

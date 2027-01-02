@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 import statistics
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -114,14 +115,16 @@ def select_values(
     split: str | None = None,
     max_metrics: int,
     max_runs: int = 40,
+    entries: Collection[str] | None = None,
 ) -> Selection:
-    """The ledger values of ``metrics`` for ``runs`` (see the module docstring)."""
+    """The ledger values of ``metrics`` for ``runs`` (see the module docstring); with ``entries`` only those."""
     metric_names = check_metrics(metrics, most=max_metrics)
     split = split.strip() if isinstance(split, str) and split.strip() else None
     ledger = svc.ledger()
     by_run: dict[str, list[LedgerEntry]] = {}
     for entry in ledger:
-        by_run.setdefault(entry.run_id, []).append(entry)
+        if entries is None or entry.id in entries:
+            by_run.setdefault(entry.run_id, []).append(entry)
 
     def matches(e: LedgerEntry) -> bool:
         return e.name in metric_names and (split is None or e.split == split)

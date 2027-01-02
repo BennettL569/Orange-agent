@@ -122,6 +122,16 @@ export const useCreateChart = (ws: WorkspaceId) => {
   return useMutation({ mutationFn: (body: ChartRequest) => client.createChart(ws, body), onSettled: () => settled() });
 };
 
+/** Draw an Orange chart again at another width; what a paper's last build says about it changes, too. */
+export const useRedrawChart = (ws: WorkspaceId) => {
+  const client = useClient();
+  const settled = useResultsSettled(ws);
+  return useMutation({
+    mutationFn: (v: { name: string; width_mm?: number }) => client.redrawChart(ws, v.name, { width_mm: v.width_mm }),
+    onSettled: () => settled(true),
+  });
+};
+
 /** Record the provenance of an image made elsewhere. */
 export const useRegisterFigure = (ws: WorkspaceId) => {
   const client = useClient();

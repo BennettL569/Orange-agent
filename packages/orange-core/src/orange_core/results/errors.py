@@ -6,6 +6,8 @@ from orange_core.errors import ConflictError, NotFoundError, ValidationFailed
 
 __all__ = [
     "AmbiguousValues",
+    "ChartNotRedrawn",
+    "ChartTooNarrow",
     "FigureExists",
     "FigureNotFound",
     "MetricNotFound",
@@ -43,6 +45,19 @@ class AmbiguousValues(ValidationFailed):
     ``details.metric``, ``details.splits`` (a list), ``details.split_names`` (the same, joined))."""
 
     code = "results.ambiguous_values"
+
+
+class ChartTooNarrow(ValidationFailed):
+    """The runs and names of a chart do not fit into its width (``details.width``, ``details.min``: mm)."""
+
+    code = "results.chart_too_narrow"
+
+
+class ChartNotRedrawn(ConflictError):
+    """``details.name`` is no Orange chart, its file was changed since Orange drew it, or a value or run it
+    shows is void or gone: it cannot be drawn again as it is."""
+
+    code = "results.chart_not_redrawn"
 
 
 class FigureExists(ConflictError):

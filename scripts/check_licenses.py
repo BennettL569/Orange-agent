@@ -100,6 +100,11 @@ REVIEW_RULES: list[tuple[re.Pattern[str], str]] = [
         "Creative Commons license: meant for content/data, not code. Fine for a data package (e.g. "
         'caniuse-lite) with attribution kept; sign it off as data with an override (decision = "allow")',
     ),
+    (
+        re.compile(r"^LPPL-"),
+        "LaTeX Project Public License: fine for a font or a TeX file shipped as data; a changed copy has its own "
+        "name and says what was changed",
+    ),
     (re.compile(r"^LicenseRef-Proprietary$"), "proprietary/other license: read the terms"),
     (re.compile(r"^UNLICENSED$"), "npm 'UNLICENSED' means no permission is granted (proprietary)"),
 ]
@@ -309,6 +314,8 @@ def _from_license_text(text: str) -> str | None:
         "attribution-sharealike 3.0 unported" in t and "creative commons legal code" in t
     ):
         return "CC-BY-SA-3.0"
+    if "latex project public license" in t and "1.3c" in t:  # the GUST Font License, too
+        return "LPPL-1.3c"
     if "mozilla public license" in t and "2.0" in t:
         return "MPL-2.0"
     if "redistribution and use in source and binary forms" in t:
@@ -1363,6 +1370,7 @@ EVALUATE_CASES: list[tuple[str, str]] = [
     ("CC-BY-NC-SA-4.0", DENY),
     ("CC-BY-4.0", REVIEW),
     ("CC-BY-SA-4.0", REVIEW),
+    ("LPPL-1.3c", REVIEW),
     ("Creative Commons Legal Code\n\nAttribution-ShareAlike 3.0 Unported\n\nLicense", REVIEW),
     ("CC0-1.0", ALLOW),
     ("OpenRAIL-M", DENY),
@@ -1400,6 +1408,11 @@ LICENSE_TEXT_CASES: list[tuple[str, str]] = [
         "The styles are distributed under the **Creative Commons Attribution-ShareAlike 3.0 Unported**\n"
         "license. The legal code is kept in `third_party/csl-styles/LICENSE`.",
         "CC-BY-SA-3.0",
+    ),
+    (
+        "This work may be distributed and/or modified under the conditions\n% of the LaTeX Project Public License, "
+        "either version 1.3c of this license or any later version.",
+        "LPPL-1.3c",
     ),
 ]
 

@@ -589,7 +589,7 @@ def _pictures(prepared: Prepared, pdf: bytes, aux: str) -> tuple[list[LayoutIssu
 
     def add(code: str, paths: Sequence[str], page: int, **amounts: Any) -> None:
         if code in ("small_text", "font_not_embedded") and b"/Producer (Orange chart" in prepared.figure_data[paths[0]]:
-            amounts["orange"] = True
+            amounts["chart"] = paths[0]
         places = [(rel, line) for rel, line, _, target in sources.uses if target in paths]
         if len(places) == 1:
             found.append(sources.issue(code, *places[0], places[0][1], **amounts))
@@ -603,9 +603,11 @@ def _pictures(prepared: Prepared, pdf: bytes, aux: str) -> tuple[list[LayoutIssu
                 put(code, font=", ".join(n for n in names[:3] if n)[:200] or None)
 
     for figure in read.shown:
+        small = {}
         if (size := figure.text_size) is not None and round(size, 1) < MIN_TEXT_PT:
-            add("small_text", figure.paths, figure.page, pt=round(size, 1), width_mm=round(figure.width * 25.4 / 72))
-        fonts(figure.fonts, lambda code, figure=figure, **a: add(code, figure.paths, figure.page, **a))
+            small = {"width_mm": round(figure.width * 25.4 / 72)}
+            add("small_text", figure.paths, figure.page, pt=round(size, 1), **small)
+        fonts(figure.fonts, lambda code, figure=figure, small=small, **a: add(code, figure.paths, figure.page, **a, **small))
     fonts(read.fonts, lambda code, **a: found.append(LayoutIssue(code=code, kind="document", **a)))
     files: dict[tuple[int, int], list[str]] = {}
     for path, data in prepared.figure_data.items():

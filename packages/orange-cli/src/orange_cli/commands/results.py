@@ -1,6 +1,6 @@
 """Datasets, figures, tables and reproduction packages (plan §5.10, §5.11):
 ``orange data list|show|import|register|edit|rehash|remove|manifest``,
-``orange figure list|show|register|chart``, ``orange table list|show|generate`` and
+``orange figure list|show|register|chart|redraw``, ``orange table list|show|generate`` and
 ``orange repro export``. Everything goes through the HTTP SDK.
 """
 
@@ -409,13 +409,27 @@ def figure_chart(
     split: Annotated[str | None, typer.Option("--split")] = None,
     title: Annotated[str | None, typer.Option("--title")] = None,
     y_label: Annotated[str | None, typer.Option("--y-label")] = None,
+    width: Annotated[int | None, typer.Option("--width")] = None,
     overwrite: Annotated[bool, typer.Option("--overwrite")] = False,
 ) -> None:
     state = get_state(ctx)
     body = {"name": name, "kind": kind.value, "metrics": list(metrics), "runs": list(runs or []), "x": x,
-            "split": split, "title": title, "y_label": y_label, "overwrite": overwrite or None}  # fmt: skip
-    fig = state.ws_call(state.client().create_chart, body)
+            "split": split, "title": title, "y_label": y_label, "width_mm": width, "overwrite": overwrite or None}  # fmt: skip
+    _show_chart(state, state.ws_call(state.client().create_chart, body))
 
+
+@figure_app.command("redraw", cls=LocalizedCommand)
+@cli_command
+def figure_redraw(
+    ctx: typer.Context,
+    name: Annotated[str, typer.Argument()],
+    width: Annotated[int | None, typer.Option("--width")] = None,
+) -> None:
+    state = get_state(ctx)
+    _show_chart(state, state.ws_call(state.client().redraw_chart, name, width_mm=width))
+
+
+def _show_chart(state: CliState, fig: dict[str, Any]) -> None:
     def show() -> None:
         state.text(msg("cli.figure.charted", path=render.s(fig.get("path"))), style="green")
         state.text(msg("cli.figure.include", name=render.s(fig.get("name"))), style="dim")

@@ -159,7 +159,7 @@ def test_data_files_never_checked_here_and_the_check(server: FakeServer, lang: s
 @pytest.mark.parametrize("lang", LOCALES)
 def test_figure_chart_list_show_register(server: FakeServer, lang: str) -> None:
     fig = {"name": "acc.pdf", "path": "results/figures/acc.pdf", "status": "ok", "sha256": "e" * 64,
-           "provenance": {"generator": "code", "tool": "orange-chart", "script": "orange:chart@1",
+           "provenance": {"generator": "code", "tool": "orange-chart", "script": "orange:chart@2",
                           "ledger_entries": ["L1"]},
            "runs": [{"id": "R0001", "mark": "for_paper"}], "warnings": ["runs_capped:40"]}  # fmt: skip
     chart = server.json("POST", server.wpath("/charts"), fig, status=201)
@@ -170,6 +170,17 @@ def test_figure_chart_list_show_register(server: FakeServer, lang: str) -> None:
                            "split": "test"}  # fmt: skip
     assert t("cli.figure.charted", lang, path="results/figures/acc.pdf") in result.output
     assert t("cli.figure.warning.runs_capped", lang, detail="40") in result.output
+    assert "\\includegraphics[width=\\linewidth]{figures/acc.pdf}" in result.output
+    args = ["figure", "chart", "--name", "acc", "--metric", "acc", "--width", "88", "--lang", lang]
+    assert run_cli(args).exit_code == 0 and body(chart)["width_mm"] == 88
+    redraw = server.json("POST", server.wpath("/figures/acc.pdf/redraw"), fig)
+    result = run_cli(["figure", "redraw", "acc.pdf", "--width", "88", "--lang", lang])
+    assert result.exit_code == 0 and body(redraw) == {"width_mm": 88}
+    assert t("cli.figure.charted", lang, path="results/figures/acc.pdf") in result.output
+    assert run_cli(["figure", "redraw", "acc.pdf", "--lang", lang]).exit_code == 0 and body(redraw) == {}
+    server.error("POST", server.wpath("/figures/acc.pdf/redraw"), "results.chart_not_redrawn", 409, "no", name="acc.pdf")
+    result = run_cli(["figure", "redraw", "acc.pdf", "--lang", lang])
+    assert result.exit_code == 1 and t("errors.results.chart_not_redrawn", lang, name="acc.pdf")[:28] in result.output
     server.json("GET", server.wpath("/figures"), {"items": [fig, {"name": "x.png", "status": "missing"}]})
     result = run_cli(["figure", "list", "--lang", lang])
     assert result.exit_code == 0 and "orange-chart" in result.output

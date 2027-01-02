@@ -1,5 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { PaperFormatIssue } from '@orange/sdk';
 import { qk } from '../api/keys';
 import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
 import { createMockBackend } from '../mocks/backend';
@@ -270,7 +271,7 @@ describe('paper page: sections, build, checks', () => {
         { code: 'low_resolution', kind: 'picture', key: 'figures/a.png, figures/b.png', page: 2, dpi: 90 },
         { code: 'too_wide', kind: 'reference', key: 'smith2020', mm: 4 },
         { code: 'small_text', kind: 'figure', number: '3', what: 'Loss', file, line: 9, pt: 4.9, width_mm: 88 },
-        { code: 'font_not_embedded', kind: 'figure', file, line: 30, font: 'Helvetica', orange: true },
+        { code: 'font_not_embedded', kind: 'figure', file, line: 30, font: 'Helvetica', chart: { name: 'loss.pdf', state: 'changed' } },
       ],
       more: 3,
       unchecked: ['figures'],
@@ -291,9 +292,37 @@ describe('paper page: sections, build, checks', () => {
     expect(within(box).queryByText(/3 more are not listed/)).toBeNull();
     await user.click(within(box).getByRole('button', { name: 'Show 2 more' }));
     expect(within(found).getByText(/^Figure 3 “Loss”: the text in the figure is printed at 4\.9 pt; .* draw it at that width\./)).toBeTruthy();
-    expect(within(found).getByText(/^A figure: the font Helvetica is not embedded; .* Orange drew this chart/)).toBeTruthy();
+    expect(within(found).getByText(/^A figure: the font Helvetica is not embedded; .* The chart has changed since this build/)).toBeTruthy();
     expect(within(box).getByText(/^3 more are not listed/)).toBeTruthy();
     expect(within(box).getByText(/^Not all figures could be read/)).toBeTruthy();
+  });
+
+  it('draws a chart of Orange again as wide as the paper prints it, and says when that is not possible', async () => {
+    const backend = createMockBackend();
+    const detail = backend.state.papers[0]!.detail;
+    const small = { code: 'small_text' as const, kind: 'figure' as const, number: '1', pt: 4.9, width_mm: 88 };
+    const withChart = (chart: NonNullable<PaperFormatIssue['chart']>) => {
+      detail.format = { ...detail.format!, issues: [{ ...small, chart }], more: 0, unchecked: [] };
+    };
+    withChart({ name: 'accuracy.pdf', state: 'redraw', width_mm: 88 });
+    const { user, queryClient } = renderApp(wsPath('/papers/W0001'), { backend });
+    const box = await screen.findByRole('region', { name: 'Format' });
+    const found = within(box).getByRole('list', { name: 'What to look at' });
+    expect(within(found).getByText(/Orange drew this chart and can draw it 88 mm wide, with text of a normal size\./)).toBeTruthy();
+    withChart({ name: 'accuracy.pdf', state: 'changed', width_mm: 88 }); // what the server says after it
+    await user.click(within(found).getByRole('button', { name: 'Draw it 88 mm wide' }));
+    await within(found).findByText(/The chart has changed since this build: build the paper again\.$/);
+    expect(within(found).queryByRole('button')).toBeNull();
+    expect(requestsTo(backend, 'POST', /\/figures\/accuracy\.pdf\/redraw$/).map((r) => r.body)).toEqual([{ width_mm: 88 }]);
+
+    withChart({ name: 'pipeline.pdf', state: 'redraw' });
+    await queryClient.invalidateQueries();
+    await user.click(await within(found).findByRole('button', { name: 'Draw it again' }));
+    expect((await within(found).findByRole('alert')).textContent).toContain('Orange cannot draw pipeline.pdf again as it is');
+    withChart({ name: 'accuracy.pdf', state: 'narrow' });
+    await queryClient.invalidateQueries();
+    await within(found).findByText(/draws none narrower than 60 mm: show it at least 52 mm wide\.$/);
+    expect(within(found).queryByRole('button')).toBeNull();
   });
 
   it('does not say how far down the text goes when a page break ends it', async () => {

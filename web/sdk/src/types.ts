@@ -2947,8 +2947,14 @@ export interface PaperFormatIssue {
   width_mm?: number;
   dpi?: number;
   font?: string;
-  /** A chart that Orange drew. */
-  orange?: boolean;
+  /** `small_text`, `font_not_embedded`: a chart in `results/figures/` that Orange drew. */
+  chart?: {
+    name: string;
+    /** `redraw`: `POST …/figures/{name}/redraw` helps, with `width_mm` when it is there; `changed`: done, build again;
+     * `narrow`: the paper prints it narrower than any chart that Orange draws. */
+    state: 'redraw' | 'changed' | 'narrow';
+    width_mm?: number;
+  };
 }
 
 /** What a page limit counts. */
@@ -4588,6 +4594,8 @@ export interface ChartSpec {
   x: string;
   title?: string | null;
   y_label?: string | null;
+  /** Width in the paper; absent: 127 mm. */
+  width_mm?: number | null;
 }
 
 /** A plotted value of an Orange chart (`chart_data.data`). */
@@ -4636,6 +4644,8 @@ export interface ChartRequest {
   x?: string;
   title?: string | null;
   y_label?: string | null;
+  /** Width in the paper, 60 to 200 mm; absent: 127. */
+  width_mm?: number | null;
   overwrite?: boolean;
 }
 

@@ -14,6 +14,7 @@ export const RESULT_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 /** Limits of `POST …/charts` (orange_core.results.charts). */
 export const MAX_CHART_METRICS = 6;
 export const MAX_CHART_RUNS = 40;
+export const CHART_WIDTHS_MM = { min: 60, max: 200 };
 
 const FIGURE_TONE: Record<FigureStatus, Tone> = { ok: 'success', missing: 'warning', invalid: 'danger', mismatch: 'danger', generated: 'danger' };
 
@@ -295,12 +296,16 @@ function ChartForm({ ws }: { ws: WorkspaceId }) {
   const [x, setX] = useState('run');
   const [title, setTitle] = useState('');
   const [yLabel, setYLabel] = useState('');
+  const [width, setWidth] = useState('');
+  const [ownWidth, setOwnWidth] = useState('');
   const [overwrite, setOverwrite] = useState(false);
   const keys = labelKeys(runs, picked);
   const names = metricNames(runs, picked);
   const nameOk = RESULT_NAME_RE.test(name);
   const lineNeedsLabel = kind === 'line' && !x.startsWith('label:');
-  const canSubmit = !readOnly && nameOk && metrics.length > 0 && metrics.length <= MAX_CHART_METRICS && !lineNeedsLabel && !create.isPending;
+  const widthMm = width === 'other' ? Number(ownWidth) : width ? Number(width) : null;
+  const widthOk = widthMm === null || (Number.isInteger(widthMm) && widthMm >= CHART_WIDTHS_MM.min && widthMm <= CHART_WIDTHS_MM.max);
+  const canSubmit = !readOnly && nameOk && widthOk && metrics.length > 0 && metrics.length <= MAX_CHART_METRICS && !lineNeedsLabel && !create.isPending;
 
   const send = (chosenSplit: string) => {
     if (readOnly) return;
@@ -313,6 +318,7 @@ function ChartForm({ ws }: { ws: WorkspaceId }) {
       x,
       title: title.trim() || null,
       y_label: yLabel.trim() || null,
+      width_mm: widthMm,
       overwrite,
     });
   };
@@ -360,6 +366,19 @@ function ChartForm({ ws }: { ws: WorkspaceId }) {
           <Field label={t('web.results.chart.y_label')} htmlFor={`${id}-y`}>
             <input id={`${id}-y`} className="input" value={yLabel} onChange={(e) => setYLabel(e.target.value)} maxLength={120} />
           </Field>
+          <Field label={t('web.results.chart.width')} hint={t('web.results.chart.width_hint')} htmlFor={`${id}-width`}>
+            <select id={`${id}-width`} className="input" value={width} onChange={(e) => setWidth(e.target.value)}>
+              <option value="">{t('web.results.chart.width_default')}</option>
+              <option value="88">{t('web.results.chart.width_column')}</option>
+              <option value="180">{t('web.results.chart.width_page')}</option>
+              <option value="other">{t('web.results.chart.width_other')}</option>
+            </select>
+          </Field>
+          {width === 'other' && (
+            <Field label={t('web.results.chart.width_mm')} hint={t('web.results.chart.width_range', CHART_WIDTHS_MM)} htmlFor={`${id}-own-width`}>
+              <input id={`${id}-own-width`} className="input" type="number" min={CHART_WIDTHS_MM.min} max={CHART_WIDTHS_MM.max} required value={ownWidth} onChange={(e) => setOwnWidth(e.target.value)} />
+            </Field>
+          )}
         </div>
         <label className="mb-3 inline-flex items-center gap-2 text-sm">
           <input type="checkbox" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} />
@@ -400,7 +419,7 @@ function ChartForm({ ws }: { ws: WorkspaceId }) {
           <div role="status" className="mt-3 grid gap-1 text-sm" data-testid="chart-result">
             <p>{t('web.results.chart.written', { path: create.data.path })}</p>
             <p className="muted text-xs">
-              {t('web.results.chart.include')} <code>{`\\includegraphics{figures/${create.data.name}}`}</code>
+              {t('web.results.chart.include')} <code className="break-all">{`\\includegraphics[width=\\linewidth]{figures/${create.data.name}}`}</code>
             </p>
             {(create.data.warnings ?? []).length > 0 && (
               <ul className="grid gap-1 text-xs" aria-label={t('web.results.chart.warnings')}>

@@ -5583,6 +5583,71 @@
         }
       }
     },
+    "/api/workspaces/{ws}/figures/{name}/redraw": {
+      "post": {
+        "tags": [
+          "results"
+        ],
+        "summary": "Redraw Chart",
+        "operationId": "redraw_chart_api_workspaces__ws__figures__name__redraw_post",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RedrawRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Redraw Chart Api Workspaces  Ws  Figures  Name  Redraw Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspaces/{ws}/tables": {
       "get": {
         "tags": [
@@ -14542,6 +14607,18 @@
             ],
             "title": "Y Label"
           },
+          "width_mm": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Width Mm",
+            "description": "Width in the paper: 60 to 200 mm; absent: 127"
+          },
           "overwrite": {
             "type": "boolean",
             "title": "Overwrite",
@@ -19062,6 +19139,25 @@
           "point"
         ],
         "title": "RatingResult"
+      },
+      "RedrawRequest": {
+        "properties": {
+          "width_mm": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Width Mm",
+            "description": "60 to 200 mm; absent: as wide as it is"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "RedrawRequest"
       },
       "ReferencesFromPointsRequest": {
         "properties": {

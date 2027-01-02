@@ -672,6 +672,9 @@ def _print_format(state: CliState, view: Any) -> None:
     for item in view["issues"]:
         where = _where(item)
         state.text("· " + _format_text(item) + (f" ({where})" if where else ""), style="yellow")
+        if (chart := item.get("chart") or {}).get("state") == "redraw":
+            width = str(chart.get("width_mm") or "none")
+            state.text("  " + msg("cli.figure.redraw_hint", name=render.s(chart.get("name")), width=width), style="dim")
     if view.get("more"):
         state.text(msg("papers.format.more", count=view["more"]), style="dim")
     unchecked = view.get("unchecked") or []
@@ -691,9 +694,11 @@ def _format_text(item: dict[str, Any]) -> str:
     """One thing the last build is to be looked at for (as the paper page says it)."""
     args = {k: render.s(item[k]) if item.get(k) else "none" for k in ("number", "key", "page")}
     what = msg(f"papers.format.what.{item.get('kind')}", words=render.s(item.get("what") or "none"), **args)
-    code = f"{item.get('code')}{'_inside' if item.get('inner') else '_orange' if item.get('orange') else ''}"
+    chart = item.get("chart") or {}
+    code = f"{item.get('code')}{'_inside' if item.get('inner') else '_orange' if chart else ''}"
     amounts = {"mm": item.get("mm"), "pt": item.get("pt"), "dpi": item.get("dpi"), "width": item.get("width_mm")}
-    return msg(f"papers.format.issue.{code}", what=what, font=render.s(item.get("font") or "?"), **amounts)
+    drawn = {"chart": render.s(chart.get("state")), "drawn": chart.get("width_mm") or 0}
+    return msg(f"papers.format.issue.{code}", what=what, font=render.s(item.get("font") or "?"), **amounts, **drawn)
 
 
 @paper_app.command("format", cls=LocalizedCommand)

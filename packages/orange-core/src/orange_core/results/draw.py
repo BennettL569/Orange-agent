@@ -1,7 +1,8 @@
-"""A tiny vector canvas written as a one-page PDF and as an SVG (Orange's own plotting code, stdlib only).
+"""A tiny vector canvas written as a one-page PDF and as an SVG (Orange's own plotting code, no library).
 
 Coordinates are PostScript points with the origin at the bottom left (as in PDF); the SVG flips them.
-Text uses the PDF base-14 font Helvetica (not embedded; WinAnsi encoding) and must be printable ASCII.
+Text must be printable ASCII. The PDF embeds ``content/fonts/OrangeChartSans.pfb`` (TeX Gyre Heros, which has
+the letter widths of Helvetica); the SVG, a preview, names Helvetica.
 Output is deterministic: no dates, no ids, coordinates printed with two decimals, so the same drawing
 always gives the same bytes.
 """
@@ -9,8 +10,11 @@ always gives the same bytes.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import cache
 from typing import Literal
 from xml.sax.saxutils import escape, quoteattr
+
+from orange_core.resources import content_root
 
 __all__ = ["OKABE_ITO", "Canvas", "is_printable_ascii", "text_width"]
 
@@ -37,6 +41,8 @@ _WIDTHS = (
     556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
 )  # fmt: skip
 
+_FONT = "OrangeChartSans"
+
 Color = tuple[float, float, float]
 Anchor = Literal["start", "middle", "end"]
 
@@ -60,6 +66,15 @@ def _hex(color: Color) -> str:
 
 def _pdf_string(text: str) -> str:
     return "(" + text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)") + ")"
+
+
+@cache
+def _font_file() -> tuple[bytes, int]:
+    """The font as a PDF holds it, and the length of its part in clear text."""
+    pfb = (content_root() / "fonts" / f"{_FONT}.pfb").read_bytes()
+    clear = int.from_bytes(pfb[2:6], "little")
+    rest = pfb[6 + clear :]
+    return pfb[6 : 6 + clear] + rest[6 : 6 + int.from_bytes(rest[2:6], "little")], clear
 
 
 @dataclass
@@ -181,27 +196,29 @@ class Canvas:
         return ("\n".join(ops) + "\n").encode("ascii")
 
     def to_pdf(self, *, title: str = "") -> bytes:
-        """One-page PDF 1.4 (uncompressed content stream, no dates: deterministic)."""
-        content = self._content()
-        info = "<< /Producer (Orange chart 1)" + (f" /Title {_pdf_string(title)}" if title else "") + " >>"
-        objects = [
-            "<< /Type /Catalog /Pages 2 0 R >>",
-            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {_n(self.width)} {_n(self.height)}] "
-            "/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
-            None,  # the content stream
-            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
-            info,
-        ]
+        """One-page PDF 1.4 (streams not compressed, no dates: the same bytes on every computer)."""
+        content, (font, clear) = self._content(), _font_file()
+        info = "<< /Producer (Orange chart 2)" + (f" /Title {_pdf_string(title)}" if title else "") + " >>"
+        objects: list[tuple[str, bytes | None]] = [
+            ("<< /Type /Catalog /Pages 2 0 R >>", None),
+            ("<< /Type /Pages /Kids [3 0 R] /Count 1 >>", None),
+            (f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {_n(self.width)} {_n(self.height)}] "
+             "/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>", None),
+            (f"<< /Length {len(content)} >>", content),
+            (f"<< /Type /Font /Subtype /Type1 /BaseFont /{_FONT} /Encoding /WinAnsiEncoding /FirstChar 32 "
+             f"/LastChar 126 /Widths [{' '.join(map(str, _WIDTHS))}] /FontDescriptor 7 0 R >>", None),
+            (info, None),
+            (f"<< /Type /FontDescriptor /FontName /{_FONT} /Flags 32 /FontBBox [-529 -284 1353 1148] /ItalicAngle 0 "
+             "/Ascent 729 /Descent -216 /CapHeight 729 /XHeight 524 /StemV 93 /FontFile 8 0 R >>", None),
+            (f"<< /Length {len(font)} /Length1 {clear} /Length2 {len(font) - clear} /Length3 0 >>", font),
+        ]  # fmt: skip
         out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
         offsets: list[int] = []
-        for number, body in enumerate(objects, start=1):
+        for number, (head, stream) in enumerate(objects, start=1):
             offsets.append(len(out))
-            out += f"{number} 0 obj\n".encode("ascii")
-            if body is None:
-                out += f"<< /Length {len(content)} >>\nstream\n".encode("ascii") + content + b"endstream"
-            else:
-                out += body.encode("ascii")
+            out += f"{number} 0 obj\n{head}".encode("ascii")
+            if stream is not None:
+                out += b"\nstream\n" + stream + b"\nendstream"
             out += b"\nendobj\n"
         xref = len(out)
         out += f"xref\n0 {len(objects) + 1}\n".encode("ascii")

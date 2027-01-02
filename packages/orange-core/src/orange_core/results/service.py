@@ -4,6 +4,7 @@
 
     svc = ResultsService(ws)
     svc.generate_chart(ChartSpec(name="acc", metrics=["acc"], runs=["R1", "R2"]))   # results/figures/acc.pdf
+    svc.redraw_chart("acc.pdf", width_mm=88)                # the same values, another width
     svc.register_figure("loss.png", generator="code", script="analysis/plot.py", runs=["R0003"])
     svc.list_figures()                                     # every image with its provenance status
     svc.generate_table(TableSpec(name="main", metrics=["acc", "f1"], paper="W0001"))
@@ -17,6 +18,7 @@ user's own figure or table is never overwritten; an Orange chart / table only wi
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -43,6 +45,7 @@ from orange_core.results.charts import (
     draw_chart,
 )
 from orange_core.results.errors import (
+    ChartNotRedrawn,
     FigureExists,
     FigureNotFound,
     NoPreview,
@@ -275,13 +278,32 @@ class ResultsService:
                     "a file of the chart is a link", details={"field": "name", "reason": "link"}
                 )
 
-    def generate_chart(self, spec: ChartSpec, *, overwrite: bool = False) -> dict[str, Any]:
-        """Draw ``results/figures/<name>.pdf`` (+ SVG preview, chart spec and provenance) from the ledger."""
+    def redraw_chart(self, name: str, *, width_mm: int | None = None) -> dict[str, Any]:
+        """Draw an Orange chart again, ``width_mm`` wide (``None``: as wide as it is), from the ledger entries it
+        shows: runs and values that were added since stay out, so the paper's text about it stays true."""
+        self._writable()
+        name = check_name(name if name.endswith(".pdf") else f"{name}.pdf")
+        info = self._figure_info(name)
+        try:
+            if info["status"] != "ok":
+                raise ValueError(info["status"])
+            changes = {"name": Path(name).stem} | ({"width_mm": width_mm} if width_mm is not None else {})
+            spec = ChartSpec.model_validate((info["chart"] or {}) | changes)
+            entries = set(info["provenance"]["ledger_entries"])
+        except (ValueError, TypeError) as exc:  # a spec that only a newer Orange can read, too
+            raise ChartNotRedrawn(f"{name} cannot be drawn again", details={"name": name}) from exc
+        return self.generate_chart(spec, overwrite=True, entries=entries)
+
+    def generate_chart(
+        self, spec: ChartSpec, *, overwrite: bool = False, entries: Collection[str] | None = None
+    ) -> dict[str, Any]:
+        """Draw ``results/figures/<name>.pdf`` (+ SVG preview, chart spec and provenance) from the ledger, or
+        only from some ``entries`` of it."""
         self._writable()
         spec.validate_spec()
         selection = select_values(
             self.experiments, spec.metrics, spec.runs, split=spec.split, max_metrics=MAX_CHART_METRICS,
-            max_runs=MAX_CHART_RUNS,
+            max_runs=MAX_CHART_RUNS, entries=entries,
         )  # fmt: skip
         canvas, chart_warnings = draw_chart(spec, selection)
         warnings = list(dict.fromkeys([*selection.warnings, *chart_warnings]))

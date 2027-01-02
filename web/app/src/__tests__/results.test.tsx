@@ -201,8 +201,30 @@ describe('Data & figures: figures and charts', () => {
     expect((await within(form).findByTestId('chart-result')).textContent).toContain('Written to results/figures/acc.pdf.');
     const reqs = requestsTo(backend, 'POST', /\/charts$/);
     expect(reqs.map((r) => (r.body as { split: string | null }).split)).toEqual([null, 'test']);
-    expect(reqs[1]?.body).toMatchObject({ name: 'acc', kind: 'bar', metrics: ['rel_l2'], runs: [], x: 'run' });
+    expect(reqs[1]?.body).toMatchObject({ name: 'acc', kind: 'bar', metrics: ['rel_l2'], runs: [], x: 'run', width_mm: null });
     expect(await within(section).findByTestId('figure-acc.pdf')).toBeTruthy();
+  });
+
+  it('draws a chart as wide as a column of the paper, and offers the line that shows it at that width', async () => {
+    const { user, backend } = renderApp(wsPath('/results'));
+    const form = await screen.findByTestId('chart-form');
+    await user.click(within(form).getByText('Chart from the ledger'));
+    await user.type(within(form).getByLabelText('Name'), 'speed');
+    await user.click(await within(form).findByRole('checkbox', { name: 'speedup' }));
+    const width = within(form).getByLabelText('Width in the paper');
+    expect(within(width).getAllByRole('option').map((o) => o.textContent)).toEqual(['Default (127 mm)', 'One column (88 mm)', 'Two columns (180 mm)', 'Other…']);
+    const draw = within(form).getByRole('button', { name: 'Draw chart' });
+    await user.selectOptions(width, 'One column (88 mm)');
+    await user.click(draw);
+    expect((await within(form).findByTestId('chart-result')).textContent).toContain('\\includegraphics[width=\\linewidth]{figures/speed.pdf}');
+    await user.click(within(form).getByRole('checkbox', { name: 'Replace an Orange chart of the same name' }));
+    await user.selectOptions(width, 'Other…');
+    expect(draw).toHaveProperty('disabled', true);
+    await user.type(within(form).getByLabelText('Width in mm'), '20');
+    expect(draw).toHaveProperty('disabled', true); // 60 to 200
+    await user.type(within(form).getByLabelText('Width in mm'), '0');
+    await user.click(draw);
+    await waitFor(() => expect(requestsTo(backend, 'POST', /\/charts$/).map((r) => (r.body as { width_mm: number }).width_mm)).toEqual([88, 200]));
   });
 
   it('records the provenance of a figure made elsewhere', async () => {

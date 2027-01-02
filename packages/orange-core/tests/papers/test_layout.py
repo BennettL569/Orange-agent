@@ -704,6 +704,13 @@ def _chart(width: float = 360, *, size: float = 7, small: float = 4) -> bytes:
     return canvas.to_pdf(title="chart")
 
 
+def _old_chart(width: float) -> bytes:
+    """The same of an Orange that could not embed the font yet."""
+    data, name, font = _chart(width), b"/BaseFont /OrangeChartSans", b"/FontDescriptor 7 0 R"
+    assert data.count(name) == data.count(font) == 1
+    return data.replace(name, b"/BaseFont /Helvetica".ljust(len(name))).replace(font, b" " * len(font))
+
+
 def _type3_figure() -> bytes:
     """A PDF figure like the ones of matplotlib's defaults: its only font is Type 3."""
     from pypdf import PdfReader, PdfWriter
@@ -736,8 +743,9 @@ def test_figures_as_they_are_printed(sheet: Callable[..., Sheet], language: str)
 
     s.write(
         {
-            "figures/small.pdf": _chart(),
-            "figures/large.pdf": _chart(361),
+            "figures/small.pdf": _old_chart(360),
+            "figures/large.pdf": _old_chart(361),
+            "figures/new.pdf": _chart(362),
             "figures/type3.pdf": _type3_figure(),
             "figures/fine.png": _png(1200, 600),
             "figures/coarse.png": _png(200, 100),
@@ -747,6 +755,7 @@ def test_figures_as_they_are_printed(sheet: Callable[..., Sheet], language: str)
             + figure("small.pdf", "88mm")
             + figure("large.pdf", "127mm")
             + figure("type3.pdf", "60mm")
+            + figure("new.pdf", "127mm")
             + figure("fine.png", "100mm")
             + figure("coarse.png", "50.8mm")
             + figure("twin1.png", "30mm")
@@ -758,15 +767,15 @@ def test_figures_as_they_are_printed(sheet: Callable[..., Sheet], language: str)
     assert facts is not None and facts.unchecked == ()
     dump = [i.model_dump(exclude_none=True, exclude={"file", "line"}) for i in facts.issues]
     page = next(i.page for i in facts.issues if i.kind == "picture")
-    helvetica = {"code": "font_not_embedded", "kind": "figure", "font": "Helvetica", "orange": True}
+    helvetica = {"code": "font_not_embedded", "kind": "figure", "font": "Helvetica"}
     assert dump == [
-        helvetica | {"number": "1"},
-        helvetica | {"number": "2"},
+        helvetica | {"number": "1", "chart": "figures/small.pdf", "width_mm": 88},
+        helvetica | {"number": "2", "chart": "figures/large.pdf"},
         {"code": "font_type3", "kind": "figure", "number": "3", "font": "DejaVu"},
-        {"code": "low_resolution", "kind": "figure", "number": "5", "dpi": 100},
+        {"code": "low_resolution", "kind": "figure", "number": "6", "dpi": 100},
         {"code": "low_resolution", "kind": "picture", "key": "figures/twin1.png, figures/twin2.png", "page": page, "dpi": 107},
         # 7 pt in a drawing of 127 mm, printed 88 mm wide; the two characters of 4 pt do not count
-        {"code": "small_text", "kind": "figure", "number": "1", "pt": 4.8, "width_mm": 88, "orange": True},
+        {"code": "small_text", "kind": "figure", "number": "1", "pt": 4.8, "width_mm": 88, "chart": "figures/small.pdf"},
     ]
     assert [i["what"] for i in s.view()["issues"] if i["kind"] == "figure"] == [
         "About small", "About large", "About type3", "About coarse", "About small",

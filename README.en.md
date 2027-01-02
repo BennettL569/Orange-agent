@@ -286,7 +286,7 @@ Global options: `-w/--workspace PATH|ID`, `--json` (machine-readable output), `-
 | `orange lint-numbers W1` | same as `orange paper lint-numbers`: numbers not from the evidence ledger |
 | `orange run import RESULTS-FOLDER` / `list` / `show` / `mark` | import results computed elsewhere, show them, mark for_paper / void |
 | `orange data import` / `register` / `list` / `show` / `edit` / `rehash` / `remove` / `manifest` | dataset registry (source, licence, version) and the SHA-256 manifest |
-| `orange figure chart` / `register` / `list` / `show`; `orange table generate` / `list` / `show` | figures and tables from the evidence ledger; provenance of figures made elsewhere |
+| `orange figure chart` / `redraw` / `register` / `list` / `show`; `orange table generate` / `list` / `show` | figures and tables from the evidence ledger; provenance of figures made elsewhere |
 | `orange repro export (--paper W1 \| --run R1 …) [--out] [--zip] [--no-code]` | export a reproduction package |
 | `orange compute list` / `add` / `remove` / `test` / `default` | register compute servers, test the SSH connection (no jobs are started on them) |
 | `orange budget [--by role\|stage\|point\|model\|day]` / `budget report` / `budget raise AMOUNT [--job]` | spending, cost report, add budget |
