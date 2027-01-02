@@ -981,8 +981,11 @@ def _simple_pdf(lines: list[str]) -> bytes:
     return buf.getvalue()
 
 
-def _built_paper_for_review(workspace: Workspace, tmp_path: Path, *, venue: str = "venue/open") -> tuple[Any, str, Path]:
-    """A paper with a built fake PDF matching the current sources so ``review_pipeline`` runs without TeX."""
+def _built_paper_for_review(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, venue: str = "venue/open"
+) -> tuple[Any, str, Path]:
+    """A paper with a built fake PDF matching the current sources, which is also its copy without the author names, so
+    ``review_pipeline`` runs without TeX."""
     import hashlib
 
     from orange_core.events import NewEvent
@@ -990,6 +993,7 @@ def _built_paper_for_review(workspace: Workspace, tmp_path: Path, *, venue: str 
 
     from .test_writing_job import _set_paper_venue, _write_profile
 
+    monkeypatch.setattr(PaperService, "anonymous_pdf", lambda self, paper_id, **_: self.pdf_bytes(paper_id))
     services, pid = _setup(workspace, tmp_path)
     open_path = _write_profile(services, "venue/open", ai_text_allowed=True)
     _write_profile(services, "venue/strict", ai_text_allowed=False)
@@ -1051,7 +1055,7 @@ class _HookAfterStep(AutoAnswerJobContext):
 
 @pytest.mark.parametrize("kind", ["banned", "missing"])
 async def test_review_ban_or_missing_profile_after_record_skips_revision(
-    workspace: Workspace, tmp_path: Path, kind: str
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     """Banning the venue or deleting its profile right after ``r0:record`` stops revision with no
     reviser model call, no revise AI-use entry, unchanged sections, ``status == 'venue_policy'``
@@ -1060,7 +1064,7 @@ async def test_review_ban_or_missing_profile_after_record_skips_revision(
 
     from .test_writing_job import _set_paper_venue
 
-    services0, pid, open_path = _built_paper_for_review(workspace, tmp_path)
+    services0, pid, open_path = _built_paper_for_review(workspace, tmp_path, monkeypatch)
     folder = _paper_dir(workspace, pid)
     exp = folder / "sections" / "experiments.tex"
     before_text = exp.read_text(encoding="utf-8")
@@ -1115,14 +1119,14 @@ async def test_review_ban_or_missing_profile_after_record_skips_revision(
 
 
 async def test_review_ban_during_reviser_call_writes_nothing(
-    workspace: Workspace, tmp_path: Path
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """When the venue ban arrives while ``section_writer.revise`` is running, ``_r_save_revision``
     writes nothing, records no AI-use entry for the revision, sets status ``venue_policy`` and stops
     with ``ai_text_prohibited``."""
     from .test_writing_job import _set_paper_venue
 
-    services0, pid, _ = _built_paper_for_review(workspace, tmp_path)
+    services0, pid, _ = _built_paper_for_review(workspace, tmp_path, monkeypatch)
     folder = _paper_dir(workspace, pid)
     exp = folder / "sections" / "experiments.tex"
     before_text = exp.read_text(encoding="utf-8")
@@ -1186,7 +1190,7 @@ async def test_review_compile_fixer_blocks_before_and_during_call(
 
     from .test_writing_job import _set_paper_venue
 
-    _services0, pid, open_path = _built_paper_for_review(workspace, tmp_path)
+    _services0, pid, open_path = _built_paper_for_review(workspace, tmp_path, monkeypatch)
     folder = _paper_dir(workspace, pid)
     intro = folder / "sections" / "introduction.tex"
     before_text = intro.read_text(encoding="utf-8")

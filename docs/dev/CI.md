@@ -97,7 +97,7 @@ the server's English fallback.
     2. TeX Live from the runner's Ubuntu archive, the packages as they are that day (`TEX_PACKAGES` in
        the job's `env`): `apt-get install --no-install-recommends latexmk texlive-latex-base
        texlive-latex-recommended texlive-latex-extra lmodern texlive-xetex texlive-luatex
-       texlive-lang-chinese texlive-bibtex-extra texlive-fonts-recommended unicode-data biber
+       texlive-lang-chinese texlive-bibtex-extra texlive-fonts-recommended texlive-publishers unicode-data biber
        latex-cjk-common latex-cjk-chinese-arphic-gbsn00lp latex-cjk-chinese-arphic-bsmi00lp` (before
        biber: 45 .deb files, 415 MB to download, 984 MB installed). Since 2026-12-10 the **.deb files
        are cached**; the cache never decides what is installed.
@@ -147,6 +147,8 @@ the server's English fallback.
        (without it every XeLaTeX build stops in `mktextfm pzdr`); `unicode-data` holds
        `ScriptExtensions.txt`, which luaotfload reads when it loads (without it `lualatex` stops with
        "Failed to load luaotfload module multiscript"); both were found missing by the job's first run;
+       `texlive-publishers` (since 2027-01-02) holds the classes of journals and conferences that the tests of official
+       templates import; they compile without the fonts of `texlive-fonts-extra`;
        `texlive-luatex` brings luaotfload, without which Debian's `lualatex` link (shipped by
        `texlive-latex-base`) cannot run the LuaLaTeX test; `biber` (added 2026-12-04) runs the Chinese
        template's first choice, `biblatex-gb7714-2015` with biber — Debian's `texlive-bibtex-extra` holds
@@ -174,7 +176,8 @@ the server's English fallback.
     4. `luaotfload-tool --update`: the font name database is built here, not inside a test's 120 s
        timeout;
     5. `uv sync --all-packages --frozen`, then
-       `ORANGE_REQUIRE_TEX=1 uv run --frozen pytest -m "(needs_tex or uses_tex) and not live" -q -rs`:
+       `ORANGE_REQUIRE_TEX=1 uv run --frozen pytest -m "(needs_tex or uses_tex) and not needs_pandoc and not live" -q -rs`
+       (pandoc is never installed on CI):
        only the marked tests (67 cases on 2026-11-29, with the Fandol and Japanese CID-font tests). `ORANGE_REQUIRE_TEX=1` makes a marked test whose
        programs are missing fail, reports a marked test skipped for any other reason as failed, and
        turns a test module skipped as a whole into a collection error; no test selected is pytest exit

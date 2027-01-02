@@ -205,7 +205,9 @@ def test_a_class_that_reads_another_file_of_this_computer_is_refused(tmp_path: P
     secret.write_text("\\typeout{read}", encoding="utf-8")
     reads = CLASS + f"\\edef\\x{{{secret}}}\\expandafter\\@@input\\x\\relax\n"
     template, trial = added(kit(conf_cls=reads))
-    assert not trial["ok"] and "read_outside_build" in [e["code"] for e in trial["errors"]], trial
+    # up to TeX Live 2025 TeX itself refuses to open the file (openin_any=p); since 2026 Orange sees what was read
+    refused = {"error"} if int(re.findall(r"TeX Live (\d{4})", trial["engine"])[0]) < 2026 else {"read_outside_build"}
+    assert not trial["ok"] and refused <= {e["code"] for e in trial["errors"]}, trial
     assert not (template.root / SAMPLE_PDF).exists() and not (home_paths().root / "templates/.incoming").exists()
 
 
