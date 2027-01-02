@@ -824,7 +824,7 @@ score, never a probability), the ranks the reviewers saw and the evaluation basi
 
 You can describe a journal, a conference (`venue/…`) or a class of venues such as your school's list A
 (`tier/…`) yourself and use it everywhere a built-in profile is used: as a target, for a point, a paper or a
-writing package. In the web app open **Manage profiles** (from the target settings or a venue picker), or:
+writing package. In the web app open **Manage profiles** (in the target settings, and under or next to a list of venues), or:
 
 ```sh
 orange venue profile new --name "Journal of Things"   # opens your editor; --from, --openalex to start from something
@@ -2535,6 +2535,10 @@ orange paper mark W1 submittable                # only when every check passes
 - **The outline comes first.** `paper new` writes `outline.md` as a template (headings and
   placeholders). `confirm-outline` refuses the file while it is empty or still that template: fill it in
   first, or let the writing job propose one (15.2).
+- **Who the authors are.** Each entry of `authors` in `paper.toml` is one person, with these keys: `name = "Ada Lovelace"`,
+  `affiliation = "Example University"`, `email = "ada@example.org"`, `orcid = "0000-0002-1825-0097"` and `corresponding = true` (the corresponding
+  author). Only `name` is required. Many official templates of journals print the affiliation and the e-mail address. For a new paper you can give
+  all at once, `-a "Ada Lovelace <ada@example.org> (Example University)"`: Orange puts the address and the affiliation where they belong.
 - **Authors are people.** Orange and language models can never be authors: such names are refused
   in `paper new` and in `paper.toml`.
 - **Numbers come from the ledger.** Write a result as `\ov{R0003.acc.s3}` (number and unit) or
@@ -2644,31 +2648,37 @@ orange paper mark W1 submittable                # only when every check passes
   in the page head, say): change or remove those in the template's `main.tex`, then try again. **Open the sample PDF and compare it with the publisher's**: Orange checks that
   the template works, not that it follows the venue's rules. When there are several sample papers, Orange asks which one fits (`--sample`).
   A template whose trial does not build is kept, but no paper can use it; the report names the error and the file to repair.
+  After any change to its files it has to be tried again: **Try again** under **Format** on the paper's page, or `orange template update ID --try`.
+  Some classes print a made-up conference, date, ISBN or DOI of their own (ACM: "Conference'17, July 2017") until `main.tex` gives the real
+  one; the report and every paper with the template say so.
   Say of which venue it is (`--venue`, or later `orange template update ID --venue venue/iclr`; `--no-venue` takes that back):
   only then are your pages compared with the venue's limit, and a new paper for this venue takes the template by itself, as does a
   paper whose template you left to Orange (`--template none`). Of two for the same venue, the one whose id comes last in the alphabet
-  counts, so name them with the year. A template that you replace (`--replace`) stays the official one of the same venues.
+  counts, so name them with the year. The id comes from the name (`orange template list` shows it): "ICLR 2027" is `iclr-2027`, and a name in Chinese
+  becomes eight characters and the year, such as `3f0c1a7e-2027`, so that the later year of one journal still comes last. A template that you replace (`--replace`) stays the official one of the same venues.
 - **Short title.** Some classes print the title in the page head, and "Title Suppressed Due to Excessive Length" when it is too
   long (ICML: "… Excessive Size"): Orange points that out. Give the paper a short title, with **Change…** or `orange paper format W1 --short-title "…"`. It is printed only when the
   publisher's sample shows a place for one.
 - **Author names, for venues that review blind.** When the venue's profile says that its reviewers do not see the author names (ICLR and
-  NeurIPS do), Orange leaves them out of the PDF: "Anonymous Authors" stands in their place, without affiliations and e-mail
+  NeurIPS do), Orange leaves them out of the PDF: "Anonymous Authors" (in a Chinese paper 匿名作者) stands in their place, without affiliations and e-mail
   addresses, and the acknowledgements are not printed: a section of their own, listed in `paper.toml` as `acknowledgements` or
   `acknowledgments`. Those that you write inside another section are printed; Orange points them out. Without a venue, or when its profile does not say, the names are printed. You decide for
   each paper, with **Change…** or:
   ```sh
   orange paper format W1 --names omit             # leave them out, also without a venue; print: print them; auto: as the venue asks
-  orange paper accept-format W1 --gate names_printed --reason "final version"
+  orange paper format W1 --names print            # the final version for a venue that reviews blind: print them all the same …
+  orange paper accept-format W1 --gate names_printed --reason "final version"   # … and say why, once (else there is nothing to accept)
   ```
   When the names are left out, each build also searches the paper for them: full names in the usual forms ("A. Lovelace", "Lovelace, Ada"), e-mail addresses and
-  ORCIDs in the text and the AI-use statement, in the PDF with its figures, and in the properties of the PDF and its figures. Every place is listed with
+  ORCIDs in the text and the AI-use statement, in the PDF with its figures, in the properties of the PDF, and in the hidden data that its figures bring into it (file name, metadata, private data of a drawing program,
+  layer names). Every place is listed with
   its file and line, or the page. These keep the paper from being ready to submit, until you change them or accept them with a reason;
   a place that comes later is asked about again. Links to an account (GitHub, for example) are only pointed out.
   A Chinese name of two characters is often an ordinary word as well (高峰, 方程). Inside other words it is only pointed out. Where it stands
   alone, next to a punctuation mark, a space or 和, 与, 及, Orange asks once whether it is the name or the word; your answer holds for the whole paper. In English text
   a sentence can look like a name: "… in Appendix B. Long sequences …" in a paper by Ben Long. Accept such a place.
   Citing your own work is fine. **Not searched for**: names in the reference list (nor in a figure that stands between the references), a family name alone,
-  other spellings of a name, names inside PNG and JPEG pictures, and sentences such as "our earlier work [3]". Read the paper for these yourself, and remember what you
+  other spellings of a name (Jan Berg for Jan van der Berg), names inside PNG and JPEG pictures, and sentences such as "our earlier work [3]". Read the paper for these yourself, and remember what you
   upload next to the PDF: supplementary files, and your LaTeX files with their comments.
   If you print the names although the venue reviews blind, for the final version say, Orange asks for your reason once.
   Some official templates hide the names by themselves until a line in the template is changed. Orange then says so and names the line
@@ -3215,7 +3225,8 @@ page show the same paper, and the page updates itself while a job runs.
     without `[?]` or `??`, the format of the venue, and a self-check of the current text without open blockers.
     The format has a third state, **–** "not compared": nobody has checked your pages against a limit. It does not stop you; the
     reason stands above the button and in the message after it. For the author names (15.1), **Accept…** next to the line records your reason. **Mark ready to
-    submit** works only when no gate fails. If you change the sources afterwards, the next build moves
+    submit** works only when no gate fails. While the outline is not confirmed, or the paper was not built since, a line above the button
+    says which step comes first. If you change the sources afterwards, the next build moves
     the paper back to "revising" and the checklist shows what fails now.
 12. **Timeline.** Every step of the paper — created, outline, sections, builds, checks, self-check
     rounds, acceptances, status changes — with who did it and when, and the reason of a status change

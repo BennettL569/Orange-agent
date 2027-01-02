@@ -121,9 +121,10 @@ def test_several_samples_are_listed_and_a_taken_name_is_explained(server: FakeSe
         assert text in result.output
     failed = run_cli(["template", "add", str(path), "--json"])
     assert failed.exit_code == 1 and "template_choose_sample" in failed.output
-    server.error("POST", server.wpath("/papers:templates"), "papers.template_exists", 409, template="conf", layer="user", papers="W0001")
+    server.error("POST", server.wpath("/papers:templates"), "papers.template_exists", 409, template="conf", name="会议 2027", layer="user", papers="W0001")
     result = run_cli(["template", "add", str(path), "--lang", lang], env=WIDE)
-    assert result.exit_code == 1 and t("errors.papers.template_exists", lang, template="conf", layer="user", papers="W0001") in result.output
+    assert result.exit_code == 1 and t("errors.papers.template_exists", lang, name="会议 2027", layer="user", papers="W0001") in result.output
+    assert "会议 2027" in result.output
 
 
 @pytest.mark.parametrize("lang", LOCALES)
@@ -172,10 +173,10 @@ def test_list_update_and_remove(server: FakeServer, lang: str) -> None:
     for papers, named in (([], "none"), (["W0001", "W0003"], "W0001, W0003")):  # the question says which papers use it
         server.json("GET", server.wpath("/papers:templates"), {"items": [general, {**TEMPLATE, "papers": papers}, {**hides, "papers": ["W0002"]}]})
         asked = run_cli(["template", "remove", "conf-2027", "--lang", lang], input="n\n", env=WIDE)
-        assert asked.exit_code != 0 and not delete.calls and t("papers.template.confirm_remove", lang, id="conf-2027", papers=named) in asked.output
+        assert asked.exit_code != 0 and not delete.calls and t("papers.template.confirm_remove", lang, id="Conf 2027 (conf-2027)", papers=named) in asked.output
     # the project's own one of the same id is not the one that goes
     other = run_cli(["template", "remove", "ours", "--lang", lang], input="n\n", env=WIDE)
-    assert t("papers.template.confirm_remove", lang, id="ours", papers="none") in other.output
+    assert t("papers.template.confirm_remove", lang, id="Conf 2027 (ours)", papers="none") in other.output
     # one of Orange: no question, the server says why not
     server.error("DELETE", server.wpath("/papers:templates/article-en"), "papers.template_not_found", 404, template="article-en", layer="builtin")
     refused = run_cli(["template", "remove", "article-en", "--lang", lang], env=WIDE)

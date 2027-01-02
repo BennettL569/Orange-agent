@@ -516,8 +516,8 @@ def fail(
         )
         transition = code == "point.invalid_transition"
         reason = details.get("reason")
-        if (transition and reason == "not_allowed") or code == "papers.invalid_transition":
-            reason = None  # already worded inside the localized transition message
+        if (transition and reason == "not_allowed") or code.startswith(("papers.invalid_transition", "papers.template_")):
+            reason = None  # already worded inside the localized message
         prefix = _REASON_TEXTS.get(code)
         if prefix and isinstance(reason, str) and reason:
             worded = label(f"{prefix}.{reason}", "")
@@ -544,7 +544,7 @@ def fail(
             else:
                 # the English detail is not shown; the fields it is about are
                 fields = _error_fields(details)
-                if fields:
+                if fields and code != "results.invalid":  # its message names the field
                     state.err.print(
                         "  " + msg("cli.error.fields", fields=", ".join(fields)),
                         style="dim",

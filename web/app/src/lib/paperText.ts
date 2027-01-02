@@ -72,7 +72,7 @@ export function joined(tr: Pick<Translator, 't'>, items: readonly string[], coun
 
 /** One thing to look at in an official template: `papers.template.note.<code>`. */
 export function noteText(tr: Pick<Translator, 't' | 'tryT'>, note: PaperTemplateNote): string {
-  return tr.tryT(`papers.template.note.${note.code}`, { items: joined(tr, note.items ?? []) }) ?? humanizeKey(note.code);
+  return tr.tryT(`papers.template.note.${note.code}`, { items: joined(tr, note.items ?? []), main: note.main ?? 'main.tex' }) ?? humanizeKey(note.code);
 }
 
 /** One thing the last build is to be looked at for: `papers.format.issue.<code>` about `papers.format.what.<kind>`. */

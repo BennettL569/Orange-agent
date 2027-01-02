@@ -23,6 +23,7 @@ import re
 import secrets
 import shutil
 import time
+import unicodedata
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
@@ -34,7 +35,7 @@ from typing import TYPE_CHECKING, Any
 import filelock
 import tomli_w
 
-from orange_core.i18n import t
+from orange_core.i18n import get_locale, t
 from orange_core.literature.library import LibraryEntry
 from orange_core.papers import files as paper_files
 from orange_core.papers import templatemap
@@ -184,7 +185,7 @@ def _place(root: Path, staged: Path, tid: str, *, replace: bool, used_by: Callab
             os.rename(staged, target)
             return
         if not replace:
-            raise _exists(tid, "user", used_by)
+            raise _exists(get_template(None, tid), used_by)
         old = root / INCOMING / f"{tid}.{secrets.token_hex(4)}.old"
         os.rename(target, old)
         try:
@@ -213,11 +214,15 @@ def remove(tid: str, ws: Workspace | None = None) -> None:
     _tidy(root)
 
 
-def _exists(tid: str, layer: str, used_by: Callable[[str], list[str]]) -> TemplateExists:
-    papers = used_by(tid)
+def _exists(there: Template, used_by: Callable[[str], list[str]]) -> TemplateExists:
+    """``name``: of the template that is there; the user may never have seen its id."""
     return TemplateExists(
-        f"there is a template {tid} already", details={"template": tid, "layer": layer, "papers": ", ".join(papers) or "none"}
-    )
+        f"there is a template {there.id} already",
+        details={
+            "template": there.id, "name": there.spec.display_name(get_locale()), "layer": there.layer,
+            "papers": ", ".join(used_by(there.id)) or "none",
+        },
+    )  # fmt: skip
 
 
 # ------------------------------------------------------------------------------------------------- reading the sample
@@ -399,8 +404,17 @@ class _Kit:
 
 
 def template_id(name: str) -> str:
-    """``ICLR 2027`` → ``iclr-2027``; ``""`` when nothing of the name can be used."""
-    return re.sub(r"[^a-z0-9]+", "-", name.casefold().encode("ascii", "ignore").decode("ascii")).strip("-")[:64].strip("-")
+    """``ICLR 2027`` → ``iclr-2027``. Each word in other letters becomes eight characters of its hash, so that two
+    journals with Chinese names never share an id, and the one with the later year still comes last (``力学学报 2026`` →
+    ``6f1c27a0-2026``). Of a very long name the middle is hashed: its end may be the year. ``""``: no letter and no digit."""
+    bare = "".join(c for c in unicodedata.normalize("NFKD", name.casefold()) if unicodedata.category(c) != "Mn")
+    words = re.sub(r"[^\x00-\x7f\W]+", lambda m: f"-{_hash8(m[0])}-", bare)
+    tid = re.sub(r"[^a-z0-9]+", "-", words).strip("-")
+    return tid if len(tid) <= 64 else f"{tid[:31].strip('-')}-{_hash8(tid[31:-23])}-{tid[-23:].strip('-')}"
+
+
+def _hash8(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
 
 
 def _suggested_name(source: Source, used: list[str]) -> str:
@@ -444,10 +458,10 @@ def add(
     used = templatemap.in_use(text, styles)
     kit.leave_out_refused([text, *used.values()])
     title = " ".join((name or _suggested_name(source, [head.document_class, *used])).split())[:80]
-    tid = template_id(title) or "template-" + hashlib.sha256(title.encode("utf-8")).hexdigest()[:8]
+    tid = template_id(title) or "template-" + _hash8(title)
     there = next((t for t in list_templates(None) if t.id == tid), None)
     if there is not None and (there.layer != "user" or not replace):
-        raise _exists(tid, there.layer, used_by)
+        raise _exists(there, used_by)
     document_class = head.document_class.rpartition("/")[2]
     from_tex_live = document_class not in styles
     if from_tex_live and not engine.has_tex_file(document_class + ".cls"):
@@ -556,7 +570,7 @@ def describe(template: Template) -> dict[str, Any] | None:
         return None
     trial = report.get("trial")
     trial = trial if isinstance(trial, dict) else {}
-    notes = [n for n in report.get("notes") or [] if isinstance(n, dict)]
+    notes = template.notes
     if "authors" in (trial.get("missing") or []) and template.spec.front is not None and template.spec.front.authors != "none":
         notes.insert(0, {"code": "names_hidden", "items": []})
     return {
@@ -677,7 +691,7 @@ def _try(template: Template, report: dict[str, Any], paper: Path, into: Path) ->
         return prepare(
             paper_id=toml.id, paper_dir=paper, rel_dir="paper", toml=toml, template=template, values=ValuesResult(),
             library=_trial_library(), ai_entries=[], ai_policy=None, ideation_models=[], figures_dir=None,
-            figure_inputs=FigureInputs(), engine=engine,
+            figure_inputs=FigureInputs(), engine=engine, source_date_epoch=int(time.time()),
         )  # fmt: skip
 
     engine = discover_engine("auto", program=template.spec.engine, bib_backend=None)
@@ -690,6 +704,7 @@ def _try(template: Template, report: dict[str, Any], paper: Path, into: Path) ->
     found: dict[str, bool] = {}
     left: list[str] = []
     lines: list[str] = []
+    values: list[str] = []
     main = template.main_text()
     pages = result.format.pages if result is not None and result.format is not None else None
     pdf = paper / "build" / "main.pdf"
@@ -715,6 +730,7 @@ def _try(template: Template, report: dict[str, Any], paper: Path, into: Path) ->
         left = [p for p in pieces if isinstance(p, str) and p.casefold() not in own and shown.find(p) is not None] if isinstance(pieces, list) else []
         tex = {name: text for name, text in template.tex_files().items() if name.lower().endswith(".tex")}
         lines = templatemap.sample_lines({"main.tex": main, **tex}, lambda p: p.casefold() not in own and everywhere.find(p) is not None)
+        values = templatemap.class_values(main, _classes(template, main, engine), lambda p: shown.find(p) is not None)
     ok = (
         result is not None
         and result.ok
@@ -739,13 +755,24 @@ def _try(template: Template, report: dict[str, Any], paper: Path, into: Path) ->
         "errors": [_error(issue, built, template) for issue in issues[:5]],
     }
     # what main.tex says now: the user may have edited it since the import
-    styles = {PurePosixPath(n).stem: text for n, text in template.tex_files().items() if n.lower().endswith((".cls", ".sty"))}
-    fresh = {"sample_lines": lines, "switches": templatemap.switches(main, styles)}
+    fresh = {"class_values": values, "sample_lines": lines, "switches": templatemap.switches(main, _styles(template))}
     notes = [n for n in report.get("notes") or [] if n.get("code") not in fresh]
     report["notes"] = [{"code": code, "items": items} for code, items in fresh.items() if items] + notes
     paper_files.write_text(into, into / REPORT_FILE, json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     if result is not None and result.ok:
         paper_files.write_bytes(into, into / SAMPLE_PDF, pdf.read_bytes())
+
+
+def _styles(template: Template) -> dict[str, str]:
+    return {PurePosixPath(n).stem: text for n, text in template.tex_files().items() if n.lower().endswith((".cls", ".sty"))}
+
+
+def _classes(template: Template, main: str, engine: TexEngine) -> list[str]:
+    """The text of the class and style files in use: those of the template, and a class of TeX Live."""
+    used = templatemap.in_use(main, _styles(template))
+    sample = templatemap.read_sample(main)
+    of_tex_live = sample.document_class + ".cls" if sample is not None and sample.document_class not in used else None
+    return [*used.values(), *([_installed(engine, of_tex_live) or ""] if of_tex_live else [])]
 
 
 def _properties(pdf: Path) -> list[str]:

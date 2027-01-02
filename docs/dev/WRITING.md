@@ -253,7 +253,8 @@ archived                     --restore-->          status_before
 
 User actions (`POST …/papers/{pid}/mark`, `orange paper mark`): `confirm_outline`,
 `mark_submittable`, `reopen`, `cancel`, `resume`, `archive`, `restore`. The others belong to the
-writing job and the reviewers. A cancelled or archived paper cannot be built or written.
+writing job and the reviewers. When every gate passes and the status does not allow `mark_submittable` yet, the refusal says what comes first (reason
+`outline_first` or `build_first`), and so does the checklist of the paper's page. A cancelled or archived paper cannot be built or written.
 `confirm_outline` refuses an empty `outline.md` and the untouched scaffold of `create` (reason
 `no_outline`): confirming the scaffold would let the writing job skip the outliner and draft every
 section from empty plans. The scaffold is recognised by comparing the file with `scaffold.outline_md`
@@ -549,7 +550,9 @@ environment, the recorder. It is good when TeX finishes, every citation is resol
 a reference are in the text of the PDF, the end of the main text is known, and none of the words of the title and authors of the publisher's sample is
 in it (words that the class or a style file prints itself do not count: AAAI's copyright notice). A command of the sample's preamble that
 the mapping does not know stays, with its text: a line whose words are in the PDF or its properties is named in the note `sample_lines`, and the template is
-`ready`, for a line such as the name of the conference belongs there. This note and `switches` are made at each trial from the `main.tex` of then. `Template.state`: `ready`, `failed`, or `changed` (the files are not those of the last trial). Only a `ready` template
+`ready`, for a line such as the name of the conference belongs there. `class_values` names what the class says of itself where
+`main.tex` says nothing, when its words are in the PDF (acmart: `\acmConference (Conference'17 / July 2017 / …)`). These notes and `switches` are made at each trial from the `main.tex` of then;
+those of `OPEN_PLACES` stand in the box of every paper with the template, with the path of its `main.tex`. `Template.state`: `ready`, `failed`, or `changed` (the files are not those of the last trial). Only a `ready` template
 can be given to a paper, and a paper whose template is not has the gate `template_not_ready`. A template without
 `import.json` was made by hand and is `ready`. The trial says nothing about the venue's rules, and a template that works
 may still look wrong: the report offers the sample PDF to compare with the publisher's.
@@ -557,12 +560,14 @@ may still look wrong: the report offers the sample PDF to compare with the publi
 **Storing.** `~/.orange/templates/<id>/`: `template.toml`, `main.tex`, the files, `import.json` (the report) and `orange-sample.pdf`,
 readable by the owner only. Work is done in `.incoming/<random>/` (mode 0700) and a finished template is renamed into its place under the lock
 of the folder; a replaced one waits as `.incoming/<id>.<random>.old`, and `recover` puts it back when Orange stopped in
-between. The id comes from the name (`ICLR 2027` → `iclr-2027`), so that the later year wins (§6b). One that takes the place of another keeps the
+between. The id comes from the name (`ICLR 2027` → `iclr-2027`), so that the later year wins (§6b); each word in other letters than a–z becomes
+eight characters of its SHA-256 (`力学学报 2026` → `<hash>-2026`), so two journals never share an id. What the user reads is the name, also in `template_exists`. One that takes the place of another keeps the
 venues of that one. The result of a trial is dropped when the template was replaced, edited or deleted meanwhile. `version` is `sha256-…` of
 the files: the same archive under the same name gives the same template on another computer.
 
 **Repair by hand.** A failed template is kept and its folder is named in the report; its errors count lines of its own `main.tex`.
-After an edit the state is `changed` until it is tried again (`orange template update ID --try`, "Try again").
+After an edit the state is `changed` until it is tried again (`orange template update ID --try`, "Try again"). The box of a paper whose own
+template (layer `user`) is not ready shows the same report with that button.
 
 **The files stay here.** They belong to their publisher. They are in no event, no replication package and no export:
 `orange export` and the backups take of `papers/*/build/` only `main.*` and `sections/` (`archive.is_excluded`), and git ignores that folder. Only the
@@ -574,7 +579,7 @@ style files of ICLR, ICML, ACL, AAAI and CVPR, as real papers on arXiv carry the
 yet with archives as the publishers offer them. Not supported: biblatex, LuaLaTeX, REVTeX and achemso (they write
 a second `.bib` during the build, which the recorder refuses; the report says so). Limits: a class may print placeholders
 of its own where the sample's values were taken out; AAAI's style refuses the CJK package, and with it every paper that has a Chinese
-character; AASTeX stops with one; parts that a venue asks for (checklist, statements, highlights) are named, not written.
+character; AASTeX stops with one; a title command whose bracket holds options (`\title[mode = title]`, cas) has no place for the short title there; parts that a venue asks for (checklist, statements, highlights) are named, not written.
 
 ## 6. Build and build security
 
@@ -983,7 +988,8 @@ before, and `used` is left out, because how far down is not known. The kind is n
 top of the new page pushes the mark down. `\orangemark{on}` is written at the start: when a later mark is missing then, it was put out with no page,
 because nothing followed it, and that part ends on the last page. LaTeX before 2020-10 and LuaTeX have no marks: the
 pages are not counted. Not seen: a footnote of the last main page that runs on to the next one (the count is then
-one page too low); a page that is just full behind a list or formula, when the next section has no heading and a
+one page too low); a `\clearpage` at the end of the text while figures still wait for their place (`text_end` is then the last page of those figures, not that of
+the text; the counted pages are right); a page that is just full behind a list or formula, when the next section has no heading and a
 float at the top (one page too high; with a heading it is right); and the full-width floats of ACM's `sigchi-a` format, which close their box in their own way.
 The sanitizer protects both names; the Word export has no marks.
 
@@ -1027,7 +1033,7 @@ papers?}` for a chart of `results/figures/`:
 |---|---|
 | `redraw` | the clients offer `POST …/figures/{name}/redraw` with `width_mm` (§7): the printed width, or the least one that Orange can draw this chart in (`least_width_mm` in its `.chart.json`, 60 at least) when 7 pt there are still 6 pt in the paper. `papers`: the others whose sections show the chart; it changes there, too |
 | `changed` | the file is no longer the one that was built: build again. By its SHA-256, so it is right without `build/` (an imported project) and after a rollback |
-| `scaled`, `narrow` | no button: the paper must first show it with `[width=…]`, or wider; `width_mm` is the width to write there (52 mm at least, more for a chart with many runs) |
+| `scaled`, `narrow` | no button: the paper must first show it with `[width=\linewidth]` instead of `scale=`, or wider; `width_mm` is the width to write there (52 mm at least, more for a chart with many runs) |
 
 A chart that the paper has in its own `figures/` is the user's: no `chart`.
 
@@ -1120,7 +1126,7 @@ Author et al."). The acknowledgements are not read by TeX (`thanks`: a section o
 |---|---|---|
 | `name_in_text`, `email_in_text`, `orcid_in_text` | blocks | in a section that TeX reads, or in the title, short title, keywords or statement of `paper.toml`: `file` and `line`. Only in the PDF (an e-mail address or an ORCID): `page` |
 | `name_on_page` | blocks | in the PDF, and no place in the sources explains it: a macro, a figure, the template. `page` |
-| `name_in_metadata` | blocks | in the properties or the XMP of the PDF; with `file`: in those of a PDF figure or in its file name, which pdfTeX copies, or in the head of a JPEG (UTF-8 or UTF-16) |
+| `name_in_metadata` | blocks | in the properties or the XMP of the PDF; with `file`: in what a figure brings into it. `_hidden` walks the finished PDF: `/Info`, every `/Metadata` (of a page, a picture), `/PieceInfo` (the private data of a drawing program), the names of layers, and what pdfTeX writes of a figure (`/PTEX.InfoDict`, `/PTEX.FileName`); also the head of a JPEG (UTF-8 or UTF-16). What only the file of a figure holds is not reported: it is not in the PDF |
 | `name_alone` | blocks | a name of two Chinese characters that stands alone (`方程 (3)`, `高峰和低谷`): a name or a word, the user says it once. One place for the whole text, and one for what only the PDF has; `count` |
 | `name_maybe` | hint | such a name inside other words (高峰流量), or a name of one Latin word; `count` as above |
 | `thanks_printed` | hint | acknowledgements that are printed all the same: a heading in another section, or a file that another section reads |
@@ -1128,14 +1134,16 @@ Author et al."). The acknowledgements are not read by TeX (`thanks`: a section o
 
 A name is found in the usual orders (`Ada Lovelace`, `Lovelace, Ada`, `A. Lovelace`, `Lovelace, A.`), with accents, particles,
 initials (also a middle one that `paper.toml` does not have), also across a line end and through `\textbf{…}`. Titles, degrees, suffixes and marks in `paper.toml` ("Dr.", ", MD", ", Jr.", `*`) are
-no part of the name. The sources come first, because they give a line; the PDF is the net below. A name in the PDF is explained when the letters next to it
+no part of the name. `Ada Lovelace <ada@x.org> (Example University)` in `name` is taken apart when `paper.toml` is read (`PaperAuthor`); in "Ada Lovelace, Example
+University" and "李雷，某某大学" each part that may be a whole name is searched for (`whole_names`). The sources come first, because they give a line; the PDF is the net below. A name in the PDF is explained when the letters next to it
 are those next to one in the sources. **The reference list is not searched** (`_reference_list`: from its heading, or from the top of its first page
 when no heading is known, to the appendix): citing your own work is allowed, and in "F. Li, Y. Wu" nobody is called Y. Li. So a figure that TeX puts
 between the references is not searched either. Not found, and said on the page: names in that list, a
-family name alone, another spelling (李伟 as Wei Li), names in pixel pictures, "our earlier work [3]".
+family name alone or without its particle (Jan Berg for Jan van der Berg), another spelling (李伟 as Wei Li), names in pixel pictures, "our earlier work [3]".
 
 **What is recorded** (`LayoutFacts`): `names` (`print` / `omit`), `names_in_pdf` and at most 50 `places` (`NAME_PLACES_KEPT`, those that
-block first; `more_places`). A place has no word of the paper and no name: `author` is the number of the author in `paper.toml`, `hash` the SHA-256 of its code,
+block first; `more_places`). A place has no word of the paper and no name, except that a file is called by its name: who names a figure or a section after
+an author has that name in the log of the project (here, and as `key` of §6a). `author` is the number of the author in `paper.toml`, `hash` the SHA-256 of its code,
 file, name and sentence (`name_alone`, `name_maybe`: of code and name). When the search fails, `names` is in `unchecked`; without authors in `paper.toml` there is nothing to search for (`authors`). `names_in_pdf` is false when the names are to be printed and the first two pages do not have
 them before the first heading: the template hides them (ICML, ACL); `null` when not even the title can be read there.
 
@@ -2277,8 +2285,9 @@ One round:
 2. **visible text** (§2) of `build/main.pdf` (served only when its SHA-256 is the last successful
    build's); the reviewers see nothing else of the PDF. **The authors' personal data never goes to a
    model**: every line that carries a `paper.toml` author's name, e-mail address, ORCID or affiliation
-   (`review.personal_lines`: case, white space, ligatures do not matter; also across a line break or an
-   end-of-line hyphenation) becomes `[author block removed]` — in the prompts and in `visible-text.txt`
+   (`review.personal_lines`: case, accents, white space, ligatures do not matter; also across a line break or an
+   end-of-line hyphenation, and with the mark of an affiliation set against it, as official classes do: `Ada Lovelace1,∗`; `printed_tokens` adds the short
+   names of the page heads and the parts of a long affiliation) becomes `[author block removed]` — in the prompts and in `visible-text.txt`
    (`stats.redacted_lines` counts them). Every other prompt block built from the paper's sources is
    redacted the same way (`review.redact_personal`, in the steps `_r_reviewer_vars` and `_r_revise_vars`,
    which read the tokens from `paper.toml`): the citing sentences, the claims, the ledger's names and

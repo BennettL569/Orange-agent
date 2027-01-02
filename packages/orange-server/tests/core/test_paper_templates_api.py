@@ -74,7 +74,7 @@ def test_add_look_at_and_delete(api: Any, err: Any, url: str, ws_id: str, no_tex
     paper = api.post(f"/api/workspaces/{ws_id}/papers", {"title": "T", "venue": "venue/iclr"}).json()
     assert paper["template"] == "conf-2027"
     taken = err(api.post(url, {**body, "title": "Conf 2027"}), 409, "papers.template_exists")
-    assert taken["details"] == {"template": "conf-2027", "layer": "user", "papers": paper["id"]}
+    assert taken["details"] == {"template": "conf-2027", "name": "Conf 2027", "layer": "user", "papers": paper["id"]}
     no_tex.ok = False
     again = api.post(f"{url}/conf-2027/trial", {}).json()
     assert again["template"]["state"] == "failed" and not again["report"]["pdf"]

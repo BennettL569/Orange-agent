@@ -405,7 +405,7 @@ def test_the_format_of_the_last_build(server: FakeServer, lang: str, command: st
         t("papers.format.not_checked", lang),
     ):
         assert line in text, line
-    assert text.count("orange figure redraw") == 2 and "[width=76mm]" in text and "[width=70mm]" in text
+    assert text.count("orange figure redraw") == 2 and "[width=\\linewidth]" in text and "[width=70mm]" in text
     shown = text[text.index(t("papers.format.no_venue", lang, main=11)) :]
     assert "papers.format." not in shown and "none" not in shown and t("papers.format.clean", lang) not in shown
 
@@ -519,6 +519,30 @@ def test_author_names_and_where_the_paper_shows_them(server: FakeServer, lang: s
     printed = t("papers.names.printed_blind", lang, venue="ICLR")
     assert printed + "\n" in output({"case": "printed_blind"}, "format", no_build=True)
     assert printed + (" (accepted)" if en else "（已接受）") in output({"case": "printed_blind", "accepted": True})
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_a_changed_template_names_the_command_that_tries_it_again(server: FakeServer, lang: str) -> None:
+    server.error("POST", server.wpath("/papers/W0001/build"), "papers.template_not_ready", 422, "not ready", template="iclr-2027", reason="changed")
+    text = run_cli(["paper", "build", "W0001", "--lang", lang], env={"COLUMNS": "400"}).output
+    assert "orange template update iclr-2027 --try" in text and ": changed" not in text and "：changed" not in text
+    view = {"verdict": "template_not_ready", "state": "failed", "problem": {"reason": "changed"}, "template": "iclr-2027",
+            "template_name": "ICLR 2027", "template_layer": "user"}  # fmt: skip
+    for layer, named in (("user", True), ("project", False)):
+        server.json("GET", server.wpath("/papers/W0001"), {**PAPER, "files": {}, "actions": [], "format": view | {"template_layer": layer}})
+        text = run_cli(["paper", "show", "W0001", "--lang", lang], env={"COLUMNS": "400"}).output
+        assert ("orange template update iclr-2027 --try" in text) is named, text
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_a_new_venue_says_what_happens_to_the_names(server: FakeServer, lang: str) -> None:
+    paper = {**PAPER, "toml_file_sha256": "a" * 64, "format": None, "author_names": NAMES}
+    server.json("GET", server.wpath("/papers/W0001"), paper)
+    server.json("GET", server.wpath("/papers:templates"), {"items": []})
+    server.json("PUT", server.wpath("/papers/W0001/format"), paper)
+    for option, said in ((["--venue", "venue/iclr"], True), (["--short-title", "Short"], False)):
+        result = run_cli(["paper", "format", "W0001", *option, "--lang", lang], env={"COLUMNS": "400"})
+        assert (t("papers.names.omitted_venue", lang, venue="ICLR") in result.output) is said, result.output
 
 
 @pytest.mark.parametrize("lang", LOCALES)

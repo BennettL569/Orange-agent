@@ -16,7 +16,7 @@ import pytest
 from orange_core.literature import Library
 from orange_core.literature.model import Author
 from orange_core.papers import PaperService
-from orange_core.papers.anonymity import Names, Person, SourceText, _Text
+from orange_core.papers.anonymity import Names, Person, SourceText, _Text, whole_names
 from orange_core.papers.build import BuildResult
 from orange_core.papers.figures import write_provenance
 from orange_core.papers.model import NAME_PLACES_KEPT, PaperAuthor
@@ -24,7 +24,14 @@ from orange_core.paths import home_paths
 from orange_core.resources import content_root
 from orange_core.workspace import Workspace
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import DecodedStreamObject, NameObject
+from pypdf.generic import (
+    DecodedStreamObject,
+    DictionaryObject,
+    NameObject,
+    NumberObject,
+    StreamObject,
+    TextStringObject,
+)
 
 from .conftest import record, work
 
@@ -88,6 +95,15 @@ def test_a_chinese_name_that_is_also_a_word_is_a_question() -> None:
     [
         ("Ludwig van der Berg", "L. van der Berg showed", True),
         ("van der Berg, Ludwig", "Ludwig van der Berg showed", True),
+        ("Ludwig van der Berg", "Berg, Ludwig van der showed", True),  # as reference styles write it
+        ("Ludwig van der Berg", "by Berg, L. van der.", True),
+        ("Ludwig van der Berg", "by F. Berg, L. van der Molen", False),
+        ("Ludwig van der Berg", "Ludwig Berg and L. Berg", False),  # a stated limit
+        # more than a name in the entry
+        ("Xiaofeng Lin, Example University", "the thesis of Xiaofeng Lin", True),
+        ("Xiaofeng Lin, Example University", "see Lin et al.", False),
+        ("林晓峰，某某大学", "这是林晓峰的学位论文", True),
+        ("Xiaofeng Lin and Ada Lovelace", "as A. Lovelace showed", True),
         ("Jean-Pierre Serre", "J.-P. Serre showed", True),
         ("Robert King Jr.", "R. King showed", True),
         # suffixes, titles, degrees and marks are no part of the name
@@ -137,6 +153,38 @@ def test_an_accepted_sentence_is_the_same_wherever_it_stands(before: str) -> Non
     text = SourceText(before + "Ada Lovelace did\nit. And more.")
     (hit,) = Person(1, PaperAuthor(name="Ada Lovelace")).hits(text.text)
     assert text.sentence(hit.start, hit.end).split() == ["ada", "lovelace", "did", "it."]
+
+
+@pytest.mark.parametrize(
+    ("typed", "name", "email", "affiliation"),
+    [
+        ("Xiaofeng Lin <x.lin@example.org> (Example University)", "Xiaofeng Lin", "x.lin@example.org", "Example University"),
+        ("Xiaofeng Lin (林晓峰) <x.lin@example.org>，某某大学", "Xiaofeng Lin (林晓峰)", "x.lin@example.org", "某某大学"),
+        ("林晓峰（x.lin@example.org）", "林晓峰", "x.lin@example.org", None),
+        ("Xiaofeng Lin (林晓峰)", "Xiaofeng Lin (林晓峰)", None, None),
+        ("A. Lin <a@example.org>, B. Wu <b@example.org>", "A. Lin <a@example.org>, B. Wu <b@example.org>", None, None),  # two people
+        ("A. Lin <a@example.org> and B. Wu", "A. Lin <a@example.org> and B. Wu", None, None),
+        ("Jane Doe <jane@example.org> (OpenAI)", "Jane Doe", "jane@example.org", "OpenAI"),
+    ],
+)
+def test_an_address_in_the_name_of_an_author_goes_where_it_belongs(typed: str, name: str, email: str | None, affiliation: str | None) -> None:
+    author = PaperAuthor(name=typed)
+    assert (author.name, author.email, author.affiliation) == (name, email, affiliation)
+    if email:  # a key of its own goes first
+        author = PaperAuthor(name=typed, email="own@example.org", affiliation="Own")
+        assert (author.name, author.email, author.affiliation) == (name, "own@example.org", "Own")
+
+
+def test_an_address_does_not_hide_a_model_among_the_authors() -> None:
+    for typed in ("ChatGPT <chat@example.org>", "Ada Lovelace <ada@example.org> and ChatGPT", "Ada Lovelace <ada@example.org>, ChatGPT"):
+        with pytest.raises(ValueError, match="ai_author"):
+            PaperAuthor(name=typed)
+
+
+def test_the_parts_of_an_entry_that_may_be_whole_names() -> None:
+    for name in ("Lovelace, Ada", "Ada Lovelace", "林晓峰", "Robert Anderson", "van der Berg, Ludwig"):
+        assert whole_names(name) == []
+    assert whole_names("Ada Lovelace, Example University; 林晓峰") == ["Ada Lovelace", "Example University", "林晓峰"]
 
 
 def test_the_setting_goes_before_the_venue() -> None:
@@ -220,6 +268,12 @@ class Blind:
         data = (self.folder / "build/main.pdf").read_bytes()
         text = "\n".join(line for _, line in extract_visible_text(data, include_hidden=True).lines())
         return text, " ".join(str(v) for v in (PdfReader(io.BytesIO(data)).metadata or {}).values())
+
+    def everything(self) -> str:
+        """Every object of the PDF, and the data in it."""
+        reader = PdfReader(self.folder / "build/main.pdf")
+        objects = [reader.get_object(n) for n in range(1, int(reader.trailer["/Size"]))]  # type: ignore[call-overload]
+        return " ".join(str(o) + (o.get_data().decode("utf-8", "replace") if isinstance(o, StreamObject) else "") for o in objects)
 
 
 @pytest.fixture
@@ -493,14 +547,33 @@ _JPEG = base64.b64decode(
 )
 
 
-def _pdf_figure(author: str, xmp: str = "") -> bytes:
+def _pdf_figure(author: str, hidden: str = "", at: str = "") -> bytes:
+    """A figure by ``author``, with the text ``hidden`` ``at`` a place that no reader shows."""
     writer = PdfWriter()
-    writer.add_blank_page(200, 100)
+    page = writer.add_blank_page(200, 100)
     writer.add_metadata({"/Author": author, "/Creator": "a plot program"})
-    if xmp:
-        stream = DecodedStreamObject()
-        stream.set_data(xmp.encode())
+    stream = DecodedStreamObject()
+    stream.set_data(f"<dc:creator>{hidden}</dc:creator>".encode())
+    if at == "file":
         writer.root_object[NameObject("/Metadata")] = writer._add_object(stream)
+    elif at == "page":
+        page[NameObject("/Metadata")] = writer._add_object(stream)
+    elif at == "program":  # as Illustrator keeps what it needs to open the figure again
+        private = DictionaryObject({NameObject("/Creator"): TextStringObject(hidden)})
+        page[NameObject("/PieceInfo")] = DictionaryObject({NameObject("/Illustrator"): DictionaryObject({NameObject("/Private"): private})})
+    elif at:
+        kind = {"picture": "/XObject", "layer": "/Properties"}[at]
+        content = DecodedStreamObject()
+        content.set_data(b"q 9 0 0 9 0 0 cm /X Do Q" if at == "picture" else b"/OC /X BDC 0 0 9 9 re f EMC")
+        picture = DecodedStreamObject()
+        picture.set_data(b"\x00")
+        size = {"/Width": NumberObject(1), "/Height": NumberObject(1), "/BitsPerComponent": NumberObject(8)}
+        names = {"/Type": NameObject("/XObject"), "/Subtype": NameObject("/Image"), "/ColorSpace": NameObject("/DeviceGray")}
+        picture.update({NameObject(k): v for k, v in {**size, **names, "/Metadata": writer._add_object(stream)}.items()})
+        layer = DictionaryObject({NameObject("/Type"): NameObject("/OCG"), NameObject("/Name"): TextStringObject(hidden)})
+        what = writer._add_object(picture if at == "picture" else layer)
+        page[NameObject("/Contents")] = writer._add_object(content)
+        page[NameObject("/Resources")] = DictionaryObject({NameObject(kind): DictionaryObject({NameObject("/X"): what})})
     out = io.BytesIO()
     writer.write(out)
     return out.getvalue()
@@ -519,11 +592,26 @@ def test_the_properties_of_a_figure_travel_in_the_pdf(blind: Callable[..., Blind
         note = shift + "Jörg Müller".encode("utf-16-le")
         d.figure("photo.jpg", _JPEG[:2] + b"\xff\xfe" + (len(note) + 2).to_bytes(2, "big") + note + _JPEG[2:])
         assert d.places() == [("name_in_metadata", "photo.jpg", None, None)]
-    # pdfTeX writes the name of the file into the PDF, and the XMP is read too
+    # pdfTeX writes the name of the file into the PDF
     d.figure("ada-lovelace_plot.pdf", _pdf_figure("A plot program"))
     assert d.places() == [("name_in_metadata", "ada-lovelace_plot.pdf", None, None)]
-    d.figure("plot.pdf", _pdf_figure("A plot program", xmp="<dc:creator>Ada Lovelace</dc:creator>"))
-    assert d.places() == [("name_in_metadata", "plot.pdf", None, None)]
+
+
+@needs_tex
+@pytest.mark.parametrize(
+    ("at", "template", "kept"),
+    [
+        ("page", "article-en", True), ("program", "article-en", True), ("picture", "article-en", True), ("layer", "article-en", True),
+        ("picture", "article-zh-cn", True), ("layer", "article-zh-cn", True),  # XeLaTeX
+        ("file", "article-en", False),  # TeX does not take it over: nothing to report
+    ],
+)  # fmt: skip
+def test_hidden_data_of_a_figure_is_found_when_the_pdf_keeps_it(blind: Callable[..., Blind], at: str, template: str, kept: bool) -> None:
+    d = blind(template=template, paper_language="zh-CN" if "zh" in template else "en")
+    d.figure("plot.pdf", _pdf_figure("A plot program", "Ada Lovelace", at))
+    assert d.places() == ([("name_in_metadata", "plot.pdf", None, None)] if kept else [])
+    assert ("Ada Lovelace" in d.everything()) is kept
+    assert d.gates() == ([{"gate": "not_anonymous", "count": 1}] if kept else [])
 
 
 @needs_tex

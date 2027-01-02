@@ -181,6 +181,9 @@ def test_figure_chart_list_show_register(server: FakeServer, lang: str) -> None:
     server.error("POST", server.wpath("/figures/acc.pdf/redraw"), "results.chart_not_redrawn", 409, "no", name="acc.pdf")
     result = run_cli(["figure", "redraw", "acc.pdf", "--lang", lang])
     assert result.exit_code == 1 and t("errors.results.chart_not_redrawn", lang, name="acc.pdf")[:28] in result.output
+    server.error("POST", server.wpath("/figures/acc.pdf/redraw"), "results.invalid", 422, "no", field="width_mm", reason="width")
+    refused = run_cli(["figure", "redraw", "acc.pdf", "--width", "30", "--lang", lang])
+    assert refused.exit_code == 1 and "width_mm" not in refused.output and t("errors.results.invalid", lang, field="width_mm", reason="width")[:20] in refused.output
     server.json("GET", server.wpath("/figures"), {"items": [fig, {"name": "x.png", "status": "missing"}]})
     result = run_cli(["figure", "list", "--lang", lang])
     assert result.exit_code == 0 and "orange-chart" in result.output

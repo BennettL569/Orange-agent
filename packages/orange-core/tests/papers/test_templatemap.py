@@ -8,7 +8,16 @@ import time
 
 import pytest
 from orange_core.papers.sanitize import sanitize_template_files
-from orange_core.papers.templatemap import Mapped, convert, in_use, read_sample, sample_lines, switches, view
+from orange_core.papers.templatemap import (
+    Mapped,
+    class_values,
+    convert,
+    in_use,
+    read_sample,
+    sample_lines,
+    switches,
+    view,
+)
 
 ONE = "\\section{Introduction}\nText.\n\\bibliographystyle{plain}\n\\bibliography{refs}\n"
 
@@ -204,6 +213,32 @@ def test_what_the_sample_has_after_its_first_heading_is_named_only_when_a_venue_
     assert "Reproducibility Statement" in asked and "checklist" in " ".join(asked)
     assert not any(word in asked for word in ("Introduction", "Method", "Proofs"))
     assert "after_first_heading" not in notes(mapped(sample("\\title{A}\n\\maketitle")))
+
+
+def test_a_heading_that_is_a_command_is_named_with_the_words_of_the_class() -> None:
+    cls = "\\newcommand\\ackname{Acknowledgements}\n\\def\\discintname{Disclosure of Interests.}\n\\newenvironment{credits}{}{}"
+    rest = "\\section{One}\n\\begin{credits}\n\\subsubsection{\\ackname} Thanks.\n\\subsubsection{\\discintname} None.\n\\end{credits}\n\\bibliography{refs}\n"
+    text = sample("\\title{A}\n\\maketitle", rest=rest)
+    for m in (mapped(text, styles={"conf": cls}), mapped(text, tex_live={"conf.cls": cls})):
+        assert notes(m)["after_first_heading"] == ["Disclosure of Interests"]
+
+
+def test_what_a_class_says_of_itself_when_the_paper_says_nothing() -> None:
+    cls = (
+        "\\newcommand\\acmConference[4][]{\\gdef\\@conf{#2}}\n\\acmConference[Conference'17]{Conference'17}{July 2017}{Utopia}\n"
+        "\\def\\acmISBN#1{\\gdef\\@isbn{#1}}\n\\acmISBN{978-x-xxxx}\n\\acmDOI{10.1145/nnn}\n\\acmYear{\\the\\year}\n% \\received{1 May}\n"
+    )
+    shown = ("Conference'17", "July 2017", "978-x-xxxx").__contains__
+    main = "\\documentclass{conf}\n\\begin{document}\n\\end{document}"
+    assert class_values(main, [cls], shown) == ["\\acmConference (Conference'17 / July 2017)", "\\acmISBN (978-x-xxxx)"]
+    own = main.replace("\\begin{document}", "\\acmConference[C '27]{C}{May 2027}{Here}\n%\\acmISBN{1}\n\\begin{document}")
+    assert class_values(own, [cls], shown) == ["\\acmISBN (978-x-xxxx)"]  # what the user wrote is the paper's own
+
+
+def test_a_title_with_options_has_no_place_for_the_short_title() -> None:
+    """Elsevier's cas classes: a short title in the bracket stopped every build."""
+    assert body(mapped(sample("\\title[mode = title]{A Sample}\n\\maketitle"))).startswith("\\title{@@ORANGE_TITLE@@}")
+    assert body(mapped(sample("\\title[A Short One]{A Sample}\n\\maketitle"))).startswith("\\title@@ORANGE_TITLE_OPTION@@{@@ORANGE_TITLE@@}")
 
 
 def test_a_second_title_block_in_english_is_an_open_place() -> None:

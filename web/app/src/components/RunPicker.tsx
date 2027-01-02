@@ -1,4 +1,5 @@
 import type { ResultRunRef, RunSummary } from '@orange/sdk';
+import { useCitableLedger } from '../api/hooks';
 import { useT } from '../i18n/useT';
 import { Badge } from './ui';
 
@@ -7,10 +8,19 @@ export function citableRuns(runs: RunSummary[] | undefined): RunSummary[] {
   return [...(runs ?? [])].filter((r) => r.citable).sort((a, b) => b.id.localeCompare(a.id));
 }
 
-/** Metric names of the given runs (all citable runs when none is ticked), sorted. */
-export function metricNames(runs: RunSummary[], ticked: string[]): string[] {
+/**
+ * Metric names of the given runs (all citable runs when none is ticked), sorted. In the list of runs a metric with
+ * several values reads `accuracy/test#0` (split, seed); its name is then in the ledger only, as `/` and `#` may be part
+ * of a name.
+ */
+export function useMetricNames(ws: string, runs: RunSummary[], ticked: string[]): string[] {
   const pool = ticked.length > 0 ? runs.filter((r) => ticked.includes(r.id)) : runs;
-  return [...new Set(pool.flatMap((r) => Object.keys(r.metrics ?? {})))].sort();
+  const shown = [...new Set(pool.flatMap((r) => Object.keys(r.metrics ?? {})))];
+  const composed = (name: string) => /[/#]/.test(name);
+  const ledger = useCitableLedger(ws, shown.some(composed));
+  const ids = new Set(pool.map((r) => r.id));
+  const named = ledger.data?.items.filter((e) => ids.has(e.run_id)).map((e) => e.name) ?? [];
+  return [...new Set([...shown.filter((name) => !composed(name)), ...named])].sort();
 }
 
 /** Label keys of the given runs (for `x = label:<key>`), sorted. */

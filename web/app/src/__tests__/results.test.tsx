@@ -1,6 +1,7 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
+import { createMockBackend } from '../mocks/backend';
 import { renderApp, requestsTo, wsPath } from '../test/renderApp';
 
 afterEach(() => localStorage.removeItem(LOCALE_STORAGE_KEY));
@@ -203,6 +204,20 @@ describe('Data & figures: figures and charts', () => {
     expect(reqs.map((r) => (r.body as { split: string | null }).split)).toEqual([null, 'test']);
     expect(reqs[1]?.body).toMatchObject({ name: 'acc', kind: 'bar', metrics: ['rel_l2'], runs: [], x: 'run', width_mm: null });
     expect(await within(section).findByTestId('figure-acc.pdf')).toBeTruthy();
+  });
+
+  it('offers the names of the ledger for a run with several seeds and splits', async () => {
+    const backend = createMockBackend();
+    const run = backend.state.runs.find((r) => r.id === 'R0002')!;
+    run.metrics = { 'accuracy/test#0': 0.9, 'accuracy/test#1': 0.91, 'loss/total': 0.1 };
+    const entry = backend.state.ledger.find((e) => e.run_id === 'R0002')!;
+    backend.state.ledger.push(...(['accuracy', 'accuracy', 'loss/total'] as const).map((name, n) => ({ ...entry, id: `L09${n}`, name, split: 'test', seed: n })));
+    const { user } = renderApp(wsPath('/results'), { backend });
+    const form = await screen.findByTestId('chart-form');
+    await user.click(within(form).getByText('Chart from the ledger'));
+    await user.click(await within(form).findByRole('checkbox', { name: 'accuracy' }));
+    expect(within(form).getByRole('checkbox', { name: 'loss/total' })).toBeTruthy();
+    expect(within(form).queryByRole('checkbox', { name: 'accuracy/test#0' })).toBeNull();
   });
 
   it('draws a chart as wide as a column of the paper, and offers the line that shows it at that width', async () => {

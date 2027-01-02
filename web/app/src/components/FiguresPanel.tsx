@@ -6,7 +6,7 @@ import { useReadOnly } from '../api/useReadOnly';
 import { useT, type Translator } from '../i18n/useT';
 import { formatBytes, shortSha } from '../lib/bytes';
 import { useClient } from '../services';
-import { RunPicker, RunRefs, citableRuns, labelKeys, metricNames, splitNames } from './RunPicker';
+import { RunPicker, RunRefs, citableRuns, labelKeys, splitNames, useMetricNames } from './RunPicker';
 import { Badge, Dialog, EmptyState, ErrorState, Field, Loading, Section, TONE_CLASSES, useErrorText, type Tone } from './ui';
 
 /** Lower-case file name of an Orange chart or table (`orange_core.results.charts.CHART_NAME_RE`). */
@@ -300,7 +300,7 @@ function ChartForm({ ws }: { ws: WorkspaceId }) {
   const [ownWidth, setOwnWidth] = useState('');
   const [overwrite, setOverwrite] = useState(false);
   const keys = labelKeys(runs, picked);
-  const names = metricNames(runs, picked);
+  const names = useMetricNames(ws, runs, picked);
   const nameOk = RESULT_NAME_RE.test(name);
   const lineNeedsLabel = kind === 'line' && !x.startsWith('label:');
   const widthMm = width === 'other' ? Number(ownWidth) : width ? Number(width) : null;

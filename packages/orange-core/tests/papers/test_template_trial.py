@@ -256,7 +256,7 @@ TEX_LIVE = {
     # its abstract goes through a file of its own, which drops the first command of the text
     "cas-dc": r"""\documentclass[a4paper,fleqn]{cas-dc}
 \usepackage[numbers]{natbib}
-\begin{document}\title{A Made Up Study}
+\begin{document}\shorttitle{}\title[mode = title]{A Made Up Study}
 \author[1]{Janet Roebling}[orcid=0]\cormark[1]\ead{j@nowhere.example}
 \affiliation[1]{organization={Institute of Nowhere}}\cortext[cor1]{Corresponding author}
 \begin{abstract}Words.\end{abstract}\begin{keywords}one \sep two\end{keywords}\maketitle
@@ -312,6 +312,32 @@ def test_no_official_class_prints_the_names_that_are_left_out(workspace: Workspa
     assert printed.format is not None and printed.format.names_in_pdf and "Lovelace" in pdf_text(service.pdf_path(paper.id))
 
 
+@pytest.mark.parametrize("name", ["conf", *TEX_LIVE])
+def test_the_names_that_an_official_class_prints_never_reach_a_model(workspace: Workspace, name: str) -> None:
+    """With the marks of the affiliations, in the page heads, and a long affiliation in a narrow column."""
+    from orange_core.papers import review
+    from orange_core.papers.reviewing import printed_tokens
+    from orange_core.papers.visible import extract_visible_text
+
+    if name != "conf" and not on_computer(f"{name}.cls"):
+        pytest.skip(f"{name}.cls is not installed")
+    service = PaperService(workspace)
+    template = service.add_template(kit() if name == "conf" else read_files([("sample.tex", TEX_LIVE[name].encode())], f"{name} sample"))
+    place = "Department of Zarquon Engineering, Zarquon Institute of Technology, 12345 Zarquon City, Republic of Zarquonia"
+    people = [
+        PaperAuthor(name="Quenby Fjordhaven", affiliation=place, email="q.f@zarquon.example", corresponding=True),
+        PaperAuthor(name="Jörg Brandywüne", affiliation="Quibblex University"),
+    ]
+    text = paper_with(service, template, people, "\n\n".join(["Plain words that fill the page. " * 30] * 24))
+    named = re.compile(r"(?i)quenby|fjordhaven|zarquon|brandyw|quibblex")
+    assert named.search(text)
+    (paper,) = service.list()
+    lines = [line for _, line in extract_visible_text(service.pdf_path(paper.id)).lines()]
+    hidden = review.personal_lines(lines, printed_tokens(service.read_toml(paper.id)))
+    assert [line for n, line in enumerate(lines) if n not in hidden and named.search(line)] == []
+    assert len(hidden) < len(lines) / 4
+
+
 @pytest.mark.skipif(not on_computer("gbt7714-numerical.bst"), reason="gbt7714 is not installed")
 def test_a_reference_with_a_doi_where_the_class_has_no_links(workspace: Workspace) -> None:
     template, _ = added(kit(SAMPLE.replace("plainnat", "gbt7714-numerical")))
@@ -330,6 +356,29 @@ def test_a_cas_paper_marks_the_right_author_and_has_no_words_of_the_class_in_its
     text = paper_with(service, template, people, "\n\n".join(["Plain words that fill the page. " * 30] * 12))
     assert re.search(r"(Anna|Bert|Cara) Example\s*a\s*,\s*∗", text)[1] == people[marked].name.split()[0], text[:400]  # type: ignore[index]
     assert "Short Title of the Article" not in text
+    (paper,) = service.list()
+    service.set_format(paper.id, {"short_title": "Short words"})  # its title takes options in the bracket
+    result = service.build(paper.id)
+    assert result.ok, result.errors
+    assert "Short words" in pdf_text(service.pdf_path(paper.id))
+
+
+def test_the_conference_that_a_class_makes_up_is_named_in_the_box_of_every_paper(workspace: Workspace) -> None:
+    made_up = CLASS + r"""\newcommand{\acmConference}[3]{\gdef\confinfo{#1, #2, #3}}
+\acmConference{Conference'17}{July 2017}{Washington}
+\newcommand{\acmYear}[1]{}\acmYear{2017}
+\AtEndDocument{\par\confinfo}
+"""
+    service = PaperService(workspace)
+    template = service.add_template(kit(conf_cls=made_up))
+    paper = service.create(title="On limits", template=template.id)
+    assert service.build(paper.id).ok
+    (place,) = service.detail(paper.id)["format"]["open_places"]
+    assert place == {"code": "class_values", "items": ["\\acmConference (Conference'17 / July 2017 / Washington)"], "main": str(template.root / "main.tex")}
+    main = template.root / "main.tex"
+    main.write_text(main.read_text(encoding="utf-8").replace("\\begin{document}", "\\acmConference{CONF 2027}{May 2027}{Utopia}\n\\begin{document}"), encoding="utf-8")
+    service.try_template(template.id)
+    assert "class_values" not in [n["code"] for n in service.detail(paper.id)["format"]["open_places"]]
 
 
 def test_a_chinese_name_or_word_in_an_english_paper(workspace: Workspace) -> None:

@@ -40,6 +40,7 @@ import type {
   JobKind,
   JobState,
   LedgerItem,
+  LedgerQuery,
   MarkPaperRequest,
   OrangeClient,
   OutlineActionRequest,
@@ -1046,14 +1047,19 @@ export const useRecordEvidence = (ws: WorkspaceId, pid: string) => {
 };
 
 /** The ledger entries of a point's runs (metric names for the evidence dialog). */
-export const usePointLedger = (ws: WorkspaceId, point: string, enabled = true) => {
+export const usePointLedger = (ws: WorkspaceId, point: string, enabled = true) => useWholeLedger(ws, { point }, enabled);
+
+/** The ledger values that a chart or table can use. */
+export const useCitableLedger = (ws: WorkspaceId, enabled: boolean) => useWholeLedger(ws, { citable: true }, enabled);
+
+const useWholeLedger = (ws: WorkspaceId, query: LedgerQuery, enabled: boolean) => {
   const client = useClient();
   return useQuery({
-    queryKey: [...qk.runs(ws), 'ledger', point],
+    queryKey: [...qk.runs(ws), 'ledger', query],
     queryFn: async () => {
       const items: LedgerItem[] = [];
       for (;;) {
-        const page = await client.listLedger(ws, { point, limit: 2000, offset: items.length });
+        const page = await client.listLedger(ws, { ...query, limit: 2000, offset: items.length });
         items.push(...page.items);
         if (!page.items.length || items.length >= page.total) return { items, total: page.total };
       }

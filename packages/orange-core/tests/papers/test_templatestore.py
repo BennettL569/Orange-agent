@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -99,7 +100,19 @@ def test_a_class_above_the_folder_of_the_sample_and_two_files_of_one_name() -> N
     (differ,) = [n["items"] for n in template.report["notes"] if n["code"] == "files_differ"]
     assert differ == ["kit/conf.cls", "kit/old/v1/conf.cls"]
     other = templatestore.add(source(KIT, "模板.zip"))  # a name of which no id can be made
-    assert other.id.startswith("template-") and other.spec.name["en"] == "模板"
+    assert re.fullmatch("[0-9a-f]{8}", other.id) and other.spec.name["en"] == "模板"
+
+
+def test_names_in_chinese_give_ids_of_their_own() -> None:
+    """Two journals with the same year were both ``2026``, and the offered replacement overwrote the other one."""
+    first, second = (templatestore.add(source(KIT), name=name) for name in ("计算力学刊物 2026", "力学教学刊物 2026"))
+    assert first.id != second.id and first.id.endswith("-2026") and second.id.endswith("-2026")
+    assert sorted(templatestore.template_id(f"计算力学刊物 {year}") for year in (2027, 2026))[0] == first.id  # the later year comes last
+    assert templatestore.template_id("ICLR 2027") == "iclr-2027" and templatestore.template_id("Műszaki Lap") == "muszaki-lap"
+    assert templatestore.template_id("！？") == ""
+    long = "Proceedings of the Made Up Conference on Things That Nobody Has Ever Studied Before, "
+    a, b, c = (templatestore.template_id(long + end) for end in ("Volume 1, 2026", "Volume 1, 2027", "Volume 2, 2026"))
+    assert a < b and len({a, b, c}) == 3 and all(len(tid) <= 64 and re.fullmatch("[a-z0-9]+(-[a-z0-9]+)*", tid) for tid in (a, b, c))
 
 
 def test_files_that_are_not_utf8() -> None:
@@ -190,7 +203,8 @@ def test_a_taken_name_is_refused_with_the_papers_that_use_it(workspace: Workspac
     paper = service.create(title="On limits", template="conf-2027")
     with pytest.raises(TemplateExists) as taken:
         service.add_template(source(KIT))
-    assert dict(taken.value.details) == {"template": "conf-2027", "layer": "user", "papers": paper.id}
+    assert dict(taken.value.details) == {"template": "conf-2027", "name": "CONF 2027", "layer": "user", "papers": paper.id}
+    assert "CONF 2027" in error_message("papers.template_exists", "zh-CN", **taken.value.details)  # the id alone says nothing to the user
     with pytest.raises(TemplateExists) as orange:
         service.add_template(source(KIT), name="Article en", replace=True)
     assert orange.value.details["layer"] == "builtin" and "papers" in orange.value.details

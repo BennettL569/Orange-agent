@@ -284,8 +284,10 @@ async def test_the_authors_personal_data_never_reaches_a_model(workspace: Worksp
     toml = folder / "paper.toml"
     text = toml.read_text(encoding="utf-8")
     assert 'name = "Ada Lovelace"' in text
+    # its line in the PDF is cut at the edge of the page
+    place = "Analytical Engine Lab, Department of Computing Machinery, School of Mathematics and Natural Philosophy, University of London, United Kingdom"
     toml.write_text(
-        text.replace('name = "Ada Lovelace"', 'name = "Ada Lovelace", affiliation = "Analytical Engine Lab, London", '
+        text.replace('name = "Ada Lovelace"', f'name = "Ada Lovelace", affiliation = "{place}", '
                      'email = "ada.lovelace@example.org"', 1),
         encoding="utf-8",
     )  # fmt: skip
@@ -296,7 +298,7 @@ async def test_the_authors_personal_data_never_reaches_a_model(workspace: Worksp
     assert result.outcome == "done", result
     assert {c.role for c in capture.calls} >= {"methods_reviewer", "citation_reviewer", "section_writer"}
     for call in capture.calls:  # reviewers and the reviser alike
-        for secret in ("Ada Lovelace", "ada.lovelace@example.org", "Analytical Engine Lab"):
+        for secret in ("Ada Lovelace", "ada.lovelace@example.org", "Analytical Engine", "Natural Philosophy"):
             assert secret not in call.instructions, (call.role, secret)
     reviewer = next(c for c in capture.calls if c.role == "methods_reviewer")
     assert "[author block removed]" in reviewer.instructions

@@ -170,8 +170,8 @@ describe('adding an official template', () => {
     await user.click(await screen.findByRole('button', { name: 'Add an official template…' }));
     await user.upload(screen.getByLabelText('Or the unpacked folder'), inFolder('NeurIPS 2027/a.tex', 'x'));
     await user.click(await screen.findByRole('button', { name: 'Add and try it' }));
-    expect((await screen.findByRole('alert')).textContent).toContain('There is already a template neurips-2027');
-    await user.click(screen.getByRole('button', { name: 'Replace my template' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('There is already a template “NeurIPS 2027”');
+    await user.click(screen.getByRole('button', { name: 'Replace “NeurIPS 2027”' }));
     await screen.findByTestId('template-report');
     expect((requestsTo(backend, 'POST', /papers:templates$/)[1]?.body as AddPaperTemplateRequest).replace).toBe(true);
     expect(screen.queryByRole('button', { name: /^Use it for/ })).toBeNull(); // not opened from a paper
@@ -252,6 +252,38 @@ describe('templates of a paper', () => {
     const option = await within(dialog).findByRole<HTMLOptionElement>('option', { name: 'NeurIPS 2027 (Not tried since the last change)' });
     expect(option.disabled).toBe(true);
     expect(dialog.textContent).toContain('This template has no place for a short title');
+  });
+
+  it('a template that was changed is tried again from the box of the paper', async () => {
+    const backend = withVenue();
+    const detail = backend.state.papers[0]!.detail;
+    backend.state.templates.find((x) => x.id === 'neurips-2027')!.state = 'changed';
+    detail.template = 'neurips-2027';
+    const open = [{ code: 'ccs_concepts', items: [] }];
+    detail.format = { ...detail.format!, verdict: 'template_not_ready', state: 'failed', problem: { reason: 'changed' }, template: 'neurips-2027', template_name: 'NeurIPS 2027', template_layer: 'user', open_places: open };
+    const { user } = renderApp(wsPath('/papers/W0001'), { backend });
+    const report = await within(await screen.findByTestId('paper-format')).findByTestId('template-report');
+    expect(report.textContent).toContain('Not tried since the last change');
+    detail.format = { ...detail.format!, verdict: 'within', state: 'passed', problem: undefined };
+    await user.click(within(report).getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.queryByTestId('template-report')).toBeNull());
+    expect(requestsTo(backend, 'POST', /papers:templates\/neurips-2027\/trial$/)).toHaveLength(1);
+  });
+
+  it('a venue that is not in the list: the way to a profile, in a new tab, and the list is read again', async () => {
+    const backend = createMockBackend();
+    const { user } = renderApp(wsPath('/papers/W0001'), { backend });
+    await user.click(await screen.findByRole('button', { name: 'Set a limit for this paper…' }));
+    const link = within(await screen.findByRole('dialog')).getByRole('link', { name: 'Manage profiles' });
+    expect([link.getAttribute('href'), link.getAttribute('target')]).toEqual([wsPath('/venues'), '_blank']);
+    const read = () => requestsTo(backend, 'GET', /\/venues$/).length;
+    const before = read();
+    window.dispatchEvent(new Event('focus'));
+    expect(read()).toBe(before);
+    link.addEventListener('click', (e) => e.preventDefault()); // jsdom opens no tab
+    await user.click(link);
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => expect(read()).toBe(before + 1));
   });
 
   it('the checklist names a template that is not ready', async () => {

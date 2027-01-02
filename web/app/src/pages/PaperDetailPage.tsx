@@ -475,6 +475,8 @@ function Checklist({
   const failing = known ?? [];
   const other = failing.filter((g) => !KNOWN_GATES.has(g.gate));
   const can = p.actions.includes('mark_submittable') && gates !== undefined && gates.length === 0;
+  // nothing fails, and still it cannot be marked: what comes first
+  const first = { draft: 'outline', outline_pending: 'outline', outline_confirmed: 'build', drafting: 'build', reviewing: 'review' }[p.status as string];
   const noTemplate = failing.some((g) => g.gate.startsWith('template_'));
   // nobody compared the pages with a limit: this never blocks, but it is never shown as passed either
   const notCompared = (f: PaperDetail['format']) => (f?.state === 'not_compared' ? formatSentence(tr, f) : '');
@@ -562,6 +564,11 @@ function Checklist({
       {known !== undefined && p.status !== 'submittable' && notCompared(p.format) && (
         <p className="mt-4 text-xs" data-testid="mark-not-compared">
           {notCompared(p.format)}
+        </p>
+      )}
+      {first && gates?.length === 0 && !p.toml_error && (
+        <p className="mt-4 text-sm" data-testid="mark-first">
+          {t('web.paper.gates.mark_first', { status: first })}
         </p>
       )}
       {p.status !== 'submittable' && (

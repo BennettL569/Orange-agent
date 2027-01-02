@@ -2868,7 +2868,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       const name = b.title || b.name.replace(/\.zip$/, '');
       const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
       const old = state.templates.find((x) => x.id === id);
-      if (old && !b.replace) return error(409, 'papers.template_exists', 'there already', { template: id, layer: old.layer, papers: 'none' });
+      if (old && !b.replace) return error(409, 'papers.template_exists', 'there already', { template: id, name: old.name, layer: old.layer, papers: 'none' });
       const made: PaperTemplate = {
         id, name, layer: 'user', languages: ['en'], venues: [...new Set([...(old?.venues ?? []), ...(b.venue ? [b.venue] : [])])], imported: true, state: state.templateReport.trial.ok ? 'ready' : 'failed', short_title: false,
       }; // prettier-ignore

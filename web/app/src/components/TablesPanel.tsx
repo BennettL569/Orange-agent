@@ -6,7 +6,7 @@ import { useReadOnly } from '../api/useReadOnly';
 import { useT } from '../i18n/useT';
 import { formatBytes } from '../lib/bytes';
 import { MetricPicker, RESULT_NAME_RE, resultWarningText } from './FiguresPanel';
-import { RunPicker, RunRefs, citableRuns, metricNames } from './RunPicker';
+import { RunPicker, RunRefs, citableRuns, useMetricNames } from './RunPicker';
 import { Badge, EmptyState, ErrorState, Field, Loading, Section, TONE_CLASSES, useErrorText, type Tone } from './ui';
 
 /** Limits of `POST …/tables` (orange_core.results.tables). */
@@ -139,7 +139,7 @@ function TableForm({ ws }: { ws: WorkspaceId }) {
           </Field>
         </div>
         <RunPicker legend={t('web.results.table.runs')} hint={t('web.results.chart.runs_hint')} runs={runs} value={picked} onChange={setPicked} max={MAX_TABLE_RUNS} />
-        <MetricPicker legend={t('web.results.table.metrics')} names={metricNames(runs, picked)} value={metrics} onChange={setMetrics} max={MAX_TABLE_METRICS} />
+        <MetricPicker legend={t('web.results.table.metrics')} names={useMetricNames(ws, runs, picked)} value={metrics} onChange={setMetrics} max={MAX_TABLE_METRICS} />
         <Field label={t('web.results.chart.split')} hint={t('web.results.chart.split_hint')} htmlFor={`${id}-split`}>
           <input id={`${id}-split`} className="input font-mono" value={split} onChange={(e) => setSplit(e.target.value)} maxLength={64} autoComplete="off" />
         </Field>

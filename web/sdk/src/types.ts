@@ -2991,6 +2991,8 @@ export interface PaperTemplate {
 export interface PaperTemplateNote {
   code: string;
   items?: string[];
+  /** The file of the template in which the user changes what the note names. */
+  main?: string;
 }
 
 /** What Orange found in the files of a publisher, and what its sample paper looked like. */

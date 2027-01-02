@@ -114,9 +114,14 @@ _TABLE: dict[PaperAction, dict[PaperStatus, PaperStatus | None]] = {
 }
 
 
+#: What a paper needs before it can be marked ready to submit, besides its checks.
+_FIRST = {S.DRAFT: "outline_first", S.OUTLINE_PENDING: "outline_first", S.OUTLINE_CONFIRMED: "build_first", S.DRAFTING: "build_first"}
+
+
 class InvalidPaperTransition(OrangeError):
     """The action is not allowed in the paper's status (``details``: ``status``, ``action``,
-    ``reason``: ``not_allowed``, ``user_only``, ``gates_failed``, ``rounds_exhausted``, ``no_previous``)."""
+    ``reason``: ``not_allowed``, ``user_only``, ``gates_failed``, ``rounds_exhausted``, ``no_previous``,
+    ``outline_first``, ``build_first``)."""
 
     code = "papers.invalid_transition"
     http_status = 409
@@ -169,7 +174,8 @@ def plan_transition(
         return PaperTransition(act, current, back)
     targets = _TABLE[act]
     if current not in targets:
-        _refuse(current, act)
+        first = _FIRST.get(current, "not_allowed") if act is A.MARK_SUBMITTABLE else "not_allowed"
+        _refuse(current, act, first)
     if act is A.CONFIRM_OUTLINE and actor_kind != "user":
         _refuse(current, act, "user_only")
     if act is A.MARK_SUBMITTABLE and not gates_passed:

@@ -4,6 +4,7 @@ import { usePaperTemplates, useSetPaperFormat, useVenueProfile, useVenues } from
 import { useT } from '../i18n/useT';
 import { getPath } from '../lib/profileForm';
 import { useToast } from './Toasts';
+import { VenueNotListed } from './VenueNotListed';
 import { Dialog, Field, TONE_CLASSES, useErrorText } from './ui';
 
 export const PAGE_COUNTS: PageCount[] = ['main_text', 'with_references', 'all'];
@@ -101,7 +102,7 @@ export function PaperFormatDialog({ ws, paper, link = false, onClose }: { ws: st
       }
     >
       <form id="paper-format-form" onSubmit={submit}>
-        <Field label={t('web.paper.format.venue')} htmlFor={ids.venue}>
+        <Field label={t('web.paper.format.venue')} htmlFor={ids.venue} hint={<VenueNotListed ws={ws} />}>
           <select
             id={ids.venue}
             className="input"

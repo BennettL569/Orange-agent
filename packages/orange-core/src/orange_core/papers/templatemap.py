@@ -24,7 +24,7 @@ from orange_core.papers.sanitize import check_environment_name
 from orange_core.papers.templates import Front
 from orange_core.papers.texscan import code_view, control_words, group_end, skip_space
 
-__all__ = ["Mapped", "Sample", "convert", "in_use", "read_sample", "sample_lines", "switches", "view"]
+__all__ = ["Mapped", "Sample", "class_values", "convert", "in_use", "read_sample", "sample_lines", "switches", "view"]
 
 _WORD = re.compile(r"\\([A-Za-z@]+)")
 _TITLE = re.compile(r"(?i)(?:icml|c|cn|zh|ch)?title")
@@ -55,6 +55,7 @@ WRAPPERS = frozenset({"frontmatter", "@twocolumnfalse", "multicols", "CJK", "CJK
 #: Commands whose argument holds the title block.
 _HOLDERS = frozenset({"twocolumn", "IEEEtitleabstractindextext"})
 _HEADINGS = frozenset({"section", "chapter", "part", "bibliography", "printbibliography", "appendix", "IEEEraisesectionheading"})
+_DEFINES = r"\\(?:def|gdef|(?:re)?newcommand\*?|DeclareRobustCommand\*?)\s*\{?\s*\\"
 _LENGTH = re.compile(r"\s*-?[\d.]*\s*(?:pt|in|cm|mm|em|ex|bp|pc|sp|\\[A-Za-z]+)(?:\s*(?:plus|minus)\s*[\d.]+\s*[a-z]+)*")
 _DEFINE = frozenset("newcommand renewcommand providecommand DeclareRobustCommand DeclareMathOperator def gdef edef xdef let newif".split())
 #: Commands of the preamble whose arguments are not the title block.
@@ -287,7 +288,8 @@ class _Mapper:
             if f.title is not None:
                 return ""
             f.title = name
-            return f"\\{name}" + ("@@ORANGE_TITLE_OPTION@@" if args[0].bracket == "[" else "") + "{@@ORANGE_TITLE@@}"
+            short = args[0].bracket == "[" and "=" not in args[0].text  # not “mode = title” (Elsevier's cas classes)
+            return f"\\{name}" + ("@@ORANGE_TITLE_OPTION@@" if short else "") + "{@@ORANGE_TITLE@@}"
         if (running := self.running(name, text, f"\\{name}{{")) is not None:
             return running
         if _SECOND.fullmatch(name) and not _ABSTRACT.fullmatch(name):
@@ -623,8 +625,6 @@ def convert(
         note("no_place_for_keywords")
     if f.second:
         note("english_title_abstract" if chinese else "second_abstract_empty", f.second)
-    if asked := _asked_for(mapper, text):
-        note("after_first_heading", asked)
     if "\\ccsdesc" in f.made_up:
         note("ccs_concepts")
     if f.made_up:
@@ -633,6 +633,8 @@ def convert(
         note("left_out", f.left_out)
     of_tex_live = installed(document_class + ".cls") if document_class not in styles else None
     printed = [view(t) for t in (*used.values(), of_tex_live or "")]
+    if asked := _asked_for(mapper, text, printed):
+        note("after_first_heading", asked)
     bibliography = _reference_style(text, code, printed)
     if bibliography is None:
         of_class = _STYLE_OF_CLASS.get(document_class, document_class)
@@ -693,13 +695,35 @@ def _reference_style(text: str, code: str, printed: list[str]) -> str | None:
     return found[1].rpartition("/")[2].removesuffix(".bst") if found is not None else None
 
 
-def _asked_for(mapper: _Mapper, text: str) -> list[str]:
-    """Parts behind the first heading of the sample that the venue may want in every paper."""
+def _asked_for(mapper: _Mapper, text: str, printed: list[str]) -> list[str]:
+    """Parts behind the first heading of the sample that the venue may want in every paper. ``printed``: the class and
+    style files, which may hold the words of a heading (``\\discintname`` in LNCS)."""
+
+    def words(heading: str) -> str:
+        command = re.fullmatch(r"\s*\\([A-Za-z@]+)\s*", heading)
+        name = re.compile(_DEFINES + (command[1] if command else "") + r"\s*\}?\s*\{([^{}]*)\}")
+        found = next((m for source in printed if (m := name.search(source))), None) if command else None
+        return " ".join((found[1] if found else heading).split()).rstrip(".")[:60]
+
     rest = mapper.code[mapper.after :]
-    found = [" ".join(m[1].split())[:60] for m in re.finditer(r"\\(?:chapter|(?:sub)*section|paragraph)\*?\s*\{([^{}]*)\}", rest)]
+    found = [words(m[1]) for m in re.finditer(r"\\(?:chapter|(?:sub)*section|paragraph)\*?\s*\{([^{}]*)\}", rest)]
     found += [m[1].strip() for m in re.finditer(r"\\begin\s*\{([^{}]+)\}", mapper.code)]
     found += [(m[1] or m[2]).strip() for m in _INPUT.finditer(view(text))]
     return [name for name in found if _ASKED_FOR.search(name)]
+
+
+def class_values(main: str, classes: Iterable[str], shown: Callable[[str], bool]) -> list[str]:
+    """``\\acmConference (Conference'17 / July 2017)``: made-up values that a class gives itself where ``main.tex`` says
+    nothing and whose words are in the PDF (``shown``). ``classes``: the text of the class and style files."""
+    said = set(_WORD.findall(view(main)))
+    found: dict[str, str] = {}
+    for code in map(view, classes):
+        for m in re.finditer(r"(?m)^[ \t]*\\([A-Za-z]+)(?=[ \t]*[\[{])", code):
+            if m[1] in _MADE_UP - said and m[1] not in found:
+                values = dict.fromkeys(" ".join(group.text.split()) for group in _arguments(code, m.end())[1])
+                if values := [v for v in values if "\\" not in v and shown(v)]:
+                    found[m[1]] = f"\\{m[1]} ({' / '.join(values)})"
+    return list(found.values())
 
 
 def _stage(options: str | None) -> bool:
@@ -714,7 +738,7 @@ def switches(main: str, styles: Mapping[str, str]) -> list[str]:
     defined = {
         m[1]
         for style in used.values()
-        for m in re.finditer(r"\\(?:def|gdef|(?:re)?newcommand\*?|DeclareRobustCommand\*?)\s*\{?\s*\\([A-Za-z]+)", view(style))
+        for m in re.finditer(_DEFINES + r"([A-Za-z]+)", view(style))
     }
     found = []
     for number, line in enumerate(main.partition("\\begin{document}")[0].splitlines(), 1):

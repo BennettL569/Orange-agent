@@ -305,6 +305,9 @@ def ai_author_reason(name: str) -> str | None:
     return None
 
 
+_MAIL_RE = re.compile(r"[<(（]?\s*([^\s<>()（）,，;；]+@[^\s<>()（）,，;；]+)\s*[>)）]?")
+
+
 class PaperAuthor(BaseModel):
     """A human author as the user gives it. The data stays on this computer (it is typeset into the
     PDF only); it is never part of a network request."""
@@ -316,6 +319,23 @@ class PaperAuthor(BaseModel):
     email: str | None = Field(default=None, max_length=254)
     orcid: str | None = None
     corresponding: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _taken_apart(cls, data: Any) -> Any:
+        """``Ada Lovelace <ada@example.org> (Example University)`` in ``name``: an address is no part of a name, and a
+        template prints each where its class wants it. What has a key of its own stays."""
+        name = data.get("name") if isinstance(data, dict) else None
+        found = _MAIL_RE.search(name) if isinstance(name, str) else None
+        if found is None:
+            return data
+        before, behind = name[: found.start()].strip(" ,，;；"), name[found.end() :].strip(" ,，;；)）")
+        after = behind.lstrip("(（ ")
+        several = "@" in after or re.match(r"and\b|[&和与、]", after) or (after == behind and ai_author_reason(after))
+        if several or not (before or after):  # the whole entry is checked and searched for as a name
+            return data
+        given = {"name": before or after, "email": data.get("email") or found[1]}
+        return {**data, **given, **({"affiliation": data.get("affiliation") or after} if before and after else {})}
 
     @field_validator("name")
     @classmethod

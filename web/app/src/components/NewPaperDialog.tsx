@@ -9,6 +9,7 @@ import { RunPicker, citableRuns } from './RunPicker';
 import { useToast } from './Toasts';
 import { Dialog, Field, TONE_CLASSES, useErrorText } from './ui';
 import { useVenueName } from './venueNames';
+import { VenueNotListed } from './VenueNotListed';
 
 export const PAPER_TYPES: PaperType[] = ['empirical', 'survey', 'theory', 'position'];
 const LANGUAGES = ['en', 'zh-CN'] as const;
@@ -171,7 +172,15 @@ export function NewPaperDialog({
             </select>
           </Field>
         </div>
-        <Field label={t('web.paper.new.venue')} htmlFor={ids.venue} hint={t('web.paper.new.venue_hint')}>
+        <Field
+          label={t('web.paper.new.venue')}
+          htmlFor={ids.venue}
+          hint={
+            <>
+              {t('web.paper.new.venue_hint')} <VenueNotListed ws={ws} />
+            </>
+          }
+        >
           <select id={ids.venue} className="input" value={chosenVenue} onChange={(e) => setVenue(e.target.value)}>
             <option value="">{t('web.paper.new.venue_none')}</option>
             {targets.map((x) => (

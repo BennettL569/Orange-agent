@@ -6,6 +6,7 @@ from __future__ import annotations
 import itertools
 
 import pytest
+from orange_core.i18n import error_message
 from orange_core.papers.states import (
     USER_ACTIONS,
     InvalidPaperTransition,
@@ -52,18 +53,29 @@ EXPECTED: dict[tuple[PaperStatus, PaperAction], PaperStatus] = {
 }
 
 
+#: Every check passes and the paper still cannot be marked: what comes first.
+FIRST = {S.DRAFT: "outline_first", S.OUTLINE_PENDING: "outline_first", S.OUTLINE_CONFIRMED: "build_first", S.DRAFTING: "build_first"}
+
+
 @pytest.mark.parametrize(("status", "action"), list(itertools.product(S, A)))
 def test_every_pair(status: PaperStatus, action: PaperAction) -> None:
     expected = EXPECTED.get((status, action))
     if expected is None:
         with pytest.raises(InvalidPaperTransition) as info:
             plan_transition(status, action, gates_passed=True)
-        assert info.value.details == {"status": status.value, "action": action.value, "reason": "not_allowed"}
+        reason = FIRST.get(status, "not_allowed") if action is A.MARK_SUBMITTABLE else "not_allowed"
+        assert info.value.details == {"status": status.value, "action": action.value, "reason": reason}
         assert action not in allowed_actions(status)
         return
     step = plan_transition(status, action, gates_passed=True)
     assert step.to_status is expected and step.from_status is status
     assert action in allowed_actions(status)
+
+
+def test_the_refusal_says_what_comes_first() -> None:
+    for status, reason in FIRST.items():
+        words = {"outline_first": "请先确认大纲，再编译一次 PDF", "build_first": "请先编译一次 PDF"}[reason]
+        assert words in error_message("papers.invalid_transition", "zh-CN", status=status.value, reason=reason)
 
 
 def test_context_checks() -> None:

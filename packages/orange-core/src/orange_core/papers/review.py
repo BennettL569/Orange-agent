@@ -180,23 +180,39 @@ class QuoteIndex:
         return owner[at] if at >= 0 else None
 
 
+# An accent that TeX sets as a character of its own (``J¨org`` in the text of a PDF with OT1 fonts), and letters that
+# Unicode does not take apart (Øystein, Łukasz).
+_LOOSE = {ord(c): None for c in "`´¨ˆ˜¯˘˙¸˚ˇ"} | dict(zip(map(ord, "ıøØłŁđĐ"), "ioolldd", strict=True)) | {ord(c): "ae" for c in "æÆ"}
+
+
+def fold(text: str) -> str:
+    """Without case, accents, ligatures and typographic forms."""
+    bare = unicodedata.normalize("NFD", _norm(text.translate(_LOOSE)))
+    return unicodedata.normalize("NFC", "".join(c for c in bare if unicodedata.category(c) != "Mn"))
+
+
+# A PDF has no space between a name or a place and its mark: “Ada Lovelace1,∗”, “Charles Babbageb”, “aTrial University”.
+_HEAD = r"(?<![a-z0-9][a-z])(?<![i-z])"
+_TAIL = r"(?![i-z]|[a-h][a-z0-9])"
+
+
 def personal_lines(lines: Sequence[str], tokens: Iterable[str]) -> set[int]:
     """The (0-based) indexes of ``lines`` that carry one of ``tokens`` (an author's name, e-mail, ORCID or
     affiliation from paper.toml), also when a token is broken across lines or hyphenated at a line end.
-    White space, case, ligatures and typographic characters do not matter; a token that starts or ends
-    with a letter or digit must start or end at a word boundary there."""
+    White space, case, accents, ligatures and typographic characters do not matter; a token that starts or ends
+    with a letter or digit must start or end at a word boundary there, or at the mark of an affiliation: digits, or
+    one letter from a to h."""
     patterns = []
     for token in tokens:
-        words = " ".join(_norm(str(token or "")).split()).split(" ")
-        if len("".join(words)) < 2:
+        word = "".join(fold(str(token or "")).split())
+        if len(word) < 2:
             continue
-        body = r"\s*".join(re.escape(w) for w in words)
-        head = r"(?<![a-z0-9])" if words[0][:1].isascii() and words[0][:1].isalnum() else ""
-        tail = r"(?![a-z0-9])" if words[-1][-1:].isascii() and words[-1][-1:].isalnum() else ""
-        patterns.append(re.compile(head + body + tail))
+        head = _HEAD if word[0].isascii() and word[0].isalnum() else ""
+        tail = _TAIL if word[-1].isascii() and word[-1].isalnum() else ""
+        patterns.append(re.compile(head + r"\s*".join(map(re.escape, word)) + tail))
     if not patterns:
         return set()
-    norms = [" ".join(_norm(line).split()) for line in lines]
+    norms = [" ".join(fold(line).split()) for line in lines]
     hits: set[int] = set()
     for hyphenation in (False, True):
         chars: list[str] = []

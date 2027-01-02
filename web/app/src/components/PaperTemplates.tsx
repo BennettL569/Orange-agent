@@ -8,6 +8,7 @@ import { issueText, joined, noteText, where } from '../lib/paperText';
 import { readTemplateFolder, readTemplateZip, type TemplateProblem, type TemplateSource } from '../lib/templateFiles';
 import { useClient } from '../services';
 import { useToast } from './Toasts';
+import { VenueNotListed } from './VenueNotListed';
 import { Badge, Dialog, ErrorState, Field, Loading, NotCurrentNotice, TONE_CLASSES, useErrorText } from './ui';
 
 /** The LaTeX templates of this computer and the project (WRITING.md §5a): what is there, what Orange found in one. */
@@ -129,7 +130,7 @@ export function TemplateReport({ ws, id }: { ws: string; id: string }) {
   const parts = (names: string[] = []) => joined(tr, names.map((x) => t(`papers.template.part.${x}`)));
   const unused = report.unused ?? [];
   return (
-    <div className="grid min-w-0 gap-2 text-sm" data-testid="template-report">
+    <div className="grid min-w-0 grid-cols-1 gap-2 text-sm" data-testid="template-report">
       <p className={`rounded border px-2 py-1 font-semibold ${TONE_CLASSES[ready ? 'success' : 'danger']}`}>
         {ready ? t('papers.template.ok', { pages: trial.pages ?? 0, columns: String(trial.columns ?? 1) }) : t(`papers.template.state.${template.state}`)}
       </p>
@@ -369,7 +370,7 @@ export function AddTemplateDialog({ ws, venue: proposed = '', paper, onClose }: 
             {t(`errors.papers.${problem.code}`, problem.values)}
           </p>
         )}
-        <Field label={t('web.templates.venue')} htmlFor={ids.venue}>
+        <Field label={t('web.templates.venue')} htmlFor={ids.venue} hint={<VenueNotListed ws={ws} />}>
           <select id={ids.venue} className="input" value={venue} onChange={(e) => setVenue(e.target.value)}>
             <option value="">{t('web.paper.new.venue_none')}</option>
             {venue && !profiles.some((p) => p.id === venue) && <option value={venue}>{venue}</option>}
@@ -428,7 +429,7 @@ export function AddTemplateDialog({ ws, venue: proposed = '', paper, onClose }: 
             <p>{errorText(add.error)}</p>
             {mine && (
               <button type="button" className="btn btn-sm mt-2" onClick={() => send(true)}>
-                {t('web.templates.replace')}
+                {t('web.templates.replace', { name: String(isApiError(add.error) ? add.error.details.name : '') })}
               </button>
             )}
           </div>

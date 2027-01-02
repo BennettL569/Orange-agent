@@ -65,6 +65,7 @@ from orange_core.explore.services import ExploreServices
 from orange_core.i18n import t
 from orange_core.jobs import JobCancelled, JobContext, JobPaused, JobState
 from orange_core.literature.library import Library
+from orange_core.papers import anonymity
 from orange_core.papers import files as paper_files
 from orange_core.papers import review as rv
 from orange_core.papers import review_panel as rp
@@ -347,10 +348,22 @@ def author_tokens(toml: Any) -> list[str]:
     """What identifies the paper's authors (paper.toml): names, e-mail addresses, ORCIDs, affiliations."""
     out: list[str] = []
     for author in getattr(toml, "authors", None) or []:
-        for value in (author.name, author.email, author.orcid, author.affiliation):
+        for value in (author.name, *anonymity.whole_names(author.name), author.email, author.orcid, author.affiliation):
             if value and str(value).strip():
                 out.append(str(value))
     return out
+
+
+def printed_tokens(toml: Any) -> list[str]:
+    """:func:`author_tokens` as a PDF shows them: also the short names of the page heads, and the parts of an affiliation
+    (the line of a long one is cut at the edge of the page)."""
+    from orange_core.papers.build import short_authors
+
+    places = [part.strip() for author in toml.authors for part in re.split(r"[,;，；]", author.affiliation or "")]
+    return [
+        *author_tokens(toml), short_authors(toml.authors, toml.paper_language),
+        *(part for part in places if len(part) >= (12 if part.isascii() else 5)),
+    ]  # fmt: skip
 
 
 def _r_visible(s: ExploreServices, st: dict[str, Any]) -> dict[str, Any]:
@@ -361,7 +374,7 @@ def _r_visible(s: ExploreServices, st: dict[str, Any]) -> dict[str, Any]:
     visible = extract_visible_text(papers.pdf_bytes(paper.id))  # the bytes whose hash was checked
     lines = visible.lines()
     # the authors' personal data never goes to a model (the title block typesets it)
-    personal = rv.personal_lines([line for _p, line in lines], author_tokens(papers.read_toml(paper.id, sync=False)))
+    personal = rv.personal_lines([line for _p, line in lines], printed_tokens(papers.read_toml(paper.id, sync=False)))
     lines = [(p, rv.AUTHOR_BLOCK if k in personal else line) for k, (p, line) in enumerate(lines)]
     numbered = number_lines(lines)
     return {

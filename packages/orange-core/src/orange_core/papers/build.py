@@ -326,15 +326,15 @@ def _anonymous(language: str) -> list[PaperAuthor]:
     return [PaperAuthor(name=t("papers.tex.anonymous", language))]
 
 
-def _short_authors(authors: Sequence[PaperAuthor], language: str) -> str:
+def short_authors(authors: Sequence[PaperAuthor], language: str) -> str:
     """The authors for the page head: ``A. Lovelace and C. Babbage``, from three on ``A. Lovelace et al.``"""
 
     def short(author: PaperAuthor) -> str:
         *given, family = author.name.split()
         if CJK_RE.search(author.name):
-            return escape_latex(author.name)
+            return author.name
         first = ("-".join(part[0] + "." for part in g.split("-") if part) if g[0].isupper() else g for g in given)
-        return escape_latex(" ".join([*first, family]))
+        return " ".join([*first, family])
 
     names = [short(a) for a in authors]
     if len(names) < 2:
@@ -351,7 +351,7 @@ def _running_tex(toml: PaperToml, front: Front, authors: Sequence[PaperAuthor]) 
         # without the command Elsevier's cas classes print “Short Title of the Article”
         lines.append(front.short_title + escape_latex(toml.format.short_title or "") + "}")
     if front.short_authors and (authors or front.authors == "cas"):  # which else prints “First Author et al.”
-        lines.append(front.short_authors + _short_authors(authors, toml.paper_language) + "}")
+        lines.append(front.short_authors + escape_latex(short_authors(authors, toml.paper_language)) + "}")
     return "\n".join(lines)
 
 

@@ -115,9 +115,9 @@ REPORT_FILE = "import.json"
 #: Of the trial. A file of the publisher never has this name (``templatestore._RESERVED``).
 SAMPLE_PDF = "orange-sample.pdf"
 #: Notes of an import that stay true for every paper with the template: places that Orange does not fill, and words of
-#: the sample that it prints.
+#: the sample or the class that it prints.
 OPEN_PLACES = frozenset(
-    {"sample_lines", "authors_not_mapped", "second_abstract_empty", "english_title_abstract", "after_first_heading", "ccs_concepts"}
+    {"class_values", "sample_lines", "authors_not_mapped", "second_abstract_empty", "english_title_abstract", "after_first_heading", "ccs_concepts"}
 )
 DEFAULT_TEMPLATES = {"en": "article-en", "zh-CN": "article-zh-cn"}
 MARKERS = (
@@ -434,9 +434,14 @@ class Template:
 
     @property
     def open_places(self) -> list[dict[str, Any]]:
-        """The notes of the import that hold for every paper: ``[{code, items}]``."""
-        notes = (self.report or {}).get("notes")
-        return [n for n in notes if isinstance(n, dict) and n.get("code") in OPEN_PLACES] if isinstance(notes, list) else []
+        """The notes of the import that hold for every paper: ``[{code, items, main}]``."""
+        return [n for n in self.notes if n.get("code") in OPEN_PLACES]
+
+    @property
+    def notes(self) -> list[dict[str, Any]]:
+        """The notes of the import, each with ``main``, the file in which the user changes what they name."""
+        notes, main = (self.report or {}).get("notes"), str(self.root / self.spec.main)
+        return [{**n, "main": main} for n in notes if isinstance(n, dict)] if isinstance(notes, list) else []
 
 
 def template_roots(ws: Workspace | None) -> list[tuple[Literal["project", "user", "builtin"], Path]]:

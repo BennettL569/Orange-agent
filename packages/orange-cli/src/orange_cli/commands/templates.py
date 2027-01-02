@@ -191,6 +191,12 @@ def template_update(
         raise typer.Exit(1)
 
 
+def _named(template: dict[str, Any], template_id: str) -> str:
+    """The id of a template with a Chinese name says nothing to the user."""
+    name = render.s(template.get("name") or template_id)
+    return name if name == template_id else f"{name} ({template_id})"
+
+
 @template_app.command("remove", cls=LocalizedCommand)
 @cli_command
 def template_remove(
@@ -202,7 +208,7 @@ def template_remove(
     found = next((r for r in state.ws_call(state.client().paper_templates) if r.get("id") == template_id), {"layer": "user"})
     papers = ", ".join(found.get("papers") or []) if found.get("layer") == "user" else ""
     if found.get("layer") == "user" or found.get("hides_user_template"):  # any other one the server refuses
-        confirm(state, msg("papers.template.confirm_remove", id=template_id, papers=papers or "none"), yes=yes)
+        confirm(state, msg("papers.template.confirm_remove", id=_named(found, template_id), papers=papers or "none"), yes=yes)
     result = state.ws_call(state.client().remove_paper_template, template_id)
 
     def show() -> None:

@@ -7,7 +7,7 @@ import { useReadOnly } from '../api/useReadOnly';
 import { formatIssueText, formatSentence, noteText, where } from '../lib/paperText';
 import { PaperFormatDialog } from './PaperFormatDialog';
 import { NamesLine, PlaceList } from './PaperNames';
-import { AddTemplateDialog } from './PaperTemplates';
+import { AddTemplateDialog, TemplateReport } from './PaperTemplates';
 import { Section, TONE_CLASSES, useErrorText } from './ui';
 
 const SHOWN = 5;
@@ -25,6 +25,8 @@ export function PaperFormat({ ws, paper, canChange }: { ws: string; paper: Paper
   const format = paper.format;
   const { pages, issues = [], unchecked = [], more = 0, places = [], more_places: morePlaces = 0 } = format ?? {};
   const names = paper.author_names ?? format?.author_names;
+  // the user's own template: what is wrong, where to correct it, and “Try again”
+  const broken = format?.verdict === 'template_not_ready' && format.template_layer === 'user' ? format.template : null;
   const searched = Boolean(names?.case.startsWith('omitted'));
   const shown = all ? issues : issues.slice(0, SHOWN);
   const venue = format?.venue?.name ?? '';
@@ -64,6 +66,7 @@ export function PaperFormat({ ws, paper, canChange }: { ws: string; paper: Paper
             </p>
           </>
         )}
+        {broken && <TemplateReport ws={ws} id={broken} />}
         {names && <NamesLine names={names} />}
         <div className="flex flex-wrap items-center gap-2">
           {format?.verdict === 'template_not_linked' && format.template_layer === 'user' && open('link', t('web.paper.format.link', { venue }))}
@@ -80,7 +83,7 @@ export function PaperFormat({ ws, paper, canChange }: { ws: string; paper: Paper
             </a>
           )}
         </div>
-        {(format?.open_places ?? []).map((note) => (
+        {(broken ? [] : (format?.open_places ?? [])).map((note) => (
           <p key={note.code} className={`break-words rounded border px-2 py-1 text-xs ${TONE_CLASSES.warning}`}>
             {noteText(tr, note)}
           </p>

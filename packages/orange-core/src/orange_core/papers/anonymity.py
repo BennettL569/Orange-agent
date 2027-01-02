@@ -14,7 +14,7 @@
 Two Chinese characters (方程), or one Latin word, are often no name: all places of such a word are one place, so the
 user says once that it is a word.
 
-Not found, and said so in the guides: a family name alone ("Lovelace showed"), a name inside a pixel picture,
+Not found, and said so in the guides: a family name alone ("Lovelace showed") or without its "van der", a name inside a pixel picture,
 another spelling of the name (李伟 as Wei Li) and sentences such as "our earlier work [3]".
 """
 
@@ -31,19 +31,20 @@ from collections import Counter
 from collections.abc import Container, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import cached_property
+from itertools import takewhile
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
 from orange_core.literature.bibtex import unescape_latex
 from orange_core.papers.cjk import CJK_RE
 from orange_core.papers.model import NamePlace, PaperAuthor
-from orange_core.papers.review import _norm
+from orange_core.papers.review import fold as _fold
 from orange_core.papers.texscan import code_view, control_words, printed_text, read_group, regions, skip_space
 
 if TYPE_CHECKING:
     from orange_core.papers.build import Prepared
 
-__all__ = ["BLOCKING", "Names", "Person", "SourceText", "check", "thanks"]
+__all__ = ["BLOCKING", "Names", "Person", "SourceText", "check", "thanks", "whole_names"]
 
 #: Places that keep a paper from being ready to submit, in the order in which they are shown; the others are hints.
 BLOCKING = ("name_in_text", "email_in_text", "orcid_in_text", "name_on_page", "name_in_metadata", "name_alone")
@@ -69,17 +70,6 @@ def thanks(section: str) -> bool:
 
 
 # ---- texts as they are searched
-
-# An accent that TeX sets as a character of its own (``J¨org`` in the text of a PDF with OT1 fonts), and letters that
-# Unicode does not take apart (Øystein, Łukasz).
-_LOOSE = {ord(c): None for c in "`´¨ˆ˜¯˘˙¸˚ˇ"} | dict(zip(map(ord, "ıøØłŁđĐ"), "ioolldd", strict=True)) | {ord(c): "ae" for c in "æÆ"}
-
-
-def _fold(text: str) -> str:
-    """Without case, accents, ligatures and typographic forms."""
-    bare = unicodedata.normalize("NFD", _norm(text.translate(_LOOSE)))
-    return unicodedata.normalize("NFC", "".join(c for c in bare if unicodedata.category(c) != "Mn"))
-
 
 def _squash(text: str) -> str:
     return "".join(c for c in text if c.isalnum())
@@ -181,6 +171,7 @@ class Hit:
 
 _TITLES = frozenset({"dr", "prof", "professor", "mr", "mrs", "ms"})
 _SUFFIXES = frozenset({"jr", "sr", "ii", "iii", "iv", "phd", "md", "msc", "bsc", "dphil", "mba", "esq"})
+_PARTICLES = frozenset("van der den de la von zu zum zur del della di da do dos das du ter ten te le".split())
 _BETWEEN = r"(?:\s+|(?<=\.)\s*)"  # two words of a name; "A.B. Lovelace" has no space
 _BESIDE = ("作者", "与", "和", "及")
 
@@ -216,8 +207,43 @@ def _given(word: str) -> str:
     return f"(?:{_word(word)}|" + r"[\s-]*".join(re.escape(part[0]) + r"\." for part in word.split("-") if part) + ")"
 
 
+def _forms(given: Sequence[str], family: Sequence[str]) -> str:
+    """The pattern of a name in Latin letters (:func:`_parts`) in the usual orders."""
+    last = r"\s+".join(map(_word, family))
+    if not given:
+        return rf"(?<![a-z0-9]){last}(?![a-z])"
+    first = "".join(_given(w) if not i else f"(?:{_BETWEEN}{_given(w)})?" for i, w in enumerate(given))
+    if len(given) > 1 and len(given[0].rstrip(".")) == 1:  # "J. Robert Oppenheimer" as Robert Oppenheimer
+        first = f"(?:{first}|{_word(given[1])})"
+    first += rf"(?:{_BETWEEN}[a-z]\.)?"  # "Ada B. Lovelace"
+    alone = r"(?<!\b[a-z]\.\s)"  # not across two people: "F. Li, Y. Wu"
+    forms = [f"{first}{_BETWEEN}{last}", f"{alone}{last},?\\s+{first}"]
+    lead = list(takewhile(_PARTICLES.__contains__, family[:-1]))
+    if lead:  # "Berg, J. van der"
+        rest = r"\s+".join(map(_word, family[len(lead) :]))
+        forms.append(f"{alone}{rest},?\\s+{first}\\s+" + r"\s+".join(lead))
+    return rf"(?<![a-z0-9])(?:{'|'.join(forms)})(?![a-z])"
+
+
 def _apart(char: str) -> bool:
     return not char or char.isspace() or unicodedata.category(char)[0] in "PZS"
+
+
+def _latin(name: str) -> tuple[list[str], list[str]]:
+    words = CJK_RE.sub(" ", name)
+    return _parts(words) if _letters(words) else ([], [])
+
+
+def whole_names(name: str) -> list[str]:
+    """The parts of an entry that may each be a whole name: both of "Ada Lovelace, Example University" and of
+    "李雷，某某大学", none of "Lovelace, Ada"."""
+    parts = [part.strip() for part in re.split(r"[,，;；、&]|\band\b", name)]
+
+    def whole(part: str) -> bool:
+        latin = _latin(part)
+        return len(CJK_RE.findall(part)) > 1 or (not part[:1].islower() and all(len(_letters("".join(words))) > 1 for words in latin))
+
+    return [part for part in parts if whole(part)] if len(parts) > 1 else []
 
 
 class Person:
@@ -228,29 +254,21 @@ class Person:
         # without what stands in brackets: "Robert (Bob) Smith", "李伟（通讯作者）"; but "Li Wei (李伟)"
         plain = re.sub(r"\([^)]*\)", " ", name)
         self.chinese = _fold("".join(CJK_RE.findall(plain) or CJK_RE.findall(name)))
-        latin = CJK_RE.sub(" ", plain)
-        given, family = _parts(latin) if _letters(latin) else ([], [])
+        given, family = _latin(plain)
         self.number = number
         self.name = self.chinese or " ".join([*given, *family])
         self.one_word = bool(family) and not given
-        self.plain = {p for p in (_squash(_fold(name)), _squash("".join([*given, *family])), self.chinese) if len(p) > 1}
-        patterns: list[tuple[str, str]] = []
-        if len(self.chinese) > 1:
-            patterns.append(("name", r"[\s·•]*".join(map(re.escape, self.chinese))))
-        if family:
-            last = r"\s+".join(map(_word, family))
-            first = "".join(_given(w) if not i else f"(?:{_BETWEEN}{_given(w)})?" for i, w in enumerate(given))
-            if len(given) > 1 and len(given[0].rstrip(".")) == 1:  # "J. Robert Oppenheimer" as Robert Oppenheimer
-                first = f"(?:{first}|{_word(given[1])})"
-            first += rf"(?:{_BETWEEN}[a-z]\.)?"  # "Ada B. Lovelace"
-            # not across two people: "F. Li, Y. Wu"
-            whole = f"(?:{first}{_BETWEEN}{last}|(?<!\\b[a-z]\\.\\s){last},?\\s+{first})" if given else last
-            patterns.append(("name", rf"(?<![a-z0-9]){whole}(?![a-z])"))
+        parts = whole_names(plain)
+        chinese = [self.chinese, *(_fold("".join(CJK_RE.findall(part))) for part in parts)]
+        latin = [(given, family), *map(_latin, parts)]
+        self.plain = {p for p in (_squash(_fold(name)), *chinese, *(_squash("".join([*g, *f])) for g, f in latin)) if len(p) > 1}
+        patterns = [("name", r"[\s·•]*".join(map(re.escape, c))) for c in chinese if len(c) > 1]
+        patterns += [("name", _forms(g, f)) for g, f in latin if f]
         if author.email:
             patterns.append(("email", r"(?<![\w.+-])" + re.escape(_fold(author.email)) + r"(?![\w-])"))
         if author.orcid:
             patterns.append(("orcid", r"[\s-]*".join(_fold(author.orcid).split("-"))))
-        self._patterns = [(kind, re.compile(pattern)) for kind, pattern in patterns]
+        self._patterns = [(kind, re.compile(pattern)) for kind, pattern in dict.fromkeys(patterns)]
 
     def hits(self, text: str) -> list[Hit]:
         """Where ``text`` (folded) names the author; a name that is part of the e-mail address does not count twice."""
@@ -264,7 +282,7 @@ class Person:
         sure, word = True, False
         if kind == "name" and CJK_RE.match(match[0]):
             before, after = text[max(0, match.start() - 2) : match.start()], text[match.end() : match.end() + 2]
-            word = len(self.chinese) == 2
+            word = len(_letters(match[0])) == 2
             sure = not word or ((_apart(before[-1:]) or before.endswith(_BESIDE)) and (_apart(after[:1]) or after.startswith(_BESIDE)))
         elif kind == "name":
             sure, word = not self.one_word, self.one_word
@@ -513,27 +531,63 @@ def _links(pdf: bytes) -> Iterator[tuple[int, str]]:
                 yield number, str(uri)
 
 
-def _properties(prepared: Prepared, pdf: bytes) -> Iterator[tuple[str | None, str]]:
-    """``(figure, text)`` of what the PDF and the figures in it say about themselves. pdfTeX copies the properties of a
-    PDF figure and writes the name of its file, and every engine keeps the head of a JPEG picture (camera, author,
-    comment; Windows writes them as UTF-16)."""
+#: What a PDF says beside its pages: of itself, its pages and its pictures (``/Metadata``), of the program that drew a
+#: figure (``/PieceInfo``, Illustrator), of a figure that pdfTeX took in.
+_BESIDE_THE_PAGES = frozenset({"/Info", "/Metadata", "/PieceInfo", "/PTEX.InfoDict", "/PTEX.FileName"})
+_MAX_HIDDEN = 1_000_000
+
+
+def _hidden(data: bytes) -> Iterator[str]:
+    """The texts at :data:`_BESIDE_THE_PAGES`, wherever they stand in the PDF, and the names of its layers."""
     from pypdf import PdfReader
+    from pypdf.generic import (
+        ArrayObject,
+        ByteStringObject,
+        DictionaryObject,
+        IndirectObject,
+        StreamObject,
+        TextStringObject,
+    )
 
-    def of(data: bytes) -> Iterator[str]:
-        reader = PdfReader(io.BytesIO(data))
-        yield from (str(value) for value in (reader.metadata or {}).values())
-        meta = reader.root_object.get("/Metadata")
-        if meta is not None:
-            yield re.sub(r"<[^>]*>", " ", meta.get_object().get_data().decode("utf-8", "replace"))
+    trailer = PdfReader(io.BytesIO(data)).trailer
+    todo: list[tuple[Any, bool]] = [(trailer.raw_get(key), key == "/Info") for key in ("/Root", "/Info") if key in trailer]
+    seen: set[tuple[int, bool]] = set()
+    while todo:
+        value, hidden = todo.pop()
+        if isinstance(value, IndirectObject):
+            if (value.idnum, hidden) in seen:
+                continue
+            seen.add((value.idnum, hidden))
+            value = value.get_object()
+        if isinstance(value, DictionaryObject):
+            layer = value.get("/Type") == "/OCG"
+            todo += [(child, hidden or key in _BESIDE_THE_PAGES or (layer and key == "/Name")) for key, child in value.items()]
+            if hidden and isinstance(value, StreamObject):
+                with contextlib.suppress(Exception):  # private data in a form of its own
+                    yield value.get_data()[:_MAX_HIDDEN].decode("utf-8", "replace")
+        elif isinstance(value, ArrayObject):
+            todo += [(child, hidden) for child in value]
+        elif hidden and isinstance(value, TextStringObject | ByteStringObject):
+            yield value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value)
 
-    for value in of(pdf):
-        yield None, value
+
+def _properties(prepared: Prepared, pdf: bytes) -> Iterator[tuple[str | None, str]]:
+    """``(figure, text)`` of what the PDF and the figures in it say about themselves: what TeX took over of a figure, not
+    what only its file holds. Every engine keeps the head of a JPEG picture (camera, author, comment; Windows writes them
+    as UTF-16)."""
+    own: dict[str, Container[str]] = {}
     for written, data in prepared.figure_data.items():
-        file = f"{prepared.rel_dir}/{written}"
-        if written.lower().endswith(".pdf") and prepared.template.spec.engine == "pdflatex":
-            yield file, re.sub(r"[\W_]+", " ", written)
-            yield from ((file, value) for value in of(data))
-        elif written.lower().endswith((".jpg", ".jpeg")):
+        if written.lower().endswith(".pdf"):
+            with contextlib.suppress(Exception):  # then the place names the PDF, not the figure
+                own[written] = set(_hidden(data))
+    for value in dict.fromkeys(_hidden(pdf)):
+        figure = next((w for w, texts in own.items() if value in texts or value.endswith("/" + w)), None)
+        raw = value.encode("utf-8", "replace")
+        figure = figure or next((w for w, data in prepared.figure_data.items() if len(raw) > 99 and raw in data), None)  # the XMP of a PNG
+        text = re.sub(r"[\W_]+", " ", value) if value.startswith("./") else re.sub(r"<[^>]*>", " ", value)  # a file name
+        yield f"{prepared.rel_dir}/{figure}" if figure else None, text
+    for written, data in prepared.figure_data.items():
+        if written.lower().endswith((".jpg", ".jpeg")):
             head = data[: max(0, data.find(b"\xff\xda"))]  # the picture itself begins there
             for text in (head.decode("utf-8", "ignore"), head.decode("utf-16-le", "ignore"), head[1:].decode("utf-16-le", "ignore")):
-                yield file, re.sub(r"[^\w.,@ -]+", " ", text)
+                yield f"{prepared.rel_dir}/{written}", re.sub(r"[^\w.,@ -]+", " ", text)

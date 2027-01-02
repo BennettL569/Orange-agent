@@ -208,7 +208,8 @@ def joined(items: list[Any], more: int = 0) -> str:
 def note_text(note: dict[str, Any]) -> str:
     """One thing to look at in an official template (``papers.template.note.<code>``)."""
     items = [i for i in note.get("items") or [] if i]
-    return label(f"papers.template.note.{note.get('code')}", render.s(note.get("code")), items=joined(items[:8], len(items) - 8))
+    args = {"items": joined(items[:8], len(items) - 8), "main": render.s(note.get("main") or "main.tex")}
+    return label(f"papers.template.note.{note.get('code')}", render.s(note.get("code")), **args)
 
 
 def _gate_detail(gate: dict[str, Any], name: str) -> str:
@@ -639,6 +640,8 @@ def _print_format(state: CliState, view: Any) -> None:
         state.text(
             msg("papers.format.own_limit", limit=view.get("limit") or 0, venue=render.s(venue.get("name")), profile=profile)
         )
+    if view.get("verdict") == "template_not_ready" and view.get("template_layer") == "user":
+        state.text(msg("cli.paper.format.try_again", template=render.s(view.get("template"))), style="dim")
     if view.get("verdict") == "template_not_linked" and view.get("template_layer"):  # it is there
         by_hand = "papers.format.link_by_hand" if view["template_layer"] != "user" else "cli.paper.format.link"
         args = {"venue": render.s(venue.get("name")), "id": render.s(venue.get("id")), "template": render.s(view.get("template"))}
@@ -766,7 +769,7 @@ def paper_format(
         )
         if changes:
             saved = data.get("toml_file_sha256") != before
-            if names is not None:
+            if names is not None or venue is not None:  # a venue that reviews blind leaves the names out
                 _print_names(state, data.get("author_names"))
             state.text(msg(f"cli.paper.format.{'saved' if saved else 'unchanged'}", id=pid), style="green" if saved else None)
         elif view is None:

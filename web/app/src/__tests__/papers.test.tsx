@@ -330,7 +330,7 @@ describe('paper page: sections, build, checks', () => {
     expect(within(found).queryByRole('button')).toBeNull();
     withChart({ name: 'accuracy.pdf', state: 'scaled', width_mm: 76 });
     await queryClient.invalidateQueries();
-    await within(found).findByText(/write \[width=76mm\] instead of scale= or height=, and build again\.$/);
+    await within(found).findByText(/write \[width=\\linewidth\] instead of scale= or height=, and build again\.$/);
     expect(within(found).queryByRole('button')).toBeNull();
   });
 
@@ -581,7 +581,7 @@ describe('paper page: sections, build, checks', () => {
     paper.detail.author_names = { ...AUTHOR_NAMES, setting: 'print', venue: 'ICLR', blind: true, case: 'printed_blind' };
     paper.gates = [{ gate: 'names_printed', items: ['ICLR'] }];
     const { user, queryClient } = renderApp(wsPath('/papers/W0001'), { backend, locale: 'zh-CN' });
-    expect((await screen.findByTestId('author-names')).textContent).toBe('作者署名：已印出，但 ICLR 匿名评审');
+    expect((await screen.findByTestId('author-names')).textContent).toBe('作者署名：印出，但 ICLR 匿名评审');
     const row = await screen.findByTestId('gate-format');
     await waitFor(() => expect(row.textContent).toContain('ICLR 匿名评审，但作者署名设为印出'));
     await user.click(within(row).getByRole('button', { name: '说明理由并接受…' }));
@@ -593,7 +593,7 @@ describe('paper page: sections, build, checks', () => {
     await user.click(within(dialog).getByRole('button', { name: '写明理由并接受' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect((await screen.findByTestId('paper-timeline')).textContent).toContain('接受：印出作者署名');
-    await waitFor(() => expect(screen.getByTestId('author-names').textContent).toBe('作者署名：已印出，但 ICLR 匿名评审（已接受）'));
+    await waitFor(() => expect(screen.getByTestId('author-names').textContent).toBe('作者署名：印出，但 ICLR 匿名评审（已接受）'));
 
     paper.detail = { ...paper.detail, author_names: { ...AUTHOR_NAMES, case: 'hidden', switches: ['3: %\\conffinal'], main: '/t/conf/main.tex' } };
     await act(() => queryClient.invalidateQueries());
@@ -811,6 +811,21 @@ describe('paper page: references, AI use, self-check, checklist, timeline', () =
     await screen.findByTestId('submittable-note');
     expect(backend.state.papers[0]!.detail.status).toBe('submittable');
     expect(screen.getByRole('button', { name: 'Reopen for changes' })).toBeTruthy();
+  });
+
+  it.each([
+    ['draft', 'confirm its outline (“Outline” above) and build the PDF once more'],
+    ['drafting', 'Before the paper can be marked, build the PDF once more.'],
+  ] as const)('says what a %s still needs when every check passes', async (status, text) => {
+    const backend = createMockBackend();
+    const paper = backend.state.papers[0]!;
+    paper.gates = [];
+    paper.detail.status = status;
+    paper.detail.actions = paper.detail.actions.filter((a) => a !== 'mark_submittable');
+    renderApp(wsPath('/papers/W0001'), { backend });
+    const gates = await screen.findByRole('region', { name: 'Ready to submit?' });
+    expect((await within(gates).findByTestId('mark-first')).textContent).toContain(text);
+    expect((within(gates).getByRole('button', { name: 'Mark ready to submit' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('names what fails in the format, and shows nothing as passed that needs the missing template', async () => {
