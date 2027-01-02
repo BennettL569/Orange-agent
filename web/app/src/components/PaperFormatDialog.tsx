@@ -9,8 +9,9 @@ import { Dialog, Field, TONE_CLASSES, useErrorText } from './ui';
 export const PAGE_COUNTS: PageCount[] = ['main_text', 'with_references', 'all'];
 
 /**
- * Venue, template and page limit of a paper (`PUT …/papers/{pid}/format`). Only what was changed is sent, with
- * the hash of the paper.toml that was shown. `link`: opened to mark the template as the official one.
+ * Venue, template and page limit of a paper (`PUT …/papers/{pid}/format`). Only what was changed here is sent, with
+ * the hash of the paper.toml that was shown: what was not touched follows the file when that is changed meanwhile.
+ * `link`: opened to mark the template as the official one.
  */
 export function PaperFormatDialog({ ws, paper, link = false, onClose }: { ws: string; paper: PaperDetail; link?: boolean; onClose: () => void }) {
   const { t } = useT();
@@ -20,10 +21,10 @@ export function PaperFormatDialog({ ws, paper, link = false, onClose }: { ws: st
   const errorText = useErrorText();
   const own = paper.page_limit?.own ? paper.page_limit : undefined;
   const saved = { venue: paper.venue ?? '', template: paper.template ?? '', limit: own?.pages ? String(own.pages) : '' };
-  const [venue, setVenue] = useState(saved.venue);
+  const [typed, setTyped] = useState<{ venue?: string; limit?: string }>({});
+  const { venue, limit } = { ...saved, ...typed };
   const [picked, setPicked] = useState<string | null>(null);
   const [official, setOfficial] = useState(link);
-  const [limit, setLimit] = useState(saved.limit);
   const [counting, setCounting] = useState<PageCount | null>(null);
   const ids = { venue: useId(), template: useId(), limit: useId(), counts: useId() };
 
@@ -97,7 +98,7 @@ export function PaperFormatDialog({ ws, paper, link = false, onClose }: { ws: st
             className="input"
             value={venue}
             onChange={(e) => {
-              setVenue(e.target.value);
+              setTyped({ ...typed, venue: e.target.value });
               setPicked(null);
             }}
           >
@@ -132,7 +133,7 @@ export function PaperFormatDialog({ ws, paper, link = false, onClose }: { ws: st
             htmlFor={ids.limit}
             hint={badLimit ? t('web.paper.format.limit_bad') : t('web.paper.format.limit_hint', { pages: fromProfile ?? 'none', venue: venue ? 'yes' : 'none' })}
           >
-            <input id={ids.limit} className="input" inputMode="numeric" value={limit} aria-invalid={badLimit} onChange={(e) => setLimit(e.target.value)} />
+            <input id={ids.limit} className="input" inputMode="numeric" value={limit} aria-invalid={badLimit} onChange={(e) => setTyped({ ...typed, limit: e.target.value })} />
           </Field>
           <Field label={t('web.paper.format.counts')} htmlFor={ids.counts}>
             <select

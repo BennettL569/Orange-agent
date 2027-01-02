@@ -6,7 +6,7 @@ Connection
 ----------
 ``~/.orange/server.json`` (0600, written by the server) describes the running server::
 
-    {"pid": 4242, "port": 51234, "token": "...", "version": "0.1.0", "api_version": 3,
+    {"pid": 4242, "port": 51234, "token": "...", "version": "0.1.0", "api_version": 4,
      "socket": "/Users/me/.orange/server.sock"}
 
 Only ``pid``, ``port`` and ``token`` are required; ``socket`` defaults to ``~/.orange/server.sock``.
@@ -95,7 +95,7 @@ log = logging.getLogger(__name__)
 #: API major version this client speaks (``GET /api/version`` → ``api_version``), the same number as in
 #: ``orange_server`` and ``web/sdk/src/client.ts``. Raise all three in a release whose commands need something the
 #: server of the release before does not have: an update leaves a running server as it is.
-API_VERSION = 3
+API_VERSION = 4
 CLIENT_ID = "cli"
 #: Base URL used over the unix socket (the host part is ignored by the transport).
 UDS_BASE_URL = "http://orange"

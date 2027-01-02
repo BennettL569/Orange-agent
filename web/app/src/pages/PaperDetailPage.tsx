@@ -11,6 +11,7 @@ import {
   type PaperUserAction,
   type TaskModels,
   type WorkspaceId,
+  isApiError,
 } from '@orange/sdk';
 import { useJobs, useMarkPaper, usePaper, usePaperGates, useStartPaperWriting } from '../api/hooks';
 import { useReadOnly } from '../api/useReadOnly';
@@ -65,9 +66,8 @@ export function PaperDetailPage() {
   usePageTitle(paper.data ? `${paper.data.id} ${paper.data.title}` : pid, ws);
 
   if (paper.isPending) return <Loading />;
-  if (paper.isError && !(paper.data && isPassingError(paper.error))) {
-    return <ErrorState error={paper.error} onRetry={() => void paper.refetch()} />;
-  }
+  // a later request that failed takes the page away only when the paper is gone: an open dialog or editor keeps its text
+  if (!paper.data || (isApiError(paper.error) && paper.error.status === 404)) return <ErrorState error={paper.error} onRetry={() => void paper.refetch()} />;
   const p = paper.data;
   const base = `/w/${encodeURIComponent(ws)}`;
   const jobActive = Boolean(job && ACTIVE_JOB_STATES.includes(job.state));

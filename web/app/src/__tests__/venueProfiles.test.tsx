@@ -1,9 +1,10 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
+import { qk } from '../api/keys';
 import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
 import { defaultExpiry, stateOwn, toForm, toProfile } from '../lib/profileForm';
 import { createMockBackend } from '../mocks/backend';
-import { renderApp, requestsTo, wsPath } from '../test/renderApp';
+import { renderApp, requestsTo, WS_ID, wsPath } from '../test/renderApp';
 
 const PROFILE = /^\/venues\/profiles\/(venue|tier)\//;
 
@@ -84,6 +85,21 @@ describe('own venue profiles', () => {
     expect(lastPut(backend).profile).toMatchObject({ exemplars: ['10.1000/x'], notes: 'keep me', template: 'LNCS' });
     await user.click(screen.getByRole('button', { name: /load the saved profile/ }));
     await waitFor(() => expect((screen.getByLabelText('Template') as HTMLInputElement).value).toBe(''));
+  });
+
+  it.each([401, 500])('keeps what was typed when asking for the profile again fails with %i', async (status) => {
+    const backend = own({ length: { pages: 9 } });
+    const { fetch } = backend;
+    let fails = false;
+    backend.fetch = async (input, init) =>
+      fails && /\/venues\/profiles\/venue\/mine/.test(input) ? Response.json({ error: { code: status === 401 ? 'auth.required' : 'internal', message: 'no' } }, { status }) : fetch(input, init);
+    const { user, queryClient } = renderApp(wsPath('/venues/venue/mine/edit'), { backend });
+    const pages = await screen.findByLabelText<HTMLInputElement>('Pages');
+    await user.type(pages, '5');
+    fails = true;
+    await act(() => queryClient.refetchQueries({ queryKey: qk.venues(WS_ID) }));
+    expect((await screen.findByTestId('not-current-notice')).textContent).toMatch(/^Could not refresh/);
+    expect(pages.isConnected && pages.value).toBe('95');
   });
 
   it('says what the page limit counts, and shows it in words', async () => {

@@ -13,7 +13,7 @@ import {
 import { useProfilesChanged, useVenueProfile, useVenues } from '../api/hooks';
 import { useReadOnly } from '../api/useReadOnly';
 import { PAGE_COUNTS } from '../components/PaperFormatDialog';
-import { Dialog, ErrorState, Loading, PageHeader, Section, TONE_CLASSES, useErrorText } from '../components/ui';
+import { Dialog, ErrorState, Loading, NotCurrentNotice, PageHeader, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useT } from '../i18n/useT';
 import { useClient } from '../services';
 import {
@@ -901,7 +901,7 @@ export function VenueProfileEditPage() {
   const id = `${kind}/${slug}`;
   const profile = useVenueProfile(ws, id, (params.get('layer') as OwnProfileLayer | null) ?? undefined);
   const [version, setVersion] = useState(0);
-  // the form keeps what was loaded: a refetch in the background must not overwrite what is being typed
+  // the form keeps what was loaded: a refetch in the background, also one that fails, must not take away what is being typed
   const [loaded, setLoaded] = useState<OwnProfileDetail | null>(null);
   useEffect(() => {
     if (!loaded && profile.data && !profile.isFetching) setLoaded(profile.data);
@@ -917,10 +917,9 @@ export function VenueProfileEditPage() {
   return (
     <>
       <PageHeader title={t('web.venues.edit_title', { id })} />
-      {profile.isError ? (
-        <ErrorState error={profile.error} onRetry={() => void profile.refetch()} />
-      ) : !loaded ? (
-        <Loading />
+      {loaded && profile.isError && <NotCurrentNotice error={profile.error} onRetry={() => void profile.refetch()} className="mb-4" />}
+      {!loaded ? (
+        profile.isError ? <ErrorState error={profile.error} onRetry={() => void profile.refetch()} /> : <Loading />
       ) : loaded.layer === 'builtin' ? (
         <p className="text-sm">
           {t('web.venues.builtin_no_edit')}{' '}

@@ -40,11 +40,11 @@ describe('auth bootstrap', () => {
     expect(req?.headers.get('X-Orange-Client')).toBe('web');
   });
 
-  it('says what to do when the server is from before the update (API 2) and still runs', async () => {
+  it('says what to do when the server is from before the update (API 3) and still runs', async () => {
     const backend = createMockBackend();
     const { fetch } = backend;
     backend.fetch = async (input, init) =>
-      String(input).endsWith('/version') ? Response.json({ name: 'orange', version: '0.1.0', api_version: 2 }) : fetch(input, init);
+      String(input).endsWith('/version') ? Response.json({ name: 'orange', version: '0.1.0', api_version: 3 }) : fetch(input, init);
     renderApp('/', { backend });
     expect(await screen.findByText(/run “orange server stop” in a terminal, then “orange web”/)).toBeTruthy();
   });

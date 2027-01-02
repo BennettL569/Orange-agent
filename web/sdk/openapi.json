@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Orange",
-    "summary": "Orange local server API (api_version 3)",
+    "summary": "Orange local server API (api_version 4)",
     "version": "0.1.0"
   },
   "paths": {

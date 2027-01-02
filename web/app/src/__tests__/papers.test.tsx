@@ -1,9 +1,10 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
+import { qk } from '../api/keys';
 import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
 import { createMockBackend } from '../mocks/backend';
 import { NO_BUILD_FACTS } from '../mocks/paperFixtures';
-import { renderApp, requestsTo, wsPath } from '../test/renderApp';
+import { renderApp, requestsTo, WS_ID, wsPath } from '../test/renderApp';
 
 afterEach(() => localStorage.removeItem(LOCALE_STORAGE_KEY));
 
@@ -448,6 +449,52 @@ describe('paper page: sections, build, checks', () => {
     backend.state.papers[0]!.detail = { ...backend.state.papers[0]!.detail, toml_file_sha256: 'd'.repeat(64) };
     await user.click(within(dialog).getByRole('button', { name: 'Save' }));
     expect((await within(dialog).findByRole('alert')).textContent).toBe('This item was changed elsewhere. Refresh and try again.');
+  });
+
+  it('sends only what was chosen here when paper.toml changed while the dialog was open', async () => {
+    const backend = createMockBackend();
+    const { user, queryClient } = renderApp(wsPath('/papers/W0001'), { backend });
+    await user.click(await screen.findByRole('button', { name: 'Set a limit for this paper…' }));
+    const dialog = await screen.findByRole('dialog');
+    // somebody writes a limit into the file, and the page reads it again (as when its window gets the focus)
+    const record = backend.state.papers[0]!;
+    record.detail = { ...record.detail, page_limit: { pages: 12, counts: 'all', own: true }, toml_file_sha256: 'd'.repeat(64) };
+    await act(() => queryClient.refetchQueries({ queryKey: qk.paper(WS_ID, 'W0001') }));
+    await waitFor(() => expect(within(dialog).getByLabelText<HTMLInputElement>('Page limit for this paper').value).toBe('12'));
+    await user.selectOptions(within(dialog).getByLabelText('Template'), 'my-conf');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await screen.findByText('Saved. Build again to check the format.');
+    expect(requestsTo(backend, 'PUT', /format$/)[0]?.body).toEqual({ template: 'my-conf', toml_sha256: 'd'.repeat(64) });
+  });
+
+  it.each([401, 500])('keeps the open dialog and what was typed when asking for the paper again fails with %i', async (status) => {
+    const backend = createMockBackend();
+    const { fetch } = backend;
+    let fails = false;
+    backend.fetch = async (input, init) =>
+      fails && /\/papers\/W0001$/.test(input) && (init?.method ?? 'GET') === 'GET' ? Response.json({ error: { code: status === 401 ? 'auth.required' : 'internal', message: 'no' } }, { status }) : fetch(input, init);
+    const { user, queryClient } = renderApp(wsPath('/papers/W0001'), { backend });
+    await user.click(await screen.findByRole('button', { name: 'Set a limit for this paper…' }));
+    const limit = () => within(screen.getByRole('dialog', { hidden: true })).getByLabelText<HTMLInputElement>('Page limit for this paper');
+    await user.type(limit(), '8');
+    fails = true;
+    await act(() => queryClient.refetchQueries({ queryKey: qk.paper(WS_ID, 'W0001') }));
+    await screen.findByTestId('not-current-notice');
+    expect(limit().value).toBe('8');
+    fails = false;
+    await act(() => queryClient.refetchQueries({ queryKey: qk.paper(WS_ID, 'W0001') }));
+    await waitFor(() => expect(screen.queryByTestId('not-current-notice')).toBeNull());
+    expect(limit().value).toBe('8');
+  });
+
+  it('takes the page away when the paper is gone', async () => {
+    const backend = createMockBackend();
+    const { queryClient } = renderApp(wsPath('/papers/W0001'), { backend });
+    await screen.findByRole('region', { name: 'Format' });
+    backend.failNext('GET', /\/papers\/W0001$/, 404, 'papers.not_found', 'no such paper');
+    await act(() => queryClient.refetchQueries({ queryKey: qk.paper(WS_ID, 'W0001') }));
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Format' })).toBeNull());
+    expect(screen.getByRole('alert')).toBeTruthy();
   });
 
   it('runs lint-numbers and the citation gate and lists every finding with its location', async () => {

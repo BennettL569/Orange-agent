@@ -97,6 +97,7 @@ export function applyEvent(qc: QueryClient, ws: WorkspaceId, event: OrangeEvent)
       invalidate(qk.venues(ws));
       invalidate(qk.points(ws));
       invalidate(qk.plans(ws)); // what the target venue expects of evidence
+      invalidate(qk.papers(ws)); // the page limit in the box Format
       invalidate(qk.summary(ws));
       invalidate(qk.config(ws));
       if (event.type === 'venue.imported') invalidate(qk.rankLists());

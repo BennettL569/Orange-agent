@@ -25,7 +25,7 @@ describe('applyEvent', () => {
     ['plan.locked', 'P0001', [qk.plans('w')]],
     ['run.imported', 'R0001', [qk.plans('w')]],
     ['point.edited', 'P0001', [qk.plans('w')]],
-    ['venue.targets_changed', null, [qk.plans('w')]],
+    ['venue.targets_changed', null, [qk.plans('w'), qk.papers('w')]],
   ] as const)('%s invalidates the affected queries', (type, subject, keys) => {
     const qc = new QueryClient();
     const spy = vi.spyOn(qc, 'invalidateQueries');

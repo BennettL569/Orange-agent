@@ -243,7 +243,8 @@ def test_the_text_is_never_lost(project: Path, tmp_path: Path, monkeypatch: pyte
     assert "(file): is not valid YAML" in text and kept(text) == "seeds: [1"
     editor(tmp_path, monkeypatch, "t = 'nothing'")
     text = out("exp", "edit", "P0001", code=1)
-    assert "Write this as fields" in text and "venue" not in text and kept(text) == "nothing"
+    said = text.split("Your text is kept in ")[0]  # the path of the file may hold any word
+    assert "Write this as fields" in said and "venue" not in said and kept(text) == "nothing"
 
     # somebody else saves the draft while the editor is open
     save = [sys.executable, "-c", "pass"]
