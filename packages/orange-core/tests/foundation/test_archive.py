@@ -198,6 +198,20 @@ def test_export_skips_git_lock_files_and_files_removed_while_it_runs(tmp_path, o
     assert any("/.git/HEAD" in n for n in names)
 
 
+def test_the_files_of_a_template_are_not_exported_with_a_built_paper(tmp_path, orange_home):
+    ws = init_workspace(tmp_path / "src" / "project", name="Papers", git=False)
+    ws.close()
+    kept = ["sections/one.tex", "build/main.pdf", "build/main.tex", "build/main.log", "build/sections/one.tex", "figures/main.cls"]
+    left_out = ["build/conf.cls", "build/conf.bst", "build/img/logo.pdf", "build/library.bib"]
+    for name in kept + left_out:
+        path = ws.root / "papers/W0001-conf" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x")
+    export_workspace(ws.root, tmp_path / "p.orange.zip")
+    names = {n.partition("papers/W0001-conf/")[2] for n in zipfile.ZipFile(tmp_path / "p.orange.zip").namelist()}
+    assert set(kept) <= names and not set(left_out) & names
+
+
 def test_nested_repositories_and_git_files_are_not_restored(tmp_path, orange_home):
     nested = _zip(tmp_path / "n.orange.zip", {**_ok_entries(), "proj/data/lib/.git/config": b"[core]\n"})
     with pytest.raises(ArchiveUnsafeMember) as info:
@@ -352,6 +366,7 @@ def test_every_reason_code_has_a_label_in_every_locale():
     for line in source.splitlines():
         if "raise _unsafe(" in line:
             used.update(re.findall(r'"([a-z_]+)"', line.split(",", 1)[1]))
+    used.update(filter(None, map(archive_mod.name_fault, ("\x00", "a\\b", "/a", "C:a", "../a", "a//b", "a/b"))))
     assert used == set(archive_mod.UNSAFE_REASONS)
     corrupt = set(re.findall(r'"reason": "([a-z_]+)"', source))
     assert corrupt <= set(archive_mod.CORRUPT_REASONS)

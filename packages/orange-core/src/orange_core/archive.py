@@ -4,7 +4,8 @@ Export
 ------
 A portable zip of a workspace. Excluded (plan §5.1 / §5.19): ``.orange-cache/`` (rebuildable),
 ``references/pdf/`` and ``references/parsed/`` (third-party PDFs and extracted full text never leave the
-machine in an export), ``experiments/*/code/`` (nested git repositories), ``.git/`` (unless
+machine in an export), ``experiments/*/code/`` (nested git repositories), in ``papers/*/build/`` the files of
+the template (official ones belong to their publisher; the next build writes them again), ``.git/`` (unless
 ``include_git``), earlier exports (``*.orange.zip`` and their temporary files), lock files and
 ``.DS_Store``. Symbolic links are never followed or stored. The archive holds the workspace under one top
 folder plus ``orange-export.json`` (manifest, :data:`MANIFEST_NAME`) at its root::
@@ -117,6 +118,7 @@ EXCLUDED_PATTERNS = (
     "references/pdf/",
     "references/parsed/",
     "experiments/*/code/",
+    "papers/*/build/ (except main.* and sections/)",
     "data/.orange-staging-*/",
 )
 #: Also left out of the backups Orange makes itself (before an update, ``orange self backup``, before a
@@ -263,6 +265,8 @@ def is_excluded(
         return True
     if len(parts) >= 3 and parts[0] == "experiments" and parts[2] == "code":
         return True
+    if len(parts) >= 4 and parts[0] == "papers" and parts[2] == "build" and parts[3] != "sections":
+        return not parts[3].startswith("main.")  # a template file has no such name (papers/templatestore.py)
     if not include_git and ".git" in parts:
         return True
     name = parts[-1]
@@ -506,6 +510,23 @@ def read_manifest(zf: zipfile.ZipFile) -> dict[str, Any]:
     return data
 
 
+def name_fault(name: str) -> str | None:
+    """Why no archive member may have this name (a ``details.reason`` of :class:`ArchiveUnsafeMember`), or ``None``:
+    unpacked, it could land outside the folder the archive is unpacked into."""
+    if "\x00" in name:
+        return "nul"
+    if "\\" in name:
+        return "backslash"
+    if name.startswith("/"):
+        return "absolute"
+    if len(name) >= 2 and name[1] == ":":
+        return "drive"
+    parts = name.rstrip("/").split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return "parent" if ".." in parts else "bad_name"
+    return None
+
+
 def _check_members(zf: zipfile.ZipFile, root: str, max_bytes: int) -> tuple[list[_Member], int]:
     """Validate every member; returns the members to write and their declared total size."""
     infos = zf.infolist()
@@ -522,18 +543,10 @@ def _check_members(zf: zipfile.ZipFile, root: str, max_bytes: int) -> tuple[list
         name = info.filename
         if name == MANIFEST_NAME:
             continue
-        if "\x00" in name:
-            raise _unsafe(name, "nul")
-        if "\\" in name:
-            raise _unsafe(name, "backslash")
-        if name.startswith("/"):
-            raise _unsafe(name, "absolute")
-        if len(name) >= 2 and name[1] == ":":
-            raise _unsafe(name, "drive")
+        if (fault := name_fault(name)) is not None:
+            raise _unsafe(name, fault)
         rel_text = name.rstrip("/")
         parts = rel_text.split("/")
-        if any(p in ("", ".", "..") for p in parts):
-            raise _unsafe(name, "parent" if ".." in parts else "bad_name")
         if parts[0] != root:
             raise _unsafe(name, "outside_root")
         if len(parts) > 1 and parts[1] != ".git" and _names_repository(parts[1]):
