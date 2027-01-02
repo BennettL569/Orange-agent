@@ -153,8 +153,14 @@ export function timeLines(tr: Tr, time: NonNullable<NonNullable<PlanPage['compar
   return [...out, tr.t('plans.evidence.limit')];
 }
 
-const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
-/** Whether `names` has `name`, in any case: a new version may write it differently. */
+const JOINER = /(?<=[\p{L}\p{N}_])(\s*)-\1(?=[\p{L}_])|(?<=[a-z0-9])(?<!\de)(\s*)-\2(?=\d)/gu;
+/** As `norm` in orange_core/plans/model.py: case, white space, `_` and a joining `-` make no other name, a sign does. */
+function norm(name: string): string {
+  const key = name.normalize('NFKC').toLowerCase().replace(/[\u2010-\u2014\u2212]/g, '-').replace(JOINER, ' ');
+  return key.replace(/[\s_]+/g, ' ').replace(/(?<!\p{Nd}) | (?!\p{Nd})/gu, '');
+}
+const sameName = (a: string, b: string) => norm(a) === norm(b);
+/** Whether `names` has `name`, in any spelling: a new version may write it differently. */
 export const hasName = (names: readonly string[], name: string) => names.some((n) => sameName(n, name));
 /** What the user said about a planned metric. */
 export const saidAbout = (view: PlanPage, metric: string) => Object.entries(view.values).find(([name]) => sameName(name, metric))?.[1];

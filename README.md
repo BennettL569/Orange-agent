@@ -50,6 +50,7 @@ M0、M1a 节点 1 和 2，以及 M1b 的写作、引用与审稿，代码都已�
 
 **研究点与验证**
 - 添加研究点先起草卡片（可附论文、PDF，或从笔记批量导入想法），你确认后才验证。快速、标准、深入三档都可以做推理检查。标准和深入档可在致命缺陷成立或无法判定时自动修订符合条件的智能体研究点一次。
+- 实验计划书：为研究点写下指标、基线、数据集、随机种子数、成功与止损标准，在运行之前定稿并记录日期。导入结果后，Orange 列出还缺哪些、哪些和计划不同。它只写计划，不运行实验，也不生成脚本。
 - 实验证据来自你导入的运行：选定指标、方法组与基线组后，由代码按固定规则（种子数、是否稳定、显著性）算出证据分 E，严谨性清单由你确认。
 - 完整状态机：选定后进入工作阶段、完成、归档、彻底删除；可重评分、复核分歧分数、`point.md` 双向同步；提问收件箱（可选系统通知）。
 
@@ -105,7 +106,7 @@ M0、M1a 节点 1 和 2，以及 M1b 的写作、引用与审稿，代码都已�
 - 3 个具体期刊 / 会议画像的字段还没有经过人工核对；等级画像里的证据门槛是 Orange 的估计值。
 - NeurIPS 与 ICLR 的 OpenAlex 源 id 待确认。
 
-质量门槛：约 11,600 个自动化 Python 测试 + Web 测试；CI 覆盖 ubuntu 与 macOS；触及提示词 / 评分的 PR 都跑离线评测门槛；硬编码界面字符串检查与伪语言布局截图；真实模型评测由维护者在本机手动运行，不进 CI。
+质量门槛：约 11,900 个自动化 Python 测试 + Web 测试；CI 覆盖 ubuntu 与 macOS；触及提示词 / 评分的 PR 都跑离线评测门槛；硬编码界面字符串检查与伪语言布局截图；真实模型评测由维护者在本机手动运行，不进 CI。
 
 ## 安装
 
@@ -242,6 +243,7 @@ orange venue target add neurips --priority secondary
 | `orange point verify P0007 …` / `select P0007 --venue …` / `archive` / `restore` / `pin` / `unpin` | 验证、选定、归档、恢复、置顶 |
 | `orange point fix P0007 D3 [--undo]` | 勾掉推理检查列出的一条待修正项（只改数量，不改结论） |
 | `orange point rate [P0007]` / `orange point archive P0007 --reason "…" [--never-again]` / `orange point judgement` | 盲评或评价研究点、带理由归档、查看会告诉探索者的内容 |
+| `orange exp plan P0007` / `edit` / `lock` / `check` / `assign R0001 …` / `metric P0007 accuracy --is acc` / `verdict` / `export` | 实验计划书：起草、定稿、与导入的结果对照、说明某次运行或某个值是什么、写下结论、导出 |
 | `orange point start P0007` / `stage` / `complete` / `pause` / `resume` / `purge` | 选定后的工作阶段、完成、暂停、彻底删除已归档的点 |
 | `orange point rescore [P0007 …] [--budget] [--yes]` / `review-score P0007 C --note …` / `assess P0007 --venue …` | 按当前评分规则重评、复核分歧分数、按期刊精细评估 |
 | `orange point sync P0007` | 导入你对 `points/P0007-*/point.md` 的修改 |

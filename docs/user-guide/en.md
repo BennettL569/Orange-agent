@@ -1494,7 +1494,8 @@ On the plan page:
   say something else about a run that the evidence uses, for example set it aside, this line and the page of the point name
   the run and ask you to record the evidence again. The record itself stays as you made it, also in the files of the point.
   One case is not named there: when only the name of a value, such as `cifar100/acc`, told which dataset the runs used, and you
-  then say that the metric is another value or was not measured, Orange asks for the dataset of these runs instead.
+  then say that the metric is another value or was not measured, Orange asks for the dataset of these runs or says nothing.
+  Record the evidence again yourself then. It does not happen when `run.json` names the dataset of each run.
 - **Different from the plan** lists what is: a dataset that is not planned, a run older than the plan, a version locked
   after runs had started, a planned metric without a value. If only the name differs, press **Say which value is …** beside
   it.

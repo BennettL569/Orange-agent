@@ -11,6 +11,7 @@ import {
   type ScoreDimension,
   type VenueFit,
   type WorkspaceId,
+  isApiError,
 } from '@orange/sdk';
 import { useExportPack, useJudgement, usePapers, usePoint, usePointAction, useReviewScore, useRuns, useVenues, useVenueProfile, useWithholdNotes, type ArchiveChoice } from '../api/hooks';
 import { usePlan } from '../api/planHooks';
@@ -44,7 +45,7 @@ import { RatingLines } from '../components/RatingOverview';
 import { RescoreDialog } from '../components/RescoreDialog';
 import { useToast } from '../components/Toasts';
 import { PackResultView } from '../components/WritingPack';
-import { Badge, Dialog, EmptyState, ErrorState, isStaleConflict, Loading, Section, TONE_CLASSES, useErrorText } from '../components/ui';
+import { Badge, Dialog, EmptyState, ErrorState, isStaleConflict, Loading, NotCurrentNotice, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useVenueName } from '../components/venueNames';
 import { useT, type Translator } from '../i18n/useT';
 import { fieldLabel } from '../lib/profileLabels';
@@ -74,7 +75,8 @@ export function PointDetailPage() {
   useMarkScoresSeen(ws, point.data && showsOrangesView(point.data.composite, point.data.conclusion?.value) ? [point.data.id] : []);
 
   if (point.isPending) return <Loading />;
-  if (point.isError) return <ErrorState error={point.error} onRetry={() => void point.refetch()} />;
+  // a later request that failed takes the page away only when the point is gone: an open editor keeps its text
+  if (!point.data || (isApiError(point.error) && point.error.status === 404)) return <ErrorState error={point.error} onRetry={() => void point.refetch()} />;
   const p = point.data;
 
   return (
@@ -82,6 +84,7 @@ export function PointDetailPage() {
       <nav aria-label={t('web.common.breadcrumb')} className="text-sm">
         <Link to={`${base}/points`}>← {t('web.nav.points')}</Link>
       </nav>
+      {point.isError && <NotCurrentNotice error={point.error} onRetry={() => void point.refetch()} />}
 
       <header className="grid grid-cols-1 gap-3">
         <div className="flex flex-wrap items-center gap-2 text-sm">

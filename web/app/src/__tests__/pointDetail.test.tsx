@@ -568,6 +568,27 @@ describe('point detail: the experiment plan', () => {
     expect((dialog.getByLabelText(/^Success/) as HTMLTextAreaElement).value).toContain('≥20% lower relative L2 error'); // nothing is deleted
   });
 
+  it.each([401, 500])('keeps the open card editor and its text when asking for the point again fails with %i', async (status) => {
+    const backend = createMockBackend();
+    const { fetch } = backend;
+    let fails = false;
+    backend.fetch = async (input, init) =>
+      fails && /\/points\/P0001$/.test(input) && (init?.method ?? 'GET') === 'GET' ? Response.json({ error: { code: status === 401 ? 'auth.required' : 'internal', message: 'no' } }, { status }) : fetch(input, init);
+    const { user, queryClient } = renderApp(wsPath('/points/P0001'), { backend });
+    await user.click(await screen.findByRole('button', { name: 'Edit card' }));
+    const field = () => within(screen.getByRole('dialog', { hidden: true })).getByLabelText(/^Success/) as HTMLTextAreaElement;
+    await user.type(field(), ' My own words.');
+    fails = true;
+    await act(() => queryClient.refetchQueries({ queryKey: qk.point(WS_ID, 'P0001') }));
+    await screen.findByTestId('not-current-notice');
+    expect(field().value).toContain('My own words.');
+    fails = false;
+    await act(() => queryClient.refetchQueries({ queryKey: qk.point(WS_ID, 'P0001') }));
+    expect(field().value).toContain('My own words.');
+    await waitFor(() => expect(screen.queryByTestId('not-current-notice')).toBeNull());
+    expect(field().value).toContain('My own words.');
+  });
+
   it('leads to the plan after the work was started, and says what goes when a point is deleted', async () => {
     const { user, router } = renderApp(wsPath('/points/P0006'));
     await user.click(await screen.findByRole('button', { name: /Start working on P0006/ }));

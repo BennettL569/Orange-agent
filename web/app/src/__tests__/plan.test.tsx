@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { OrangeEvent, PlanContent } from '@orange/sdk';
 import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
-import { spreadText } from '../lib/plan';
+import { hasName, spreadText } from '../lib/plan';
 import { createMockBackend, type MockBackend } from '../mocks/backend';
 import { addResults, addRun, changeView, holdAnswer, lockPlan, PLAN } from '../test/plans';
 import { renderApp, requestsTo, wsPath } from '../test/renderApp';
@@ -41,6 +41,13 @@ afterEach(() => {
   vi.useRealTimers();
   localStorage.removeItem(LOCALE_STORAGE_KEY);
 });
+
+// the same pairs as in packages/orange-core/tests/plans/test_service.py
+it.each([
+  ['CIFAR-100', 'cifar_100', true], ['CIFAR-100', 'CIFAR100', true], ['peak memory', 'Peak_Memory', true], ['Dense transformer', 'dense-TRANSFORMER', true], ['攻角 -5°', '攻角-5°', true],
+  ['稀疏-注意力', '稀疏 注意力', true], ['x²', 'x2', true], ['攻角 -5°', '攻角 5°', false], ['T = -10 C', 'T = 10 C', false], ['lr 1e-4', 'lr 1e4', false],
+  ['mesh 1-10', 'mesh 11-0', false], ['CIFAR-10', 'CIFAR-1 0', false], ['C', 'C++', false],
+])('compares names as the server does: %s, %s', (a, b, same) => expect([hasName([a], b), hasName([b], a)]).toEqual([same, same]));
 
 describe('experiment plan: the form', () => {
   it('shows what the card says, fills in what it can and opens a fold that holds text', async () => {

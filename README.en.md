@@ -61,6 +61,7 @@ The step-by-step tutorial is the [user guide](docs/user-guide/en.md).
 
 **Research points and verification**
 - Adding a point drafts a card first (with papers, PDFs, or ideas imported from notes). Verification starts after you confirm it. Quick, standard and deep all support reasoning checks. Standard and deep can automatically revise an eligible agent point once if a fatal flaw is confirmed or remains unsettled.
+- An experiment plan for a point: metrics, baselines, datasets, seeds, success and stop criteria, locked with a date before the runs. Orange then shows which planned results are missing and what differs from the plan. It only writes the plan; it runs nothing and writes no scripts for it.
 - Experimental evidence comes from runs you import: you choose the metric, the method runs and the baseline runs, code computes the evidence score E by fixed rules (seeds, stability, significance), and you confirm the rigor checklist.
 - The full state machine: work stages after selection, completion, archive, permanent deletion; re-scoring under the current rubric, settling disputed scores, two-way `point.md` sync; a question inbox (optional system notifications).
 
@@ -115,7 +116,7 @@ The step-by-step tutorial is the [user guide](docs/user-guide/en.md).
 - The fields of the 3 venue profiles have not been checked by a person yet; the evidence bars of the tier profiles are Orange's estimates.
 - The OpenAlex source ids of NeurIPS and ICLR await confirmation.
 
-Quality gates: about 11,600 automated Python tests plus the web tests; CI on ubuntu and macOS; offline eval gates on every PR that touches prompts or scoring; hard-coded UI string checks and pseudo-locale layout screenshots; real-model evals are run by hand on the maintainer's computer, not in CI.
+Quality gates: about 11,900 automated Python tests plus the web tests; CI on ubuntu and macOS; offline eval gates on every PR that touches prompts or scoring; hard-coded UI string checks and pseudo-locale layout screenshots; real-model evals are run by hand on the maintainer's computer, not in CI.
 
 ## Install
 
@@ -265,6 +266,7 @@ Global options: `-w/--workspace PATH|ID`, `--json` (machine-readable output), `-
 | `orange point verify P0007 …` / `select P0007 --venue …` / `archive` / `restore` / `pin` / `unpin` | verify, select, archive, restore, pin |
 | `orange point fix P0007 D3 [--undo]` | tick off a defect listed by the reasoning check (changes only the count, never the verdict) |
 | `orange point rate [P0007]` / `orange point archive P0007 --reason "…" [--never-again]` / `orange point judgement` | rate points (blind without an ID), archive with a reason, see what the explorers are told |
+| `orange exp plan P0007` / `edit` / `lock` / `check` / `assign R0001 …` / `metric P0007 accuracy --is acc` / `verdict` / `export` | experiment plan: write, lock, compare with the imported results, say what a run or a value is, your conclusion, save as a sheet |
 | `orange point start P0007` / `stage` / `complete` / `pause` / `resume` / `purge` | work stages after selection, completion, pause, permanently delete an archived point |
 | `orange point rescore [P0007 …] [--budget] [--yes]` / `review-score P0007 C --note …` / `assess P0007 --venue …` | re-score under the current rubric, settle a disputed score, fine venue assessment |
 | `orange point sync P0007` | import your edits of `points/P0007-*/point.md` |
