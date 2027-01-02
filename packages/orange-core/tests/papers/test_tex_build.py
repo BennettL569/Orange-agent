@@ -272,6 +272,17 @@ def test_parse_log_missing_characters() -> None:
     ]
 
 
+@pytest.mark.parametrize("what", ["Font ecrm1000 at 600 not found", "cannot open encoding file for reading"])
+def test_a_fatal_error_of_pdftex_is_named(what: str) -> None:
+    """A font that is not installed: without this line only undefined references were left to read."""
+    report = parse_log(
+        "LaTeX Warning: Reference `a' on page 1 undefined on input line 5.\n"
+        f"!pdfTeX error: pdflatex (file ecrm1000): {what}\n"
+        " ==> Fatal error occurred, no output PDF file produced!\n"
+    )
+    assert [e.message for e in report.errors] == [f"pdfTeX error: pdflatex (file ecrm1000): {what}"]
+
+
 def test_truncated_log_keeps_missing_characters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from orange_core.papers import texlog
 

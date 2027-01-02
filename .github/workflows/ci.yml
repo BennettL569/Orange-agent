@@ -161,7 +161,7 @@ jobs:
       # (test_tex_build.py::test_a_chinese_paper_falls_back_to_gbt7714_when_biber_does_not_run).
       # texlive-publishers: the classes of journals and conferences (IEEEtran, elsarticle, acmart, llncs,
       # mnras, els-cas-templates) for the tests of official templates; their fonts (texlive-fonts-extra) are
-      # left out, the classes do without.
+      # left out, the classes do without. acmart then needs the Type 1 fonts of cm-super.
       # latex-cjk-common + latex-cjk-chinese-arphic-gbsn00lp / -bsmi00lp: CJKutf8 and the Arphic Type 1
       # fonts (gbsn simplified, bsmi traditional) an English paper with Chinese characters loads
       # (docs/dev/WRITING.md §5); Debian ships these apart from texlive-lang-chinese. No
@@ -169,7 +169,7 @@ jobs:
       TEX_PACKAGES: >-
         latexmk texlive-latex-base texlive-latex-recommended texlive-latex-extra lmodern
         texlive-xetex texlive-luatex texlive-lang-chinese texlive-bibtex-extra
-        texlive-fonts-recommended texlive-publishers unicode-data biber
+        texlive-fonts-recommended texlive-publishers cm-super unicode-data biber
         latex-cjk-common latex-cjk-chinese-arphic-gbsn00lp latex-cjk-chinese-arphic-bsmi00lp
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -298,7 +298,7 @@ jobs:
               FandolSong-Regular.otf gbt7714.sty gbt7714-numerical.bst luaotfload.sty pzdr.tfm \
               ScriptExtensions.txt biblatex.sty gb7714-2015.bbx gb7714-2015.cbx \
               CJKutf8.sty c70gbsn.fd gbsnu4e.tfm gbsnu4e.pfb c70bsmi.fd bsmiu4e.tfm bsmiu4e.pfb \
-              IEEEtran.cls elsarticle.cls acmart.cls llncs.cls mnras.cls cas-dc.cls; do
+              IEEEtran.cls elsarticle.cls acmart.cls llncs.cls mnras.cls cas-dc.cls sfrm1000.pfb; do
             kpsewhich "$file" >/dev/null || { echo "::error title=TeX::kpsewhich does not find $file"; missing=1; }
           done
           if [[ "$missing" != 0 ]]; then exit 1; fi

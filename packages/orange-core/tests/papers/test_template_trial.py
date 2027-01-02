@@ -79,7 +79,7 @@ def test_an_own_class_becomes_a_template_that_a_paper_can_use(workspace: Workspa
     service = PaperService(workspace)
     template = service.add_template(kit(), venue="venue/iclr")
     trial = template.report["trial"]
-    assert trial["ok"], trial
+    assert trial["ok"], trial["errors"]
     assert (template.id, template.spec.venues, template.state) == ("conf-2027", ["venue/iclr"], "ready")
     assert (trial["columns"], trial["missing"], trial["sample_text"]) == (2, [], [])
     assert template.report["licence"] == "Copyright (c) 2026 the authors of Orange, for tests only"
@@ -135,7 +135,7 @@ def test_a_class_that_has_no_room_for_a_long_title_in_its_page_head_says_so() ->
     )
     title = SAMPLE.replace("%\\conffinal\n\\begin{document}\n\\title{The Made Up Study of Nothing}", "%\\conffinal\n\\title{The Made Up Study of Nothing}\n\\begin{document}")
     template, trial = added(kit(title, conf_cls=CLASS + head))
-    assert trial["ok"], trial
+    assert trial["ok"], trial["errors"]
     assert "title_suppressed" in [n["code"] for n in template.report["notes"]]
     template, _ = added(kit(title), name="Plain")
     assert "title_suppressed" not in [n["code"] for n in template.report["notes"]]
@@ -175,7 +175,7 @@ def test_what_the_sample_s_preamble_prints_in_every_paper_is_named_with_its_line
         "\\newcommand{\\silent}[1]{}\\silent{Words that nobody sees}\n%\\conffinal"
     )
     template, trial = added(kit(SAMPLE.replace("%\\conffinal", kept)))
-    assert trial["ok"], trial
+    assert trial["ok"], trial["errors"]
     note = template.report["notes"][0]
     main = template.main_text().splitlines()
     assert note["code"] == "sample_lines" and [x.partition(": ")[2] for x in note["items"]] == [
@@ -239,7 +239,7 @@ def test_a_chinese_class_for_pdflatex() -> None:
         "\\end{CJK*}\n\\end{document}\n"
     )
     template, trial = added(kit(sample, conf_cls=CLASS + "\\RequirePackage{CJKutf8}\n"))
-    assert trial["ok"], trial
+    assert trial["ok"], trial["errors"]
     assert (template.spec.engine, template.spec.languages, trial["missing"]) == ("pdflatex", ["zh-CN", "en"], [])
 
 
@@ -294,7 +294,7 @@ def test_the_classes_of_tex_live(name: str) -> None:
     if not on_computer(f"{name}.cls"):
         pytest.skip(f"{name}.cls is not installed")
     template, trial = added(read_files([("sample.tex", TEX_LIVE[name].encode())], f"{name} sample"))
-    assert trial["ok"], trial
+    assert trial["ok"], trial["errors"]
     # IEEE's conference style prints no title of an appendix
     assert trial["missing"] == {"IEEEtran": ["appendix"]}.get(name, []), trial
     codes = [n["code"] for n in template.report["notes"]]

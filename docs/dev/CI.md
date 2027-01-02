@@ -97,7 +97,7 @@ the server's English fallback.
     2. TeX Live from the runner's Ubuntu archive, the packages as they are that day (`TEX_PACKAGES` in
        the job's `env`): `apt-get install --no-install-recommends latexmk texlive-latex-base
        texlive-latex-recommended texlive-latex-extra lmodern texlive-xetex texlive-luatex
-       texlive-lang-chinese texlive-bibtex-extra texlive-fonts-recommended texlive-publishers unicode-data biber
+       texlive-lang-chinese texlive-bibtex-extra texlive-fonts-recommended texlive-publishers cm-super unicode-data biber
        latex-cjk-common latex-cjk-chinese-arphic-gbsn00lp latex-cjk-chinese-arphic-bsmi00lp` (before
        biber: 45 .deb files, 415 MB to download, 984 MB installed). Since 2026-12-10 the **.deb files
        are cached**; the cache never decides what is installed.
@@ -148,7 +148,8 @@ the server's English fallback.
        `ScriptExtensions.txt`, which luaotfload reads when it loads (without it `lualatex` stops with
        "Failed to load luaotfload module multiscript"); both were found missing by the job's first run;
        `texlive-publishers` (since 2027-01-02) holds the classes of journals and conferences that the tests of official
-       templates import; they compile without the fonts of `texlive-fonts-extra`;
+       templates import; they compile without the fonts of `texlive-fonts-extra`, `acmart` then with those of
+       `cm-super` (a package of its own in Ubuntu);
        `texlive-luatex` brings luaotfload, without which Debian's `lualatex` link (shipped by
        `texlive-latex-base`) cannot run the LuaLaTeX test; `biber` (added 2026-12-04) runs the Chinese
        template's first choice, `biblatex-gb7714-2015` with biber — Debian's `texlive-bibtex-extra` holds

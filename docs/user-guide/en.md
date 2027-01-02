@@ -2594,7 +2594,8 @@ orange paper mark W1 submittable                # only when every check passes
   tests compile with): `sudo apt install --no-install-recommends latexmk texlive-latex-extra lmodern`,
   and for papers in Chinese also `texlive-xetex texlive-lang-chinese texlive-bibtex-extra`; for Chinese
   (CJK) characters in an English paper also
-  `latex-cjk-common latex-cjk-chinese-arphic-gbsn00lp latex-cjk-chinese-arphic-bsmi00lp`.
+  `latex-cjk-common latex-cjk-chinese-arphic-gbsn00lp latex-cjk-chinese-arphic-bsmi00lp`; for a venue's template
+  that builds on a class of TeX Live (IEEE, ACM, Elsevier, LNCS, ...) also `texlive-publishers cm-super`.
 - **What the last build looks like.** After a build, Orange says how many pages the main text has (with its
   figures and tables; without acknowledgements, AI-use statement, references and appendix), where the text
   ends, and what to look at, each with its name and its place in the section file (the name of the venue is in the language of the project):

@@ -44,7 +44,7 @@ _HEAD_OVERFLOW_LINE = "! Orange: missing-character lines dropped from truncated 
 _FILE_LINE = re.compile(
     r"^(?P<file>(?:\./)?[^\s:()][^:\n]*?\.(?:tex|sty|cls|bbl|aux|def|cfg|ltx|clo|fd|toc|bcf)):(?P<line>\d+): (?P<msg>.+)$"
 )
-_BANG = re.compile(r"^! (?P<msg>.+)$")
+_BANG = re.compile(r"^!(?: |(?=pdfTeX error))(?P<msg>.+)$")  # "!pdfTeX error: ... Font ... not found"
 _L_LINE = re.compile(r"^l\.(?P<line>\d+)")
 _UNDEF_REF = re.compile(
     r"LaTeX Warning: Reference [`'‘](?P<key>[^'’]+)['’] on page \d+ undefined on input line (?P<line>\d+)"

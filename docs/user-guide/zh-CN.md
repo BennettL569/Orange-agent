@@ -2124,7 +2124,8 @@ orange paper mark W1 submittable                # 所有检查都通过时才能
   错误和警告都会给出文件和行号。在 Ubuntu 或 Debian 上装这些包就够了（Orange 自己的测试就用这一组编译）：
   `sudo apt install --no-install-recommends latexmk texlive-latex-extra lmodern`；写中文论文还要加上
   `texlive-xetex texlive-lang-chinese texlive-bibtex-extra`；英文论文里要印中文（CJK）字符，还要加上
-  `latex-cjk-common latex-cjk-chinese-arphic-gbsn00lp latex-cjk-chinese-arphic-bsmi00lp`。
+  `latex-cjk-common latex-cjk-chinese-arphic-gbsn00lp latex-cjk-chinese-arphic-bsmi00lp`；用到 TeX Live 自带文档类的
+  期刊或会议模板（IEEE、ACM、Elsevier、LNCS 等），还要加上 `texlive-publishers cm-super`。
 - **上次编译的版式。** 编译之后，Orange 会告诉你正文有几页（连同正文的图表；不含致谢、AI 使用声明、参考文献和附录）、
   文字在哪里结束，以及哪些地方需要查看，每一处都写明是什么、在章节文件的哪一行（投稿目标的名称按项目的语言显示）：
   `表 2“各方案的运行时间”：超出所在栏或版心 14.1 毫米`。它会列出 TeX 报告的超出 1 毫米以上的内容、比页面还高的图和表、作者太多而放不下的标题区、印出来小于 6 磅的
