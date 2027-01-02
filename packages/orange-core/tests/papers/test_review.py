@@ -369,6 +369,29 @@ def test_lines_with_the_authors_personal_data_are_found() -> None:
         assert rv.personal_lines([line], ["Jörg Müller"]) == {0}, line
 
 
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["The engine of Jörg Müller1 is older."],  # the mark of a footnote, a figure or a letter
+        ["The engine of Jörg Müllera is older."],
+        ["1Jörg Müller showed"],
+        ["as shown by Jörg12", "13Müller in"],  # a class that numbers the lines for the reviewers
+        ["as shown by Jörg Mül-12", "13", "ler in"],
+        ["by Jörg∗ Müller"],
+        ["1Zarquon Institute, Zephyrtown7"],
+        ["Zarquon Institute", "Zephyrtown"],
+        ["ORCID0000-0002-1825-00975"],
+        ["李雷12", "13明提出"],
+        ["by An Li2"],
+    ],
+)
+def test_what_stands_between_or_beside_the_letters_of_a_name_hides_no_line(lines: list[str]) -> None:
+    tokens = ["Jörg Müller", "Zarquon Institute, Zephyrtown", "0000-0002-1825-0097", "李雷明", "An Li"]
+    assert rv.personal_lines(["Plain words.", *lines, "Plain words."], tokens) == set(range(1, len(lines) + 1))
+    # another word is no name: a short one needs its borders
+    assert rv.personal_lines(["the mean linear model", "An Lin showed", "than lime", "Müller (2024)", "Jörg said"], tokens) == set()
+
+
 def test_external_manuscripts_get_their_own_hidden_text_wording() -> None:
     inputs = {"hidden": {"pieces": {"low_contrast": 1}, "characters": {}, "pages_affected": [1]}}
     own = rv.check_items(inputs, language="en")[0]

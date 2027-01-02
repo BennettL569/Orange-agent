@@ -516,7 +516,7 @@ def fail(
         )
         transition = code == "point.invalid_transition"
         reason = details.get("reason")
-        if (transition and reason == "not_allowed") or code.startswith(("papers.invalid_transition", "papers.template_")):
+        if (transition and reason == "not_allowed") or code.startswith(("papers.invalid_transition", "papers.template_", "results.figure_exists")):
             reason = None  # already worded inside the localized message
         prefix = _REASON_TEXTS.get(code)
         if prefix and isinstance(reason, str) and reason:

@@ -140,6 +140,8 @@ class _Text:
 
 _CITE_RE = re.compile(r"\[@[^\]]*\]")
 _COMMAND_RE = re.compile(r"\\[A-Za-z@]+\*?")
+# what a command leaves behind: braces, where a figure may stand (``[t]``), options without words
+_LEFT_RE = re.compile(r"\[[\s!Hhtbp]*\]|[{}~]")
 # ``\begin{tabular}{ll}``: the columns are not printed, the name of a theorem in ``[…]`` is (group 1)
 _ENVIRONMENT_RE = re.compile(r"\\(?:begin|end)\s*\{[^{}]*\}((?:\[[^\]]*\])?)(?:\{(?:[^{}]|\{[^{}]*\})*\})*")
 # a hyphen or a ligature that may break (group 1); spaces and line breaks: ``A.\,Lovelace``
@@ -159,7 +161,7 @@ class SourceText(_Text):
                     yield number, None
                 line = _ENVIRONMENT_RE.sub(r" \1 ", _CITE_RE.sub(" ", line))
                 words = unescape_latex(_SPACE_RE.sub(lambda m: "" if m[1] else " ", line).replace("}{", "} {"))
-                yield number, re.sub(r"[{}~]", " ", _COMMAND_RE.sub(" ", words)) if written.strip() else None
+                yield number, _LEFT_RE.sub(" ", _COMMAND_RE.sub(" ", words)) if written.strip() else None
                 if block and block[1]:
                     yield number, None
 
@@ -359,6 +361,21 @@ class _Places:
         code = "name_on_page" if hit.kind == "name" and not file else f"{hit.kind}_in_text"
         return self.add(code, file, name, sentence, file=file, author=hit.author, **at)
 
+    def named(self, text: _Text, file: str) -> list[tuple[str, Hit]]:
+        """Each place where a source names an author, with its hash, in the order of the text: two in one sentence are two."""
+        found: list[tuple[str, Hit]] = []
+        ends: dict[int, int] = {}
+        before: Counter[tuple[int, str]] = Counter()
+        for hit in sorted(self.hits(text.text), key=lambda hit: (hit.start, -hit.end)):
+            if hit.start < ends.get(hit.author, 0):  # the same place in another form of the name
+                continue
+            ends[hit.author] = hit.end
+            sentence = text.sentence(hit.start, hit.end)
+            nth = before[hit.author, sentence]
+            before[hit.author, sentence] += 1
+            found.append((self.hit(hit, sentence + (f"\0{nth}" if nth else ""), file, line=text.number(hit.start)), hit))
+        return found
+
     def link(self, url: str, file: str | None = None, *, known: Sequence[Hit] = (), **at: Any) -> None:
         """``known``: what the line of the link shows already."""
         url = url.replace("\\", "").strip("{} ")
@@ -428,10 +445,9 @@ def check(prepared: Prepared, pdf: bytes, pages_of_references: Container[int]) -
         file = f"{prepared.rel_dir}/{rel}"
         by_line: dict[int, list[Hit]] = {}
         for hit in places.hits(text.text):
-            line = text.number(hit.start)
-            by_line.setdefault(line, []).append(hit)
+            by_line.setdefault(text.number(hit.start), []).append(hit)
             explained.setdefault((hit.kind, hit.author), []).append(text.beside(hit.start, hit.end))
-            places.hit(hit, text.sentence(hit.start, hit.end), file, line=line)
+        places.named(text, file)
         if setting is not None:
             continue
         for region in regions(source):
@@ -473,8 +489,8 @@ def words_at(authors: Sequence[PaperAuthor], file: str, source: str) -> dict[str
     """The words around each place where this section names an author, by the hash of the place: two in one line are told
     apart by them. They are read again whenever they are shown, and never recorded."""
     places, text, found = _Places([Person(n, author) for n, author in enumerate(authors, 1)]), SourceText(source), {}
-    for hit in places.hits(text.text):
-        found.setdefault(places.hit(hit, text.sentence(hit.start, hit.end), file), text.words(hit.start, hit.end))
+    for digest, hit in places.named(text, file):
+        found.setdefault(digest, text.words(hit.start, hit.end))
     return found
 
 

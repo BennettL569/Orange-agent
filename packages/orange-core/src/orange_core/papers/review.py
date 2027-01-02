@@ -191,43 +191,38 @@ def fold(text: str) -> str:
     return unicodedata.normalize("NFC", "".join(c for c in bare if unicodedata.category(c) != "Mn"))
 
 
+def _token_pattern(token: str) -> re.Pattern[str] | None:
+    """Its letters and digits, whatever stands between them in a PDF: spaces, hyphens, and digits, which may be the mark of a
+    footnote or the number of a line; between two words of it punctuation too. Letters beside it make it another word; behind
+    one of eight characters and more they are a mark ("Ada Lovelacea")."""
+    words = re.findall(r"[^\W_]+", fold(token))
+    size = sum(map(len, words))
+    if size < 2:
+        return None
+    pattern, last = "", ""
+    for word in words:
+        for n, char in enumerate(word):
+            if last:
+                digits = "" if char.isdigit() or last.isdigit() else r"\d"
+                pattern += rf"[\s{digits}-]*" if n else rf"[\W_{digits}]*"
+            pattern += re.escape(char)
+            last = char
+    head = r"(?<!\d)" if words[0][0].isdigit() else r"(?<![a-z])" if words[0][0].isascii() else ""
+    tail = "" if size >= 8 or not last.isascii() else r"(?!\d)" if last.isdigit() else r"(?![a-z])"
+    return re.compile(head + pattern + tail)
+
+
 def personal_lines(lines: Sequence[str], tokens: Iterable[str]) -> set[int]:
     """The (0-based) indexes of ``lines`` that carry one of ``tokens`` (an author's name, e-mail, ORCID or
     affiliation from paper.toml), also when a token is broken across lines or hyphenated at a line end.
-    White space, case, accents, ligatures and typographic characters do not matter; a token that starts or ends
-    with a letter or digit must start or end at a word boundary there."""
-    patterns = []
-    for token in tokens:
-        word = "".join(fold(str(token or "")).split())
-        if len(word) < 2:
-            continue
-        head = r"(?<![a-z0-9])" if word[0].isascii() and word[0].isalnum() else ""
-        tail = r"(?![a-z0-9])" if word[-1].isascii() and word[-1].isalnum() else ""
-        patterns.append(re.compile(head + r"\s*".join(map(re.escape, word)) + tail))
+    Case, accents, ligatures and typographic characters do not matter, nor what stands between its letters (:func:`_token_pattern`)."""
+    patterns = [pattern for token in tokens if (pattern := _token_pattern(str(token or ""))) is not None]
     if not patterns:
         return set()
-    norms = [" ".join(fold(line).split()) for line in lines]
-    hits: set[int] = set()
-    for hyphenation in (False, True):
-        chars: list[str] = []
-        owner: list[int] = []
-        for i, norm in enumerate(norms):
-            if chars:
-                joined = hyphenation and chars[-1].endswith("-") and norm[:1].isalpha()
-                if joined:
-                    chars[-1] = chars[-1][:-1]
-                    owner.pop()
-                else:
-                    chars.append(" ")
-                    owner.append(i)
-            chars.append(norm)
-            owner.extend([i] * len(norm))
-        text = "".join(chars)
-        for pattern in patterns:
-            for m in pattern.finditer(text):
-                if m.end() > m.start():
-                    hits.update(owner[m.start() : m.end()])
-    return hits
+    norms = [" ".join(fold(line).split()) + " " for line in lines]
+    owner = [i for i, norm in enumerate(norms) for _ in norm]
+    text = "".join(norms)
+    return {i for pattern in patterns for m in pattern.finditer(text) for i in owner[m.start() : m.end()]}
 
 
 def redact_personal(text: str, tokens: Iterable[str]) -> str:

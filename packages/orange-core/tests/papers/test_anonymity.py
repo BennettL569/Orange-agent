@@ -498,6 +498,20 @@ def test_two_places_in_one_line_are_told_apart_by_the_words_around_them(blind: C
     assert all("words" not in p for p in d.svc.detail(d.id)["format"]["places"])
 
 
+@needs_tex
+def test_two_names_in_one_sentence_are_two_places(blind: Callable[..., Blind]) -> None:
+    d = blind(authors=["Ada Lovelace, Example University"])  # two forms of her name find the same place
+    first, second = "Here Ada Lovelace wrote the whole series down in her notes,", "and much later Ada Lovelace, Example University, repeated it."
+    d.write("introduction", f"\\begin{{figure}}[t]\\centering\\caption{{Engines}}\\end{{figure}}\n{first}\n{second}")
+    assert d.places() == [("name_in_text", "introduction.tex", 3, None), ("name_in_text", "introduction.tex", 4, None)]
+    assert [p["words"] for p in d.svc.detail(d.id)["format"]["places"]] == [  # and no “[t]” of the figure
+        "Introduction Engines Here Ada Lovelace wrote the whole series down…", "…in her notes, and much later Ada Lovelace, Example University, repeated it.",
+    ]  # fmt: skip
+    assert d.gates() == [{"gate": "not_anonymous", "count": 2}]
+    d.svc.accept_format(d.id, "not_anonymous", reason="a historical person")
+    assert d.gates() == []
+
+
 @needs_tex("xelatex")
 def test_a_name_that_is_a_word_is_one_place_and_accepted_once(workspace: Workspace) -> None:
     d = Blind(workspace, authors=["方程"], paper_language="zh-CN", title="关于一类问题的解")

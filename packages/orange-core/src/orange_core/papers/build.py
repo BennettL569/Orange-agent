@@ -65,6 +65,7 @@ from orange_core.papers.lint import lint_text
 from orange_core.papers.model import LayoutFacts, PaperAuthor, PaperToml
 from orange_core.papers.sanitize import SanitizeReport, sanitize_paper
 from orange_core.papers.scaffold import section_title
+from orange_core.papers.templatemap import without_authors
 from orange_core.papers.templates import BibConfig, Front, Template, choose_bibliography
 from orange_core.papers.texlog import LogIssue, parse_blg, parse_log, read_log
 from orange_core.papers.texscan import code_view, printed_text, regions, strip_comments
@@ -272,6 +273,14 @@ def _authors_tex(authors: Sequence[PaperAuthor], language: str, style: str = "ar
         return between.join(escape_latex(x) for x in items if x)
 
     corresponding = escape_latex(t("papers.tex.corresponding", language))
+
+    def note(author: PaperAuthor) -> str:
+        """The mark of the corresponding author and the sentence below the page. For ``names`` with the name, and the address
+        that nothing else prints there: IEEE's journals have no mark."""
+        who = author.name + (f" ({author.email})" if author.email else "")
+        text = escape_latex(t("papers.tex.corresponding_who", language, who=who)) if style == "names" else corresponding
+        return "\\thanks{" + text + "}" if author.corresponding else ""
+
     if style in ("names", "rows"):
         # a table, where TeX breaks no line, and some classes print what is too wide over the next author
         marked = len(places) > 1 or not all(a.affiliation for a in authors)
@@ -279,8 +288,9 @@ def _authors_tex(authors: Sequence[PaperAuthor], language: str, style: str = "ar
         def number(place: str | None) -> str:
             return f"$^{{{places.index(place) + 1}}}$" if marked and place else ""
 
-        people = [(a.name, name(a) + number(a.affiliation) + ("\\thanks{" + corresponding + "}" if a.corresponding else "")) for a in authors]
-        named = _rows(people, ",", "{\\bfseries %s}", 60) if style == "rows" else _rows(people, ",")
+        # the comma before the mark of the corresponding author, and a space behind it: in some classes it has no width
+        people = [(a.name, name(a) + number(a.affiliation) + ("," if a is not authors[-1] else "") + note(a) + ("\\enspace" if a.corresponding else "")) for a in authors]
+        named = _rows(people, form="{\\bfseries %s}", most=60) if style == "rows" else _rows(people)
         rows = ["\\newauthor ".join(named)]  # where the class has this command, \\ begins the affiliations (MNRAS)
         for place in places:
             first, *more = _rows([(word, escape_latex(word)) for word in place.split()]) or [""]
@@ -301,13 +311,14 @@ def _authors_tex(authors: Sequence[PaperAuthor], language: str, style: str = "ar
         for a in authors:
             lines.append("\\author" + mark(a, "[%d]") + "{" + name(a) + (inside + "}" + behind if a.corresponding else "}"))
             lines += ["\\ead{" + escape_latex(a.email) + "}"] if a.email else []
-        lines += [f"\\affiliation[{n}]{{organization={{{escape_latex(place)}}}}}" for n, place in enumerate(places, 1)]
+        lines += [f"\\affiliation[{n}]{{op={{}},organization={{{escape_latex(place)}}}}}" for n, place in enumerate(places, 1)]
         lines += ["\\cortext[" + ("cor" if style == "elsarticle" else "1") + "]{" + corresponding + "}"] if any(a.corresponding for a in authors) else []
         return "\n".join(lines)
     if style == "acm":
         # the class stops without a country, and paper.toml has none: one that prints nothing
         return "\n".join(
             "\\author{" + name(a) + "}"
+            + ("\n\\authornote{" + corresponding + "}" if a.corresponding else "")
             + ("\n\\affiliation[obeypunctuation=true]{\\institution{" + escape_latex(a.affiliation) + "}\\country{\\relax}}" if a.affiliation else "")
             + ("\n\\email{" + escape_latex(a.email) + "}" if a.email else "")
             for a in authors
@@ -327,10 +338,10 @@ def _authors_tex(authors: Sequence[PaperAuthor], language: str, style: str = "ar
         for place in places:
             mails = joined((a.email for a in authors if a.affiliation == place), ", ")
             blocks.append(escape_latex(place) + ("\\\\ \\email{" + mails + "}" if mails else ""))
-        people = [name(a) + mark(a, "\\inst{%d}") for a in authors]
+        people = [name(a) + mark(a, "\\inst{%d}") + note(a) for a in authors]
         return "\\author{" + " \\and ".join(people) + "}\n\\institute{" + " \\and ".join(blocks) + "}"
     if style == "aaai":
-        people = [name(a) + mark(a, "\\textsuperscript{%d}") for a in authors]
+        people = [name(a) + mark(a, "\\textsuperscript{%d}") + note(a) for a in authors]
         below = [f"\\textsuperscript{{{n}}}{escape_latex(place)}" for n, place in enumerate(places, 1)]
         mails = joined((a.email for a in authors), ", ")
         return (
@@ -338,9 +349,7 @@ def _authors_tex(authors: Sequence[PaperAuthor], language: str, style: str = "ar
         )
     blocks = []
     for author in authors:
-        parts = [escape_latex(author.name)]
-        if author.corresponding:
-            parts[0] += "\\thanks{" + corresponding + "}"
+        parts = [name(author) + note(author)]
         if author.affiliation:
             parts.append("{\\small " + escape_latex(author.affiliation) + "}")
         if author.email:
@@ -474,9 +483,13 @@ def render_main(
     (:data:`CLASS_PREAMBLE`; neither for the Word export); the last sections, ``uncounted``,
     stand behind the end of the main text. ``front``: how an official class writes the title block (not for the Word
     export either, which has its own). ``omit_names``: "Anonymous Authors" in the place of the authors, and no
-    acknowledgements; the statement on the use of AI stays (the Word export always has the names)."""
+    acknowledgements; authors whom the user wrote into the template are taken out of it
+    (:func:`~orange_core.papers.templatemap.without_authors`); the statement on the use of AI stays (the Word export
+    always has the names)."""
     lang = toml.paper_language
     authors = _anonymous(lang) if omit_names else toml.authors
+    if omit_names:
+        template_text = without_authors(template_text)
     have = set(present)
 
     def inp(name: str) -> str:
@@ -932,10 +945,13 @@ def prepare(
             continue
     for name in (VALUES_FILE, BIB_FILE, aiuse.DISCLOSURE_FILE):
         parts.append((f"gen:{name}", gen[name].encode("utf-8")))
-    parts.append(("template", f"{template.id}@{template.spec.version}:{template.layer}".encode()))
-    parts.append(("template-main", template_text.encode("utf-8")))
     if template.spec.front is not None:
-        parts.append(("template-front", f"{template.spec.front.model_dump_json()} {bib.label}".encode()))
+        # an official template: its files are not the paper's text and have a fingerprint of their own (``template_sha256``),
+        # so that a self-check stays valid when a line of its main file is changed for the final version
+        parts.append(("template", f"{template.id}:{template.layer} {template.spec.front.model_dump_json()} {bib.label}".encode()))
+    else:
+        parts.append(("template", f"{template.id}@{template.spec.version}:{template.layer}".encode()))
+        parts.append(("template-main", template_text.encode("utf-8")))
     prepared.sources_sha256 = _fingerprint(parts)
     if template_text:
         for f in template.findings:

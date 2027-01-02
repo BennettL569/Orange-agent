@@ -1287,7 +1287,7 @@ class PaperService:
         tex = discover_engine(engine, program=self._template(toml).spec.engine, bib_backend=None)
         prepared = self._prepare(paper, toml, engine=tex, omit_names=True)
         detail = "its sources are not those of the last build"
-        if prepared.ok and prepared.sources_sha256 == last.sources_sha256:
+        if prepared.ok and prepared.sources_sha256 == last.sources_sha256 and last.template_sha256 in (None, prepared.template.sha256):
             self.ws.paths.cache_dir.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix="paper-copy-", dir=self.ws.paths.cache_dir) as folder:
                 copy = replace(prepared, paper_dir=Path(folder))

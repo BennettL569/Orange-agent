@@ -24,7 +24,7 @@ from orange_core.papers.sanitize import check_environment_name
 from orange_core.papers.templates import Front
 from orange_core.papers.texscan import code_view, control_words, group_end, skip_space
 
-__all__ = ["Mapped", "Sample", "class_values", "convert", "in_use", "read_sample", "sample_lines", "switches", "view"]
+__all__ = ["Mapped", "Sample", "class_values", "convert", "in_use", "read_sample", "sample_lines", "switches", "view", "without_authors"]
 
 _WORD = re.compile(r"\\([A-Za-z@]+)")
 _TITLE = re.compile(r"(?i)(?:icml|c|cn|zh|ch)?title")
@@ -48,7 +48,7 @@ KEPT = {
     "maketitle": 0, "IEEEpeerreviewmaketitle": 0, "IEEEdisplaynontitleabstractindextext": 0, "linenumbers": 0,
     "onecolumn": 0, "flushbottom": 0, "raggedbottom": 0, "sloppy": 0, "mainmatter": 0, "noindent": 0, "clearpage": 0,
     "newpage": 0, "smallskip": 0, "medskip": 0, "bigskip": 0, "thispagestyle": 1, "pagestyle": 1, "pagenumbering": 1,
-    "vspace": 1, "hspace": 1, "setcounter": 2, "setlength": 2,
+    "vspace": 1, "hspace": 1, "setcounter": 2, "setlength": 2, "addtolength": 2,
 }  # fmt: skip
 #: Environments around the title block, or around the whole text: they stay open until the end of it.
 WRAPPERS = frozenset({"frontmatter", "@twocolumnfalse", "multicols", "CJK", "CJK*"})
@@ -57,11 +57,11 @@ _HOLDERS = frozenset({"twocolumn", "IEEEtitleabstractindextext"})
 _HEADINGS = frozenset({"section", "chapter", "part", "bibliography", "printbibliography", "appendix", "IEEEraisesectionheading"})
 _DEFINES = r"\\(?:def|gdef|(?:re)?newcommand\*?|DeclareRobustCommand\*?)\s*\{?\s*\\"
 _LENGTH = re.compile(r"\s*-?[\d.]*\s*(?:pt|in|cm|mm|em|ex|bp|pc|sp|\\[A-Za-z]+)(?:\s*(?:plus|minus)\s*[\d.]+\s*[a-z]+)*")
-_DEFINE = frozenset("newcommand renewcommand providecommand DeclareRobustCommand DeclareMathOperator def gdef edef xdef let newif".split())
+_DEFINE = frozenset("newcommand renewcommand providecommand DeclareRobustCommand DeclareMathOperator def gdef edef xdef let newif setlength addtolength".split())
 #: Commands of the preamble whose arguments are not the title block.
 _SETUP = frozenset(
     "newenvironment renewenvironment newtheorem AtBeginDocument AtEndDocument AddToHook PassOptionsToPackage PassOptionsToClass "
-    "usepackage RequirePackage documentclass hypersetup setlength setcounter input include".split()
+    "usepackage RequirePackage documentclass hypersetup setcounter input include".split()
 )
 _LOADS = re.compile(r"\\(documentclass|LoadClass|usepackage|RequirePackage)(?:WithOptions)?\s*(?:\[([^\[\]]*)\]\s*)?\{([^{}]*)\}")
 _INPUT = re.compile(r"\\(?:input|include)\b\s*(?:\{([^{}]+)\}|([\w./-]+))")
@@ -148,7 +148,7 @@ def _arguments(code: str, i: int, most: int = 99) -> tuple[int, list[_Group]]:
 
 
 def _definition(code: str, name: str, i: int) -> tuple[str, int]:
-    """Name and end of what ``\\newcommand``, ``\\def``, ``\\let`` … define: their text is not that of the sample."""
+    """Name and end of what ``\\newcommand``, ``\\def``, ``\\let``, ``\\setlength`` … define: their text is not that of the sample."""
     i = skip_space(code, i + 1 if code[i : i + 1] == "*" else i)
     target = re.compile(r"\{?\s*\\([A-Za-z@]+|.)\s*\}?\s*").match(code, i)
     if target is None:
@@ -481,6 +481,8 @@ class _Mapper:
                 target, i = _definition(code, name, m.end())
                 if name == "renewcommand":
                     out.append(self.running(target, self.document[start:i], f"\\renewcommand{{\\{target}}}{{") or "")
+                elif name in KEPT:  # a length
+                    out.append(self.document[start:i])
                 continue
             if name in KEPT:
                 i = _arguments(code, m.end(), KEPT[name])[0] if KEPT[name] else m.end()
@@ -657,6 +659,30 @@ def convert(
         notes=notes,
         sample_text=_own_words(f.words, printed),
     )  # fmt: skip
+
+
+def without_authors(main: str) -> str:
+    """``main.tex`` of a template without what names an author there. It is for a user who wrote the authors into it by
+    hand, because Orange cannot fill in the class; :func:`convert` took the same commands out of the sample, so the
+    template builds without them (an empty ``\\author{}`` would stop AASTeX)."""
+    code, out, done, i = view(main), [], 0, 0
+    while (m := _WORD.search(code, i)) is not None:
+        name, i = m[1], m.end()
+        end, args = _arguments(code, i)
+        if name in _DEFINE:
+            i = _definition(code, name, i)[1]
+        elif name in _SETUP:
+            i = end
+        else:
+            if name == "begin" and args:
+                name = args[0].text.strip()
+                close = re.compile(r"\\end\s*\{\s*" + re.escape(name) + r"\s*\}").search(code, end)
+                end = close.end() if close else i
+            names = _AUTHOR.fullmatch(name) or name in ("markboth", "markright")
+            if names and re.search(r"\w", re.sub(r"@@ORANGE_\w+?@@", "", code[i:end])):
+                out.append(main[done : m.start()] + ("@@ORANGE_AUTHORS@@" if "@@ORANGE_AUTHORS@@" in code[i:end] else ""))
+                done = i = end
+    return "".join(out) + main[done:]
 
 
 def _own_words(blocks: list[str], printed: list[str]) -> list[str]:

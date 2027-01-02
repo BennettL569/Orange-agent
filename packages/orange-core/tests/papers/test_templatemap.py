@@ -17,6 +17,7 @@ from orange_core.papers.templatemap import (
     sample_lines,
     switches,
     view,
+    without_authors,
 )
 
 ONE = "\\section{Introduction}\nText.\n\\bibliographystyle{plain}\n\\bibliography{refs}\n"
@@ -304,3 +305,32 @@ def test_orange_s_own_lines_stand_where_they_must() -> None:
     assert lines[lines.index("\\begin{document}") - 1] == "@@ORANGE_PREAMBLE@@"
     rest = "\n".join(lines).partition("@@ORANGE_BODY@@")[2]
     assert re.sub(r"\s", "", rest) == "@@ORANGE_BACKMATTER@@\\end{document}"
+
+
+def test_authors_whom_the_user_wrote_into_the_template_are_taken_out_of_it() -> None:
+    text = mapped(sample("\\title{A}\n\\author[1]{Janet Roebling}\n\\affil[1]{Nowhere}\n\\maketitle", preamble="\\newcommand\\authorfont{\\bfseries}\n\\setlength\\affilsep{2em}")).main
+    assert text.count("@@ORANGE_AUTHORS@@") == 1 and without_authors(text) == text
+    own = {
+        "@@ORANGE_AUTHORS@@": "\\author*[1,2]{Ada Lovelace}\\email{ada@place.example}\n\\SetAuthors{Ada\\affil{1}\\CorrespondingAuthor{ada@place.example}}\n"
+        "\\begin{authorlist}\nAda Lovelace\n\\end{authorlist}\n\\affil[1]{\\orgname{Place} % a comment\n}@@ORANGE_AUTHORS@@",
+        "\\title{@@ORANGE_TITLE@@}": "\\title{@@ORANGE_TITLE@@\\thanks{For Ada.}}\n\\markboth{@@ORANGE_TITLE@@}{Lovelace: On engines}",
+    }
+    changed = text
+    for old, new in own.items():
+        assert old in changed
+        changed = changed.replace(old, new)
+    found = without_authors(changed)
+    assert not re.search(r"Ada|Lovelace|Place|place|Journal|authorlist|author\*", found), found
+    assert [line for line in found.splitlines() if line.strip()] == [line for line in text.splitlines() if line.strip()]
+    assert without_authors("\\author{@@ORANGE_AUTHORS@@}") == "\\author{@@ORANGE_AUTHORS@@}"
+    assert without_authors("\\author{@@ORANGE_AUTHORS@@ \\and Ada}") == "@@ORANGE_AUTHORS@@"
+
+
+def test_a_length_of_the_author_block_is_no_author() -> None:
+    lengths = ("\\setlength\\affilsep{2em}", "\\setlength{\\affilsep}{2em}", "\\addtolength\\authorskip{1em}")
+    front = "\\title{A}\n\\author{Janet Roebling}\n"
+    for length in lengths:
+        for text in (sample(front + "\\maketitle", preamble=length), sample(front + length + "\n\\maketitle")):
+            main = mapped(text).main
+            assert main.count(length) == 1 and main.count("@@ORANGE_AUTHORS@@") == 1 and "Roebling" not in main, main
+            assert main.index("\\begin{document}") < main.index("@@ORANGE_AUTHORS@@")

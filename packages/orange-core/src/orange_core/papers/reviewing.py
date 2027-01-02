@@ -395,6 +395,7 @@ def _r_inputs(s: ExploreServices, st: dict[str, Any], visible: dict[str, Any]) -
     """Everything the reviewers and Orange's own checks need for one round (module docstring, 3)."""
     from orange_core.experiments.service import ExperimentService
     from orange_core.papers.cite import check_citations
+    from orange_core.papers.visible import extract_visible_text
 
     papers = _papers(s)
     paper = papers.get(st["paper_id"])
@@ -511,8 +512,11 @@ def _r_inputs(s: ExploreServices, st: dict[str, Any], visible: dict[str, Any]) -
     prepared = papers._prepare(paper, toml)
     disclosure = prepared.disclosure
     expected = bool(disclosure.include and disclosure.in_paper and disclosure.text)
-    quotes = rv.QuoteIndex([line for _p, line in visible["lines"]])
     first = re.split(r"(?<=[.。!?！？])\s*", disclosure.text.strip(), maxsplit=1)[0] if expected else ""
+    lines = visible["lines"]
+    if rv.personal_lines([first], author_tokens(toml)):  # there it reads AUTHOR_BLOCK
+        lines = extract_visible_text(papers.pdf_bytes(paper.id)).lines()
+    quotes = rv.QuoteIndex([line for _p, line in lines])
     last = paper.last_build
     out: dict[str, Any] = {
         "values": value_rows,

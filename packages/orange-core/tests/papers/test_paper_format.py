@@ -391,6 +391,34 @@ def test_a_change_of_template_or_limit_keeps_the_self_check_a_change_of_venue_do
     assert "review_outdated" in d.gates()
 
 
+def _official(folder: Path) -> Path:
+    """The template as an import leaves it: with the form of its title block, and tried."""
+    (folder / "template.toml").write_text((folder / "template.toml").read_text("utf-8") + '\n[front]\nauthors = "article"\n', encoding="utf-8")
+    trial = {"ok": True, "template_sha256": get_template(None, folder.name).sha256}
+    (folder / "import.json").write_text(json.dumps({"trial": trial}), encoding="utf-8")
+    return folder / "main.tex"
+
+
+def test_a_line_that_is_changed_in_an_official_template_keeps_the_self_check(draft: Callable[..., Draft]) -> None:
+    """Orange itself asks for it: the switch to the final version stands in the template's main.tex."""
+    main = _official(_user_template("conf"))
+    d = draft(template="conf")
+    d.built()
+    d.reviewed()
+    assert d.gates() == []
+    main.write_text(main.read_text("utf-8").replace("\\begin{document}", "\\conffinal\n\\begin{document}"), encoding="utf-8")
+    assert d.gates() == ["template_not_ready"]  # not tried since: nothing is said of the self-check
+    sha = get_template(None, "conf").sha256
+    (main.parent / "import.json").write_text(json.dumps({"trial": {"ok": True, "template_sha256": sha}}), encoding="utf-8")
+    assert d.gates() == ["build_outdated"]
+    d.built(template_sha256=sha)
+    assert d.gates() == []
+    # also when the paper leaves a template that was changed and not tried
+    main.write_text(main.read_text("utf-8") + "% one more\n", encoding="utf-8")
+    d.svc.set_format(d.id, {"template": "article-en"})
+    assert d.gates() == ["build_outdated"]
+
+
 def test_open_blockers_stay_open_after_a_change_of_the_format(draft: Callable[..., Draft]) -> None:
     _user_template("conf")
     d = draft()

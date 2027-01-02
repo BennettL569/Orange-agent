@@ -2689,7 +2689,9 @@ orange paper mark W1 submittable                # only when every check passes
 - **What official templates can and cannot do.** Tried with the classes of TeX Live (IEEEtran, elsarticle and cas, acmart, llncs,
   mnras) and with the style files of ICLR, ICML, ACL, AAAI and CVPR; not with NeurIPS, and not yet with the archives exactly as
   publishers offer them. ICML prints an affiliation and the e-mail address of the corresponding author: enter both, else
-  their places stay empty. ACL's title block has a fixed height: with many authors or long affiliations Orange says that it is too tall; leave out some e-mail addresses, or set a larger
+  their places stay empty. `corresponding = true` has no effect with IEEE's conference style, and where the report says that Orange cannot fill in the authors: write those into the template's `main.tex`
+  yourself. A paper without names leaves them out again; look at its title block then, because the package authblk prints the word "immediate" when there is no author at all. The journal styles of IEEE, MNRAS and others that set the authors in one row
+  print the address of the corresponding author only. With MNRAS write `\begin{figure}` without `[t]`: its class takes no position and prints the letters. ACL's title block has a fixed height: with many authors or long affiliations Orange says that it is too tall; leave out some e-mail addresses, or set a larger
   `\titlebox` in the template's `main.tex`. AAAI's style allows no Chinese characters, also not in a name. Templates that need biblatex or LuaLaTeX, and REVTeX and achemso, do not work. CCS concepts, highlights,
   checklists, biographies and an English title or abstract of a Chinese journal are not filled in; the report names them. Word templates and
   `.rar` or `.caj` files are not LaTeX templates, and Orange says so.
@@ -2699,8 +2701,8 @@ orange paper mark W1 submittable                # only when every check passes
   folder, or for one project into its `.orange/templates/<id>/` (`docs/dev/WRITING.md` §5); that one does travel with the project, and into its exports.
 - **After a new template, page limit or choice about the names** set this way, a finished self-check still counts: the reviewers read the text,
   and the text is the same. After a new venue it does not: they read the paper for the old one. When you
-  change these lines in `paper.toml` by hand, the self-check is outdated as after any other change. So it is when you leave a template that is missing, damaged or changed since its last trial:
-  Orange cannot compare then. Accept the last round for the current text (15.3); that costs nothing.
+  change these lines in `paper.toml` by hand, the self-check is outdated as after any other change. So it is when you leave a template that is missing or damaged:
+  Orange cannot compare then. Accept the last round for the current text (15.3); that costs nothing. Changing the files of an official template, its `main.tex` for the final version say, asks for a new build, not for a new self-check.
 - **A template that is missing or damaged** (on another computer, say, or without a file that its `template.toml` lists
   under `files`) does not keep the paper from opening. Its page and `orange paper show W1` say what is wrong, and a writing job or a self-check does not start, so that no model is paid for a paper that
   cannot be built. When you change the files of a template, Orange asks for a new build, and a paper that was ready to submit
@@ -2958,10 +2960,13 @@ How it works and what you can rely on:
    lists them under `undecodable`.
    **Your names stay with you**: when the PDF prints the authors, Orange builds a second copy without them, on your computer, and the reviewers
    read that one (one more run of TeX per round; they do not see the acknowledgements). If that copy does not build, no model is asked.
+   Authors whom you wrote into a template's `main.tex` are left out of it, too.
    A line of your text with an author's name, e-mail address, ORCID or affiliation
-   from `paper.toml` reaches the models as `[author block removed]` — in the PDF's text, and also in the sentences that cite a work, the outline's claims, the title and everything the
+   as `paper.toml` has it reaches the models as `[author block removed]` — in the PDF's text, and also in the sentences that cite a work, the outline's claims, the title and everything the
    reviser is shown. A section whose own text carries such a line is not revised (the reviser would have
-   to see it): `response.md` lists it for you to revise yourself.
+   to see it): `response.md` lists it for you to revise yourself. Other spellings (A. Lovelace, the family name alone, the affiliation in
+   other words) are sent as you wrote them. All this is for the self-check. The writing job sends no list of the authors, but a section that already
+   has text goes to the model as it stands, so that its words are kept: with a name in it, if you wrote one there.
 2. **Every item needs evidence.** An item names its severity (blocker, major, minor), the section, the
    exact words it is about, the issue, what to change, and its evidence: ledger keys, runs, citekeys,
    claims or line numbers of the text the reviewers read (`visible-text.txt`). Orange checks all of it:

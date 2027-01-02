@@ -171,6 +171,10 @@ def test_figure_chart_list_show_register(server: FakeServer, lang: str) -> None:
     assert t("cli.figure.charted", lang, path="results/figures/acc.pdf") in result.output
     assert t("cli.figure.warning.runs_capped", lang, detail="40") in result.output
     assert "\\includegraphics[width=\\linewidth]{figures/acc.pdf}" in result.output
+    server.error("POST", server.wpath("/charts"), "results.figure_exists", 409, "a figure acc.pdf exists", name="acc.pdf", reason="exists")
+    result = run_cli(["figure", "chart", "--name", "acc", "--metric", "acc", "--lang", lang])
+    assert result.exit_code == 1 and "--overwrite" in result.output and ": exists" not in result.output and "：exists" not in result.output
+    chart = server.json("POST", server.wpath("/charts"), fig, status=201)
     args = ["figure", "chart", "--name", "acc", "--metric", "acc", "--width", "88", "--lang", lang]
     assert run_cli(args).exit_code == 0 and body(chart)["width_mm"] == 88
     redraw = server.json("POST", server.wpath("/figures/acc.pdf/redraw"), fig)

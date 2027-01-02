@@ -539,7 +539,9 @@ Only these fixed forms are accepted (`templates.Front`). `rows` is for classes w
 author in a column of its own, in one row that runs over itself from three authors on, so Orange writes the names in rows, then the numbered affiliations, then the addresses. In `names` and `rows`
 the rows of names are joined by `\newauthor`, which MNRAS has and Orange defines as a new line elsewhere. `author_option = true`: the sample has `\author[…]{…}`, so the short authors for
 the page head stand in the bracket (MNRAS prints the whole author block there without them). `none` means that Orange cannot write the author block of this
-class. The corresponding author is marked in `article`, `names`, `elsarticle`, `cas` and `icml`; `icml` always has one and an affiliation, because the
+class. The corresponding author is marked in every style but `ieee`, whose class allows no `\thanks` in a conference paper, and `none`. In `names` the sentence says who and gives the address, because
+IEEE's journals print `\thanks` without a mark; a comma stands before the mark, which has no width in some classes, and a space behind it. `\affiliation` of `elsarticle` and `cas` gets an empty `op`: without one the class
+ends it with a comma. `icml` always has one and an affiliation, because the
 style prints an error into the paper without them, and `cas` always gets a `\shorttitle`, if need be an empty one: without it the class prints "Short Title of
 the Article". `@@ORANGE_RUNNING@@` and `@@ORANGE_TITLE_OPTION@@` are two more markers, both optional. `[front]` is for LaTeX only: the Word export has its own
 title block. `package = "class"` in `[bibliography]` says that the class brings its citation commands: Orange loads no
@@ -593,7 +595,8 @@ character; AASTeX stops with one; a title command whose bracket holds options (`
    body file, the citation gate, lint-numbers (unknown `\ov` keys are errors, unsourced numbers
    warnings), figure provenance, the disclosure, render `main.tex`, fingerprint the inputs
    (`sources_sha256`: paper.toml, body files, figures and their provenance, generated values / bib /
-   disclosure, template id, version, layer and main text; the page marks of §6a are in `main.tex` only).
+   disclosure, template id, version, layer and main text; of an official template (`[front]`) only id, layer and `[front]`, because its files have
+   the fingerprint `template_sha256` and are no text that a reviewer judged; the page marks of §6a are in `main.tex` only).
    Every body file is read **once**, by the
    sanitizer (`SanitizeReport.texts`); the gate, the lint, the fingerprint and `build/` use exactly
    those texts, and each figure is read once (its provenance hash, the fingerprint and the copy in
@@ -1103,8 +1106,8 @@ not be valid); a project's `template.toml` is edited by hand, because it is shar
 the text, for a venue. So when the latest round stood for the sources before, the venue is the same, and
 the text and the figures are byte for byte those of before, `set_format` records `paper.review_accepted` with
 `cause: format_changed` for the new fingerprint: no round is paid again for a page limit. A reason the user gave
-earlier stays. A new venue, or a change made by hand in the file, makes the round outdated as before. So does leaving a template that is gone, changed or broken: nothing can be
-prepared with it, so there is no fingerprint to compare. The user accepts the round for the current sources (`review/accept`), which costs nothing.
+earlier stays. A new venue, or a change made by hand in the file, makes the round outdated as before. So does leaving a template that is gone or broken: nothing can be
+prepared with it, so there is no fingerprint to compare. A changed file of an official template, its `main.tex` too, changes only `template_sha256`: a new build, no new round. The user accepts the round for the current sources (`review/accept`), which costs nothing.
 
 **A template that is gone or broken** (`papers.template_not_found`, `template_invalid`, `template_language`).
 `Template.check` decides it for the gates, the jobs and the view: `template.toml` and the main file can be used, every
@@ -1124,7 +1127,8 @@ say `hidden`. Without a venue, or when the profile does not say, the names are p
 
 **Left out** (`prepare(omit_names=…)`, `render_main`): TeX is never given a name, so no file it writes and no property of the PDF can
 hold one. Nor is it allowed to write where a figure comes from (`build.NO_FIGURE_INFO`): pdfTeX and LuaTeX put the file name and the properties of each PDF figure beside it. `papers.tex.anonymous` ("Anonymous Authors", 匿名作者) stands in the author block of every style (§5a), without
-affiliation, e-mail, ORCID or `\thanks`; the page head has no short authors (the cas classes get an empty `\shortauthors{}`, else they print "First
+affiliation, e-mail, ORCID or `\thanks`; authors whom the user wrote into the `main.tex` of a template of style `none` are taken out of it (`templatemap.without_authors`: the commands that the import took
+out of the sample); the page head has no short authors (the cas classes get an empty `\shortauthors{}`, else they print "First
 Author et al."). The acknowledgements are not read by TeX (`thanks`: a section or appendix whose name begins with `acknowledg`; its file is still copied to
 `build/`), unless another section reads that file; the AI-use statement stays and is searched like the text. The gate `authors` still wants the real authors, and the Word export always prints them, with the acknowledgements.
 
@@ -1152,7 +1156,7 @@ family name alone or without its particle (Jan Berg for Jan van der Berg), anoth
 **What is recorded** (`LayoutFacts`): `names` (`print` / `omit`), `names_in_pdf` and at most 50 `places` (`NAME_PLACES_KEPT`, those that
 block first; `more_places`). A place has no word of the paper and no name, except that a file is called by its name: who names a figure or a section after
 an author has that name in the log of the project (here, and as `key` of §6a). `author` is the number of the author in `paper.toml`, `hash` the SHA-256 of its code,
-file, name and sentence (`name_alone`, `name_maybe`: of code and name). When the search fails, `names` is in `unchecked`; without authors in `paper.toml` there is nothing to search for (`authors`). `names_in_pdf` is false when the names are to be printed and the first two pages do not have
+file, name and sentence, and which of them it is when the sentence names the author twice (`name_alone`, `name_maybe`: of code and name). When the search fails, `names` is in `unchecked`; without authors in `paper.toml` there is nothing to search for (`authors`). `names_in_pdf` is false when the names are to be printed and the first two pages do not have
 them before the first heading: the template hides them (ICML, ACL); `null` when not even the title can be read there.
 
 **The gates** (§8). `names_printed` looks only at the setting and the venue, not at the build. `not_anonymous` counts the blocking places that were not
@@ -2299,8 +2303,8 @@ One round:
    report on hidden text are those of the real PDF. The price: one more run of TeX in each round (seconds, no model), the reviewers do not see the acknowledgements, and a page number may differ by the
    lines of the title block. When the copy cannot be built, the round ends before any reviewer is asked (`papers.anonymous_copy_failed`).
    The search is the second line, for a name in the text itself: every line that carries a `paper.toml` author's name, e-mail address, ORCID or affiliation
-   (`review.personal_lines`: case, accents, white space, ligatures do not matter; also across a line break or an
-   end-of-line hyphenation) becomes `[author block removed]` — in the prompts and in `visible-text.txt`
+   (`review.personal_lines`: only its letters and digits count, whatever stands between them, so the mark of a footnote, the number of a line and a hyphen at its end hide nothing;
+   another spelling is not found) becomes `[author block removed]` — in the prompts and in `visible-text.txt`
    (`stats.redacted_lines` counts them). Every other prompt block built from the paper's sources is
    redacted the same way (`review.redact_personal`, in the steps `_r_reviewer_vars` and `_r_revise_vars`,
    which read the tokens from `paper.toml`): the citing sentences, the claims, the ledger's names and

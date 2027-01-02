@@ -945,7 +945,7 @@
   "web.paper.authors": "{count, plural, =0 {no author yet (paper.toml)} one {# author} other {# authors}}",
   "web.paper.toml_error": "paper.toml in {dir} is not valid:",
   "web.paper.toml_error_where": "{loc}: {msg}",
-  "web.paper.submittable_note": "Ready to submit: the current sources passed every check. If you change them, the next build moves the paper back to revising.",
+  "web.paper.submittable_note": "Ready to submit: no check of the current sources failed. If you change them, the next build moves the paper back to revising.",
   "web.paper.write": "Write with Orange",
   "web.paper.write_again": "Run the writing job again",
   "web.paper.write_hint": "The writing job proposes the outline (you confirm it), writes one section at a time through Orange's checks, proposes missing references and builds the PDF. Each paper runs one writing or self-check job at a time.",

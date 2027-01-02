@@ -463,6 +463,22 @@ def test_the_author_block_as_cas_icml_and_acl_want_it() -> None:
     assert "$" not in _authors_tex([ada, ada], "en", "rows") and "@" not in _authors_tex([ada], "en", "names")
 
 
+def test_every_style_that_can_marks_the_corresponding_author() -> None:
+    from orange_core.papers.build import _authors_tex
+
+    ada = PaperAuthor(name="Ada Lovelace", affiliation="Place & Co", email="ada@place.example", corresponding=True)
+    alan = PaperAuthor(name="Alan Turing", affiliation="Other Place")
+    # IEEE's journals print the sentence without a mark: it says who; the comma stands before the mark, not in it
+    assert "Ada Lovelace$^{1}$,\\thanks{Corresponding author: Ada Lovelace (ada@place.example).}\\enspace Alan Turing$^{2}$" in _authors_tex([ada, alan], "en", "names")
+    assert "\\thanks{通讯作者：Alan Turing。}\\enspace\\\\ " in _authors_tex([alan.model_copy(update={"corresponding": True})], "zh-CN", "names")
+    assert "Ada Lovelace$^{1}$,\\thanks{Corresponding author.}\\enspace Alan" in _authors_tex([ada, alan], "en", "rows")
+    assert "\\author{Ada Lovelace}\n\\authornote{Corresponding author.}\n" in _authors_tex([ada, alan], "en", "acm")
+    assert "Ada Lovelace\\inst{1}\\thanks{Corresponding author.} \\and Alan" in _authors_tex([ada, alan], "en", "llncs")
+    assert "Ada Lovelace\\textsuperscript{1}\\thanks{Corresponding author.}, Alan" in _authors_tex([ada, alan], "en", "aaai")
+    for style in ("elsarticle", "cas"):  # without “op” the class ends each affiliation with a comma
+        assert "\\affiliation[1]{op={},organization={Place \\& Co}}" in _authors_tex([ada, alan], "en", style)
+
+
 @pytest.mark.parametrize("style", ["article", "names", "rows", "ieee", "elsarticle", "cas", "acm", "llncs", "aaai", "icml"])
 def test_no_author_style_is_given_a_name_that_is_left_out(style: str) -> None:
     from orange_core.papers.build import _anonymous, _authors_tex, _running_tex

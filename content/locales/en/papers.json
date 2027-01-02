@@ -219,6 +219,7 @@
   "papers.outline.message": "Main message:",
   "papers.outline.evidence": "Evidence (claims → ledger values, figures, citations):",
   "papers.tex.corresponding": "Corresponding author.",
+  "papers.tex.corresponding_who": "Corresponding author: {who}.",
   "papers.tex.todo_label": "To do",
   "papers.tex.keywords": "Keywords:",
   "papers.tex.list_sep": ", ",

@@ -219,6 +219,7 @@
   "papers.outline.message": "核心内容：",
   "papers.outline.evidence": "证据（论断 → 账本数值、图、引用）：",
   "papers.tex.corresponding": "通讯作者。",
+  "papers.tex.corresponding_who": "通讯作者：{who}。",
   "papers.tex.todo_label": "待办",
   "papers.tex.keywords": "关键词：",
   "papers.tex.list_sep": "；",

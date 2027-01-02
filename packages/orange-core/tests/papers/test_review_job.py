@@ -237,6 +237,30 @@ async def test_the_ai_use_statement_must_be_visible_in_the_pdf(workspace: Worksp
     assert again["disclosure"]["visible"] is False
 
 
+@needs_tex
+async def test_a_statement_that_names_an_author_is_found_in_the_pdf(workspace: Workspace, tmp_path: Path) -> None:
+    from orange_core.events import NewEvent
+    from orange_core.papers.reviewing import _r_inputs, _r_settings, _r_visible
+
+    services, _ = _setup(workspace, tmp_path)
+    papers = PaperService(workspace)
+    pid = papers.create(title="Another paper", authors=["Ada Lovelace"], paper_language="en").id
+    folder = _paper_dir(workspace, pid)
+    (folder / "sections" / "introduction.tex").write_text("\\section{One}\nPlain words.\n", encoding="utf-8")
+    toml = folder / "paper.toml"  # no AI use is recorded: the statement is the authors' alone
+    statement = "Ada Lovelace used a language model for the wording of this paper."
+    toml.write_text(toml.read_text(encoding="utf-8") + f'\n[disclosure]\nstatement = "{statement}"\n', encoding="utf-8")
+    assert papers.build(pid).ok
+    with workspace.transaction():
+        workspace.commit([NewEvent(type="paper.status_changed", actor=Actor.user(), subject=pid, data={"from": "draft", "to": "built", "action": "build"})])
+    params = _review_job(services, pid)
+    st = _r_settings(services, params, params.job_id)
+    visible = _r_visible(services, st)
+    lines = [line for _, line in visible["lines"]]
+    assert "[author block removed]" in lines and not any("Lovelace" in line for line in lines)
+    assert _r_inputs(services, st, visible)["disclosure"] == {"expected_in_pdf": True, "visible": True}
+
+
 # --- review findings ------------------------------------------------------------------------------
 
 

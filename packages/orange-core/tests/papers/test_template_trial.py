@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from orange_core.literature import Library
 from orange_core.papers import PaperService, templatestore
-from orange_core.papers.errors import TemplateNotReady
+from orange_core.papers.errors import AnonymousCopyFailed, TemplateNotReady
 from orange_core.papers.model import PaperAuthor
 from orange_core.papers.templatefiles import Source, read_files
 from orange_core.papers.templates import SAMPLE_PDF, Template
@@ -238,7 +238,7 @@ def test_a_chinese_class_for_pdflatex() -> None:
     )
     template, trial = added(kit(sample, conf_cls=CLASS + "\\RequirePackage{CJKutf8}\n"))
     assert trial["ok"], trial
-    assert (template.spec.engine, template.spec.languages, trial["missing"]) == ("pdflatex", ["zh-CN", "en"], ["email"])
+    assert (template.spec.engine, template.spec.languages, trial["missing"]) == ("pdflatex", ["zh-CN", "en"], [])
 
 
 def test_an_error_names_the_line_of_the_template_s_own_main_file() -> None:
@@ -293,8 +293,8 @@ def test_the_classes_of_tex_live(name: str) -> None:
         pytest.skip(f"{name}.cls is not installed")
     template, trial = added(read_files([("sample.tex", TEX_LIVE[name].encode())], f"{name} sample"))
     assert trial["ok"], trial
-    # IEEE's conference style prints no title of an appendix; names in rows are without their addresses
-    assert trial["missing"] == {"IEEEtran": ["appendix"], "mnras": ["email"]}.get(name, []), trial
+    # IEEE's conference style prints no title of an appendix
+    assert trial["missing"] == {"IEEEtran": ["appendix"]}.get(name, []), trial
     codes = [n["code"] for n in template.report["notes"]]
     assert "class_from_tex_live" in codes and "authors_not_mapped" not in codes
     assert sorted(p.name for p in template.root.iterdir()) == ["import.json", "main.tex", SAMPLE_PDF, "template.toml"]
@@ -384,6 +384,44 @@ def test_the_names_that_an_official_class_prints_never_reach_a_model(workspace: 
     assert shown.count("Plain") == text.count("Plain")
     service.set_format(paper.id, {"names": "omit"})  # its own PDF has no names: no second build
     assert service.build(paper.id).ok and service.anonymous_pdf(paper.id) == service.pdf_bytes(paper.id)
+
+
+#: A class whose author block Orange cannot fill in: the user writes the authors into the template by hand.
+OWN_BLOCK = CLASS + r"""
+\makeatletter
+\def\@author{}
+\newcommand{\affil}[2][]{\g@addto@macro\@author{\par\textsuperscript{#1}#2}}
+\newcommand{\writer}[2][]{\g@addto@macro\@author{\par #2\textsuperscript{#1}}}
+\newcommand{\authormark}[2][]{\writer[#1]{#2}}
+\makeatother
+"""
+
+
+def test_authors_written_into_the_template_reach_no_model_and_no_pdf_without_names(workspace: Workspace) -> None:
+    service = PaperService(workspace)
+    block = "\\author{}\n\\authormark[1]{Janet Roebling}\n\\affil[1]{Institute of Nowhere}"
+    template = service.add_template(kit(SAMPLE.replace("\\author{Janet Roebling \\\\ Institute of Nowhere \\and John Doe \\\\ Other Place}", block), conf_cls=OWN_BLOCK))
+    assert (template.spec.front.authors, template.state) == ("none", "ready")  # type: ignore[union-attr]
+    main = template.root / "main.tex"
+    # the affiliation in other words than in paper.toml: no search would find it
+    hand = "\\authormark[1]{Quenby Fjordhaven}\n\\affil[1]{Zarquon Inst., Dept.\\ of Brizzling}\n@@ORANGE_AUTHORS@@"
+    main.write_text(main.read_text("utf-8").replace("@@ORANGE_AUTHORS@@", hand), encoding="utf-8")
+    template = service.try_template(template.id)
+    assert template.state == "ready"
+    people = [PaperAuthor(name="Quenby Fjordhaven", affiliation="Institute Zarquon", email="q.f@zarquon.example")]
+    named = re.compile(r"(?i)quenby|fjordhaven|zarquon|brizzling")
+    assert len(named.findall(paper_with(service, template, people))) == 4
+    (paper,) = service.list()
+    shown = pdf_text(service.anonymous_pdf(paper.id))
+    assert named.search(shown) is None and "Plain words" in shown
+    main.write_text(main.read_text("utf-8") + "% one more\n", encoding="utf-8")
+    service.try_template(template.id)
+    with pytest.raises(AnonymousCopyFailed):  # it would not be a copy of the last PDF
+        service.anonymous_pdf(paper.id)
+    service.set_format(paper.id, {"names": "omit"})
+    result = service.build(paper.id)
+    assert result.ok and result.format is not None and result.format.places == ()
+    assert named.search(pdf_text(service.pdf_path(paper.id))) is None
 
 
 @pytest.mark.skipif(not on_computer("gbt7714-numerical.bst"), reason="gbt7714 is not installed")

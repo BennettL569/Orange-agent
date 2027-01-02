@@ -99,9 +99,11 @@ address of a template in a venue profile is only a link. No template is sent to 
 indirect ways: the message of an error that a class raises while TeX reads a section goes to the compile fixer (at most 300
 characters, marked as data), and the self-check reads the text of the PDF, with what the template prints.
 
-**Who wrote a paper** goes to no model. When the PDF prints the authors, a self-check builds a copy on this computer without names, affiliations, addresses, ORCID and
-acknowledgements and sends the text of that copy (`docs/dev/WRITING.md`, the review stage); the copy is deleted at once, and without it no model is asked. Lines of the paper's own text that
-name an author are replaced by `[author block removed]`. What an author writes about themselves in other words ("our earlier work", the affiliation in other words) is sent as it stands.
+**Who wrote a paper.** Neither the writing job nor the self-check sends the list of authors. When the PDF prints the authors, a self-check builds a copy on this computer without names, affiliations, addresses, ORCID and
+acknowledgements (also without those the user wrote into a template by hand) and sends the text of that copy (`docs/dev/WRITING.md`, the review stage); the copy is deleted at once, and without it no model is asked. Lines of the paper's own text that
+name an author as `paper.toml` does are replaced by `[author block removed]`, in everything the self-check sends. What an author writes about themselves in other words ("our earlier work", "A. Lovelace", the affiliation in other words) is sent as it stands.
+The writing job sends a section that already has text, and the compile fixer a section with an error, as the user wrote it, with a name in it if there is one: a placeholder would
+destroy the text, because the model returns the section. The user guides (15.3) say so.
 
 ## 4. Crash reports (`orange_core/privacy/crash.py`)
 
