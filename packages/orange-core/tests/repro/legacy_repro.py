@@ -784,7 +784,7 @@ def _readme(manifest: ReproManifest, locale: str) -> str:
             lines.append(f"- {tr('code')}: {tr('snapshot_not_recorded')}")
         lock_key = "lock_missing" if run.env_lock == "missing" else f"status_{run.env_lock}"
         lines.append(f"- {tr('env_lock')}: {tr(lock_key)}")
-        lines.append(f"- {tr('contract')}: {tr('status_' + run.contract)}")
+        lines.append(f"- {tr('contract')}: {tr('plan_' + run.contract)}")
         lines.append(f"- {tr('data_manifest')}: {tr('data_' + run.data_manifest)}")
         if run.seeds:
             lines.append(f"- {tr('seeds')}: " + ", ".join(f"{k}={v}" for k, v in sorted(run.seeds.items())))

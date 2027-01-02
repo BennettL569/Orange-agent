@@ -111,7 +111,7 @@ for (const locale of LOCALES) {
  * 3. Delete relay dialog naming affected roles (`settings-relay-delete`)
  * Checked across en-XA & zh-CN at desktop widths, plus zh-CN at 390px mobile and dark mode.
  */
-const RELAY_SCENARIOS: readonly {
+const SCENARIOS: readonly {
   locale: 'en-XA' | 'zh-CN';
   width: number;
   height: number;
@@ -154,7 +154,7 @@ async function checkAndRecord(
   expect(failing, `layout issues on ${meta.name} (${meta.locale}, ${meta.width}px):\n${detail}`).toHaveLength(0);
 }
 
-for (const sc of RELAY_SCENARIOS) {
+for (const sc of SCENARIOS) {
   test(`settings-relays · ${sc.locale} · ${sc.theme} · ${sc.width}`, async ({ page }) => {
     await page.setViewportSize({ width: sc.width, height: sc.height });
     await page.addInitScript(
@@ -249,6 +249,90 @@ for (const sc of RELAY_SCENARIOS) {
       rel: delPath,
       pseudo: sc.locale === 'en-XA',
     });
+  });
+}
+
+/**
+ * The experiment plan of a point that has runs already:
+ * 1. The form after an attempt to lock it (`plan-form`) 2. The dialog that locks it (`plan-lock`)
+ * 3. The locked plan: table with a missing and an open number, questions, runs, evidence (`plan-results`)
+ * 4. The evidence dialog with its preview, over a record that is there (`plan-evidence`)
+ */
+for (const sc of SCENARIOS) {
+  test(`plan · ${sc.locale} · ${sc.theme} · ${sc.width}`, async ({ page }) => {
+    await page.setViewportSize({ width: sc.width, height: sc.height });
+    await page.addInitScript(
+      ({ loc, th }) => {
+        localStorage.setItem('orange.locale', loc);
+        localStorage.setItem('orange.theme', th);
+      },
+      { loc: sc.locale, th: sc.theme },
+    );
+    /** Before a dialog is opened: it would lie over the messages. */
+    const closeToasts = async () => {
+      const close = page.locator('[aria-live] button');
+      while ((await close.count()) > 0) await close.first().click();
+    };
+    const check = async (name: string, fullPage: boolean) => {
+      // the boxes of wide tables scroll; the dialog around them must not
+      const wider = await page.evaluate(() => [...document.querySelectorAll('[role="dialog"]')].filter((d) => d.scrollWidth > d.clientWidth + 1).length);
+      const rel = path.join(sc.dir, `${name}.png`);
+      await page.screenshot({ path: rel, fullPage });
+      expect(wider, `${name} (${sc.locale}, ${sc.width}px): the dialog scrolls sideways`).toBe(0);
+      await checkAndRecord(page, { name, locale: sc.theme === 'dark' ? `${sc.locale}-dark` : sc.locale, width: sc.width, rel, pseudo: sc.locale === 'en-XA' });
+    };
+    await page.goto(`/w/${WS}/points/P0001/plan`, { waitUntil: 'load' });
+    await settle(page);
+
+    // 1. What is missing is marked; `.btn-primary` is the button that locks.
+    const form = page.getByTestId('plan-form');
+    const row = (list: string, n = 0) => page.getByTestId(`plan-${list}-row`).nth(n);
+    await row('metrics').locator('input').first().fill('rel_l2');
+    await page.locator('#main .btn-primary').click();
+    await form.locator('[aria-invalid="true"]').first().waitFor();
+    await check('plan-form', true);
+
+    await row('metrics').locator('select').selectOption('lower');
+    await form.locator('button[id$="-metrics-add"]').click();
+    await row('metrics', 1).locator('input').first().fill('peak_memory_of_one_training_step');
+    await row('metrics', 1).locator('select').selectOption('lower');
+    await row('baselines').locator('input').first().fill('DeepSupervisedFourierNeuralOperatorBaseline');
+    await row('datasets').locator('input').first().fill('Plate A');
+    for (const box of await form.locator('textarea:visible').all()) if (!(await box.inputValue())) await box.fill('2%');
+    await page.locator('#main .btn-primary').click();
+
+    // 2. The runs that are there already count.
+    const dialog = page.getByRole('dialog');
+    await dialog.getByTestId('plan-sheet').waitFor();
+    await dialog.locator('input[type="radio"]').nth(1).check();
+    await check('plan-lock', false);
+    await dialog.locator('.btn-primary').click();
+
+    // 3. The user says what the two runs are.
+    const runs = page.getByTestId('plan-runs');
+    await runs.waitFor();
+    if (!(await runs.evaluate((d) => (d as HTMLDetailsElement).open))) await runs.locator('summary').click();
+    await page.getByTestId('plan-run-R0002').locator('select').first().selectOption({ index: 1 });
+    await page.getByTestId('plan-run-R0003').locator('select').first().selectOption({ index: 2 });
+    await runs.locator('.btn-primary').click();
+    await page.getByTestId('plan-numbers-open').waitFor();
+    await closeToasts();
+
+    // 4. The second record replaces the first one.
+    for (const again of [false, true]) {
+      await page.locator('#main .btn:not(.btn-primary)').first().click();
+      await dialog.getByTestId('evidence-one').waitFor();
+      await dialog.locator('select:has(option[value="rel_l2"])').selectOption('rel_l2');
+      await dialog.locator('button[type="submit"]').click();
+      await dialog.getByTestId('evidence-standing').waitFor();
+      if (again) break;
+      await dialog.locator('.btn-primary').last().click();
+      await page.getByTestId('plan-evidence').waitFor();
+      await closeToasts();
+      await check('plan-results', true);
+    }
+    await dialog.getByTestId('evidence-replaces').scrollIntoViewIfNeeded();
+    await check('plan-evidence', false);
   });
 }
 

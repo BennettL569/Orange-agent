@@ -13,6 +13,7 @@ Checks (exit 1 on the first list of failures, printed together):
   UI, plan §5.16: users need no Node) and the in-browser mock backend is not;
 * the ``orange`` console script points at ``orange_cli.main:app``;
 * ``orange_core/papers/word_filter.lua`` is present (the one-way Word export's own filter);
+* every wheel carries the repository's ``LICENSE`` (Apache-2.0 §4(a)) in ``*.dist-info/licenses/``;
 * no wheel ships ``__pycache__``, ``*.pyc``, tests or ``.DS_Store`` files.
 
 Only the standard library is used (Python >= 3.11 for ``tomllib``).
@@ -105,6 +106,7 @@ def check(dist: Path, *, allow_missing_web: bool) -> list[str]:
                     problems.append(f"{path.name}: unexpected file {entry}")
                 if "tests" in parts[:-1]:
                     problems.append(f"{path.name}: test file shipped: {entry}")
+            problems += _check_license(path.name, zf, names, root / "LICENSE")
             if name == "orange_core":
                 problems += _check_content(path.name, names, root / "content")
                 if "orange_core/papers/word_filter.lua" not in names:
@@ -114,6 +116,16 @@ def check(dist: Path, *, allow_missing_web: bool) -> list[str]:
             elif name == "orange_cli":
                 problems += _check_entry_point(path.name, zf, names)
     return problems
+
+
+def _check_license(wheel: str, zf: zipfile.ZipFile, names: list[str], license_file: Path) -> list[str]:
+    shipped = [n for n in names if n.endswith(".dist-info/licenses/LICENSE")]
+    if not shipped:
+        return [f"{wheel}: no LICENSE in *.dist-info/licenses/"]
+    # compared without line endings: a Windows checkout may hold CRLF
+    if zf.read(shipped[0]).splitlines() != license_file.read_bytes().splitlines():
+        return [f"{wheel}: its LICENSE differs from the repository's LICENSE"]
+    return []
 
 
 def _check_content(wheel: str, names: list[str], content_root: Path) -> list[str]:

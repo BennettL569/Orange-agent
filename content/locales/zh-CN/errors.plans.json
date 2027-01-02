@@ -1,0 +1,11 @@
+{
+  "errors.plan.invalid": "没有保存：有几处需要改正。",
+  "errors.plan.incomplete": "还不能定稿：有几项没有填写。",
+  "errors.plan.reason_required": "请写明为什么修改计划。",
+  "errors.plan.unchanged": "计划和现行的版本相同，没有需要定稿的内容。",
+  "errors.plan.not_locked": "请先将实验计划书定稿。",
+  "errors.plan.version_not_found": "实验计划书没有这一版。",
+  "errors.plan.run_unknown": "这里的某次运行不存在，或者属于另一个研究点。",
+  "errors.plan.metric_unknown": "实验计划书的任何一版都没有写这个指标。",
+  "errors.plan.point_archived": "这个研究点已归档。请先恢复它，再修改实验计划书。"
+}

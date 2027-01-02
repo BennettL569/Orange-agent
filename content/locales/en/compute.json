@@ -14,7 +14,7 @@
   "compute.run_status.failed": "Failed",
   "compute.run_status.cancelled": "Cancelled",
   "compute.run_status.unknown": "Unknown",
-  "compute.provenance.field.contract_sha256": "contract hash",
+  "compute.provenance.field.contract_sha256": "plan hash",
   "compute.provenance.field.git_commit": "git commit",
   "compute.provenance.field.git_dirty": "uncommitted changes",
   "compute.provenance.field.config_sha256": "config hash",

@@ -14,7 +14,7 @@
   "compute.run_status.failed": "失败",
   "compute.run_status.cancelled": "已取消",
   "compute.run_status.unknown": "未知",
-  "compute.provenance.field.contract_sha256": "契约哈希",
+  "compute.provenance.field.contract_sha256": "计划书哈希",
   "compute.provenance.field.git_commit": "git 提交",
   "compute.provenance.field.git_dirty": "未提交的改动",
   "compute.provenance.field.config_sha256": "配置哈希",

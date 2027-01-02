@@ -55,12 +55,20 @@ __all__ = [
     "DimensionScore",
     "DraftInfo",
     "EvidenceArm",
+    "EvidencePlan",
     "EvidenceRun",
     "EvidenceValue",
     "ExperimentEvidence",
     "ExperimentEvidenceData",
     "ImportOrigin",
     "JudgeScore",
+    "PlanAnswer",
+    "PlanAnswerRun",
+    "PlanCompared",
+    "PlanLeftOut",
+    "PlanOpenItem",
+    "PlanOtherMetric",
+    "PlanSaid",
     "PointFlag",
     "PointFlags",
     "PointRating",
@@ -305,6 +313,11 @@ class EvidenceRun(BaseModel):
     used: bool
     reason: str | None = None
     """Exclusion reason code (``points.evidence.run_reason.<code>``); ``None`` when used."""
+    metric: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Name of the value in this run when it has the metric of the evidence under another name or from another data
+    split: both are the same metric of the experiment plan, as the user said."""
+    split: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Data split of that value; ``null`` with a ``metric``: the results name none."""
 
 
 class EvidenceArm(BaseModel):
@@ -316,6 +329,114 @@ class EvidenceArm(BaseModel):
     mean: float | None
     std: float | None
     """Sample std over the seed means; ``None`` for fewer than 2 seeds."""
+
+
+class PlanAnswerRun(BaseModel):
+    """A run an answer is about."""
+
+    run: str
+    why: str = ""
+    """Reason code (``plans.why.<code>``); empty when the answer says it."""
+    said: str = ""
+    """``set_aside``: why, in the user's words."""
+    at: datetime | None = None
+    """``set_aside``, ``before_plan``: when the user said so."""
+
+
+class PlanAnswer(BaseModel):
+    """What the experiment plan says about one rigor item. ``rigor`` of the evidence holds what counts."""
+
+    answer: Literal["yes", "no", "cannot_tell"]
+    reason: str
+    """Reason code (``plans.answer.<code>``; ``<code>_user`` when the user's answer counts although the plan has
+    one of its own)."""
+    runs: list[PlanAnswerRun] = Field(default_factory=list)
+    version: int | None = None
+    """For *yes*: a version that was locked before every run used here."""
+    source: Literal["plan", "user"]
+    """Whose answer counts for this item."""
+
+
+class PlanCompared(BaseModel):
+    """How much of the plan the evidence covers."""
+
+    baselines: list[str]
+    baselines_planned: int
+    datasets: list[str]
+    """Of which both sides have values here."""
+    datasets_planned: int
+    one_side: list[str] = Field(default_factory=list)
+    """Planned datasets of which only the method or only the baselines have values here: nothing is compared there."""
+    dataset_open: list[str] = Field(default_factory=list)
+    """Runs of which nobody said from which dataset the value is."""
+    added_later: list[str] = Field(default_factory=list)
+    """Those of ``baselines`` and ``datasets`` that came into the plan only after runs used here had started."""
+    dropped_later: list[str] = Field(default_factory=list)
+    """Baselines, datasets and ablations that were in the plan when runs used here started, and no longer are."""
+
+
+class PlanLeftOut(BaseModel):
+    """A usable run of the research point that the evidence does not use."""
+
+    run: str
+    reason: Literal["before_lock", "not_selected", "set_aside", "not_said"]
+    """``set_aside``: the user left it out of the plan; ``not_said``: nobody said what it is in the plan."""
+    why: str = ""
+    """The user's words for a run that was set aside."""
+    at: datetime | None = None
+    """When the user set it aside."""
+
+
+class PlanSaid(BaseModel):
+    """The user's word on which value is a planned metric."""
+
+    metric: str
+    name: str | None
+    """As in the results; ``null``: the user said that the metric was not measured."""
+    split: str | None = None
+    dataset: str | None = None
+    at: datetime
+
+
+class PlanOpenItem(BaseModel):
+    """Planned results that were not there yet."""
+
+    kind: Literal["method", "baseline", "ablation"]
+    name: str
+    dataset: str | None
+    got: int
+    wanted: int
+
+
+class PlanOtherMetric(BaseModel):
+    """Another metric that was planned for these runs, with the means of the same runs (``null``: no value that
+    could be compared)."""
+
+    metric: str
+    better: Literal["higher", "lower"]
+    dataset: str
+    method_mean: float | None
+    baseline_mean: float | None
+    difference: float | None
+    """Method minus baseline."""
+    looks_percent: bool = False
+    """A hint: the two means look like a fraction and a percentage."""
+
+
+class EvidencePlan(BaseModel):
+    """The experiment plan beside the evidence, as it was at the recording
+    (:meth:`orange_core.plans.rules.PlanCheck.evidence`)."""
+
+    version: int
+    """The version in force at the recording."""
+    sha256: str
+    locked_at: datetime
+    answers: dict[RigorItem, PlanAnswer]
+    compared: PlanCompared
+    left_out: list[PlanLeftOut] = Field(default_factory=list)
+    said: list[PlanSaid] = Field(default_factory=list)
+    still_to_run: list[PlanOpenItem] = Field(default_factory=list)
+    other_metrics: list[PlanOtherMetric] = Field(default_factory=list)
 
 
 class ExperimentEvidenceData(BaseModel):
@@ -345,8 +466,16 @@ class ExperimentEvidenceData(BaseModel):
     """Note codes (``points.evidence.note.<code>``)."""
     rule_version: str
     rigor: dict[RigorItem, bool | None]
-    """The user's statement: always all five items (``None`` = not answered)."""
+    """Always all five items (``None`` = not answered): the user's statement, except for the items that the
+    experiment plan answers (``plan.answers[item].source``)."""
     rigor_notes: dict[RigorItem, str] = Field(default_factory=dict)
+    plan: EvidencePlan | None = None
+    """What the experiment plan says about this evidence; ``null`` without a locked plan."""
+
+    def answered_by(self, item: RigorItem) -> Literal["plan", "user"]:
+        """Whose answer ``rigor[item]`` is."""
+        answer = self.plan.answers.get(item) if self.plan is not None else None
+        return answer.source if answer is not None else "user"
 
 
 class ExperimentEvidence(ExperimentEvidenceData):
@@ -378,7 +507,7 @@ class ExperimentEvidence(ExperimentEvidenceData):
 
     @property
     def passes(self) -> bool:
-        """E ≥ 3 and every rigor item is True (the user's statement, not Orange's check)."""
+        """E ≥ 3 and every rigor item is True (the user's statement, or what the experiment plan answers)."""
         return self.e_score >= 3 and all(self.rigor.get(item) is True for item in RigorItem)
 
     @property

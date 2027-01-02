@@ -59,7 +59,7 @@ export function RootLayout() {
       <a href="#main" className="sr-only-focusable fixed top-2 left-2 z-50 rounded bg-white px-3 py-2 shadow dark:bg-stone-900">
         {t('web.header.skip')}
       </a>
-      <header className="border-b border-stone-200 bg-white/80 backdrop-blur dark:border-stone-800 dark:bg-stone-950/80">
+      <header className="border-b border-stone-200 bg-white/80 print:hidden backdrop-blur dark:border-stone-800 dark:bg-stone-950/80">
         <div className="mx-auto flex max-w-7xl items-center gap-3 px-4 py-2">
           <Link to="/" className="flex items-center gap-2 font-serif text-lg font-semibold text-ink no-underline hover:no-underline dark:text-stone-100">
             <span aria-hidden="true" className="inline-block h-3.5 w-3.5 rounded-full bg-accent-500" />
@@ -73,7 +73,9 @@ export function RootLayout() {
           </div>
         </div>
       </header>
-      <UpdateBanner />
+      <div className="print:hidden">
+        <UpdateBanner />
+      </div>
       <Outlet />
     </div>
   );
@@ -137,7 +139,7 @@ export function WorkspaceLayout() {
 
   return (
     <WorkspaceLive ws={ws}>
-      <div className="border-b border-stone-200 bg-white dark:border-stone-800 dark:bg-stone-900">
+      <div className="border-b border-stone-200 bg-white print:hidden dark:border-stone-800 dark:bg-stone-900">
         <div className="mx-auto max-w-7xl px-4">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-3">
             <span className="font-serif text-base font-semibold">{summary.data?.name ?? ws}</span>
@@ -174,8 +176,10 @@ export function WorkspaceLayout() {
         </div>
       </div>
       <main id="main" tabIndex={-1} className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 focus:outline-none">
-        <ReadOnlyBanner key={`read-only-${ws}`} ws={ws} />
-        {summary.data && <StorageBanner key={`storage-${ws}`} ws={ws} summary={summary.data} />}
+        <div className="print:hidden">
+          <ReadOnlyBanner key={`read-only-${ws}`} ws={ws} />
+          {summary.data && <StorageBanner key={`storage-${ws}`} ws={ws} summary={summary.data} />}
+        </div>
         <Outlet />
       </main>
     </WorkspaceLive>

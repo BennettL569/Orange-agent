@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { Link } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import type { ExploreDepth, PointAction, PointActionRequest, PointRow, PointStage, WorkspaceId } from '@orange/sdk';
 import { useDirection, usePointAction, useRevisePoint, useVenues } from '../api/hooks';
@@ -48,6 +48,7 @@ export function PointActions({
 }) {
   const { t, label } = useT();
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const toast = useToast();
   const errorText = useErrorText();
   const mutation = usePointAction(ws);
@@ -90,7 +91,12 @@ export function PointActions({
       {
         onSuccess: (updated) => {
           setDialog(null);
-          toast.push({ kind: 'success', message: t(`web.points.action_done.${action}`, { id: point.id }) });
+          toast.push({
+            kind: 'success',
+            message: t(`web.points.action_done.${action}`, { id: point.id }),
+            // the stage is planning now; the page writes a plan or shows the one that is there
+            ...(action === 'start_work' ? { action: { label: t('web.point.evidence_record.open_plan'), onClick: () => void navigate(`/w/${encodeURIComponent(ws)}/points/${point.id}/plan`) } } : {}),
+          });
           // after a select the server may start the fine assessment against the primary venue (plan D11a)
           const fine = action === 'select' ? updated?.fine_assessment : null;
           if (fine?.planned) toast.push({ kind: 'info', message: t('web.points.fine_assessment.planned', { id: point.id }) });
@@ -576,7 +582,9 @@ export function PurgeDialog({ point, busy, onClose, onConfirm }: { point: Action
       }
     >
       <form id={formId} onSubmit={submit} className="grid gap-3 text-sm">
-        <p className={`rounded-md border px-3 py-2 ${TONE_CLASSES.danger}`}>{t('web.points.purge.warning', { id: point.id, title: point.title })}</p>
+        <p className={`rounded-md border px-3 py-2 ${TONE_CLASSES.danger}`}>
+          {t('web.points.purge.warning', { id: point.id, title: point.title })} {t('web.points.purge.plan')}
+        </p>
         <div>
           <label htmlFor={inputId} className="label">
             {t('web.points.purge.type_id', { id: point.id })}

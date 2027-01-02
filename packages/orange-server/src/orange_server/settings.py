@@ -126,7 +126,7 @@ def _llm_cache_dir_from_env() -> Path | None:
 class ServerSettings:
     """How the server runs.
 
-    ``port=0`` picks a free port when the server binds; the bound port is then known from
+    ``port=0`` picks the port of the last start, or a free one, when the server binds; the bound port is then known from
     :attr:`orange_server.state.AppState.port`. ``extra_allowed_hosts`` adds ``Host`` header names
     (without port) to the allow-list, e.g. for an SSH-tunnel alias.
 

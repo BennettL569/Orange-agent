@@ -184,6 +184,42 @@
       "title": "ReproFigure",
       "type": "object"
     },
+    "ReproPlan": {
+      "additionalProperties": false,
+      "description": "One locked version of the experiment plan of a research point.",
+      "properties": {
+        "point": {
+          "title": "Point",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        },
+        "locked_at": {
+          "format": "date-time",
+          "title": "Locked At",
+          "type": "string"
+        },
+        "sha256": {
+          "title": "Sha256",
+          "type": "string"
+        },
+        "file": {
+          "title": "File",
+          "type": "string"
+        }
+      },
+      "required": [
+        "point",
+        "version",
+        "locked_at",
+        "sha256",
+        "file"
+      ],
+      "title": "ReproPlan",
+      "type": "object"
+    },
     "ReproRun": {
       "additionalProperties": false,
       "properties": {
@@ -300,11 +336,55 @@
               "type": "string"
             },
             {
+              "const": "excluded",
+              "type": "string"
+            },
+            {
               "type": "null"
             }
           ],
           "default": null,
           "title": "Contract"
+        },
+        "contract_file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Contract File"
+        },
+        "plan_at_start": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plan At Start"
+        },
+        "plan_left_out": {
+          "anyOf": [
+            {
+              "const": true,
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plan Left Out"
         },
         "code": {
           "$ref": "#/$defs/ReproCode"
@@ -461,6 +541,13 @@
         "$ref": "#/$defs/ReproRun"
       },
       "title": "Runs",
+      "type": "array"
+    },
+    "plans": {
+      "items": {
+        "$ref": "#/$defs/ReproPlan"
+      },
+      "title": "Plans",
       "type": "array"
     },
     "values": {

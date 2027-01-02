@@ -300,6 +300,27 @@ describe('client', () => {
     expect((await client.getPoint('w1', 'P0002')).outdated_verdicts).toEqual([]); // older answers
   });
 
+  it('reads, saves, locks and exports an experiment plan', async () => {
+    const { calls, fetch } = recorder((call) => (call.url.includes('/export') ? new Response('# Plan') : json({ draft_seq: 4, plan_seq: 7 })));
+    const client = createClient({ fetch });
+    expect(await client.getPlan('w1', 'P 1', { version: 2 })).toMatchObject({ plan_seq: 7 });
+    await client.savePlan('w1', 'P1', { plan: null, draft_seq: 3 });
+    await client.lockPlan('w1', 'P1', { draft_seq: 4, plan_seq: 7, reason: 'more seeds' });
+    await client.matchPlan('w1', 'P1', { values: { acc: 'not_measured' }, plan_seq: 7 });
+    await client.judgePlan('w1', 'P1', { verdict: null });
+    expect(await client.getPlanSheet('w1', 'P1', { draft: true, locale: 'zh-CN' })).toBe('# Plan');
+    expect(calls.map((c) => `${c.init.method} ${c.url}`)).toEqual([
+      'GET /api/workspaces/w1/points/P%201/plan?version=2',
+      'PUT /api/workspaces/w1/points/P1/plan',
+      'POST /api/workspaces/w1/points/P1/plan/lock',
+      'POST /api/workspaces/w1/points/P1/plan/match',
+      'POST /api/workspaces/w1/points/P1/plan/verdict',
+      'GET /api/workspaces/w1/points/P1/plan/export?draft=true&locale=zh-CN',
+    ]);
+    expect(JSON.parse(calls[2]!.init.body as string)).toEqual({ draft_seq: 4, plan_seq: 7, reason: 'more seeds' });
+    expect(client.planSheetUrl('w1', 'P1', { version: 1, locale: 'en' })).toBe('/api/workspaces/w1/points/P1/plan/export?version=1&locale=en');
+  });
+
   it('keeps the reason and the block of an archived point, and sends both', async () => {
     const { calls, fetch } = recorder(() =>
       json({ id: 'P0007', title: 'T', origin: 'agent', status: 'archived', negative_memory: true, archive_reason: 'only a table', archived_from: 'candidate', archived_by_user: true, archive_reason_typed: true, note_withheld: true }),

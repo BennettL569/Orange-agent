@@ -6,7 +6,7 @@ Orange 是一个在你自己电脑上运行的学术研究助手，面向 CS/AI�
 它会帮你澄清方向、扫描领域、长时间自动寻找研究点，用文献和多个模型的推理来验证每个点，再按你的目标期刊
 或期刊等级给出如实的分级结论。拿不准的地方，它会把问题放进收件箱问你，而不是自己猜。
 
-> **当前版本 v0.1.0：个人自用的早期版本，尚未公开发布。** 研究点引擎（M1a 节点 1、2）与写作、引用、审稿（M1b）已可用。
+> **当前版本 v0.1.0：早期版本，源码已公开，还没有发布正式安装包。** 研究点引擎（M1a 节点 1、2）与写作、引用、审稿（M1b）已可用。
 > Orange 不运行实验：你在自己的电脑或服务器上跑实验，再用 `orange run import` 导入结果。见下方“当前状态”。
 
 ## 目录
@@ -50,6 +50,7 @@ M0、M1a 节点 1 和 2，以及 M1b 的写作、引用与审稿，代码都已�
 
 **研究点与验证**
 - 添加研究点先起草卡片（可附论文、PDF，或从笔记批量导入想法），你确认后才验证。快速、标准、深入三档都可以做推理检查。标准和深入档可在致命缺陷成立或无法判定时自动修订符合条件的智能体研究点一次。
+- 实验计划书：为研究点写下指标、基线、数据集、随机种子数、成功与止损标准，在运行之前定稿并记录日期。导入结果后，Orange 列出还缺哪些、哪些和计划不同。它只写计划，不运行实验，也不生成脚本。
 - 实验证据来自你导入的运行：选定指标、方法组与基线组后，由代码按固定规则（种子数、是否稳定、显著性）算出证据分 E，严谨性清单由你确认。
 - 完整状态机：选定后进入工作阶段、完成、归档、彻底删除；可重评分、复核分歧分数、`point.md` 双向同步；提问收件箱（可选系统通知）。
 
@@ -95,7 +96,7 @@ M0、M1a 节点 1 和 2，以及 M1b 的写作、引用与审稿，代码都已�
 - 运行实验（设计决定，见上）；Docker / SSH 实验执行器、Snakemake 流水线、MLflow。
 - Elo 锦标赛式想法排序；从 Word 读回修改（Word 只能导出）；Zotero 同步。
 - Electron 桌面壳、交互式对话终端（TUI）、原生 Windows（请用 WSL2）；插件 API、ACP。
-- 公开发布的版本：还没有（从源码目录或版本文件安装，见「安装」）。
+- 正式安装包（GitHub release）：还没有发布（从源码目录、git 或版本文件安装，见「安装」）。
 
 **已知未尽事项**：
 
@@ -105,7 +106,7 @@ M0、M1a 节点 1 和 2，以及 M1b 的写作、引用与审稿，代码都已�
 - 3 个具体期刊 / 会议画像的字段还没有经过人工核对；等级画像里的证据门槛是 Orange 的估计值。
 - NeurIPS 与 ICLR 的 OpenAlex 源 id 待确认。
 
-质量门槛：约 11,600 个自动化 Python 测试 + Web 测试；CI 覆盖 ubuntu 与 macOS；触及提示词 / 评分的 PR 都跑离线评测门槛；硬编码界面字符串检查与伪语言布局截图；真实模型评测由维护者在本机手动运行，不进 CI。
+质量门槛：约 12,100 个自动化 Python 测试 + Web 测试；CI 覆盖 ubuntu 与 macOS；触及提示词 / 评分的 PR 都跑离线评测门槛；硬编码界面字符串检查与伪语言布局截图；真实模型评测由维护者在本机手动运行，不进 CI。
 
 ## 安装
 
@@ -117,13 +118,13 @@ M0、M1a 节点 1 和 2，以及 M1b 的写作、引用与审稿，代码都已�
 | 已发布的版本（推荐，发布之后可用） | `curl -LsSf https://github.com/BennettL569/Orange-agent/releases/latest/download/install.sh \| sh`，或 `sh packaging/install.sh`（GitHub release v0.1.0） | 普通使用 | 包含 Web 界面 |
 | 自己构建或别人给你的版本文件 | `scripts/build_release.sh`，再运行 `sh packaging/install.sh --source dist` | 自己打包 | 构建 Web 需要 pnpm；安装时不需要 |
 | 源码目录 | `sh packaging/install.sh --source /path/to/Orange-agent` | 跟踪本地代码 | 只用 uv 构建；源码目录运行过 `scripts/build_web.sh` 才有 Web 界面 |
-| git | `sh packaging/install.sh --source git+ssh://git@github.com/BennettL569/Orange-agent[@REF]` | 开发者 | 用你的 git 登录克隆，再像源码目录一样构建：**不含 Web 界面**（构建产物不提交到 git） |
+| git | `sh packaging/install.sh --source git+https://github.com/BennettL569/Orange-agent[@REF]` | 开发者 | 用 git 克隆（仓库已公开，不需要登录），再像源码目录一样构建：**不含 Web 界面**（构建产物不提交到 git） |
 
 无论哪种方式，安装结果都一样：Orange 有自己的运行环境 `~/.orange/runtime/env`（它的 Python 在
 `~/.orange/runtime/python`），每个第三方软件包都按 `uv.lock` 记录的 sha256 校验，`orange` 命令链接到
 `~/.local/bin`。系统里的其他东西都不会被改动。
 
-**目前还没有公开发布的版本。** 默认来源是 GitHub release v0.1.0，它还没有发布。在此之前，
+**目前还没有发布 GitHub release。** 默认来源是 GitHub release v0.1.0，它还没有发布。在此之前，
 `sh packaging/install.sh` 会停下来并列出其他安装方式：源码目录或版本文件（`--source`）。详见
 [packaging/README.md 的「Installing without a published release」](packaging/README.md#12-installing-without-a-published-release)。
 
@@ -242,6 +243,7 @@ orange venue target add neurips --priority secondary
 | `orange point verify P0007 …` / `select P0007 --venue …` / `archive` / `restore` / `pin` / `unpin` | 验证、选定、归档、恢复、置顶 |
 | `orange point fix P0007 D3 [--undo]` | 勾掉推理检查列出的一条待修正项（只改数量，不改结论） |
 | `orange point rate [P0007]` / `orange point archive P0007 --reason "…" [--never-again]` / `orange point judgement` | 盲评或评价研究点、带理由归档、查看会告诉探索者的内容 |
+| `orange exp plan P0007` / `edit` / `lock` / `check` / `assign R0001 …` / `metric P0007 accuracy --is acc` / `verdict` / `export` | 实验计划书：起草、定稿、与导入的结果对照、说明某次运行或某个值是什么、写下结论、导出 |
 | `orange point start P0007` / `stage` / `complete` / `pause` / `resume` / `purge` | 选定后的工作阶段、完成、暂停、彻底删除已归档的点 |
 | `orange point rescore [P0007 …] [--budget] [--yes]` / `review-score P0007 C --note …` / `assess P0007 --venue …` | 按当前评分规则重评、复核分歧分数、按期刊精细评估 |
 | `orange point sync P0007` | 导入你对 `points/P0007-*/point.md` 的修改 |
@@ -374,6 +376,6 @@ scripts/build_release.sh --smoke               # 构建 5 个 wheel，并在沙�
 
 ## 许可
 
-Orange 目前仅供个人自用，尚未选定开源许可证。所有依赖都按“与 Apache-2.0 兼容”的标准挑选，并由
-`scripts/check_licenses.py` 在 CI 里检查（规则见 [docs/dev/CI.md](docs/dev/CI.md)）。从其他项目移植的代码记录在
-`third_party/` 和 [docs/porting/](docs/porting/) 中。模型目录数据来自 [models.dev](https://models.dev)（MIT）。
+Orange 采用 [Apache-2.0](LICENSE) 许可证。所有依赖都按“与 Apache-2.0 兼容”的标准挑选，并由
+`scripts/check_licenses.py` 在 CI 里检查（规则见 [docs/dev/CI.md](docs/dev/CI.md)）。从其他项目移植的代码和内容保留各自的
+许可证，记录在 `third_party/` 和 [docs/porting/](docs/porting/) 中。模型目录数据来自 [models.dev](https://models.dev)（MIT）。

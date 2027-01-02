@@ -8,6 +8,13 @@ export const qk = {
   points: (ws: WorkspaceId) => ['ws', ws, 'points'] as const,
   pointList: (ws: WorkspaceId, archived: boolean) => ['ws', ws, 'points', 'list', { archived }] as const,
   point: (ws: WorkspaceId, pid: string) => ['ws', ws, 'points', 'detail', pid] as const,
+  /** Experiment plans, next to the runs and the card they are compared with. */
+  plans: (ws: WorkspaceId) => ['ws', ws, 'plans'] as const,
+  plan: (ws: WorkspaceId, pid: string) => ['ws', ws, 'plans', pid] as const,
+  planView: (ws: WorkspaceId, pid: string) => ['ws', ws, 'plans', pid, 'view'] as const,
+  planSheet: (ws: WorkspaceId, pid: string, which: number | 'draft', locale: string) => ['ws', ws, 'plans', pid, 'sheet', which, locale] as const,
+  /** What a plan says about evidence while the user still chooses it. */
+  planEvidence: (ws: WorkspaceId, pid: string, request: unknown) => ['ws', ws, 'plans', pid, 'evidence', request] as const,
   /** What the explorers are told about the user's opinions (from points, the config and imports). */
   judgement: (ws: WorkspaceId) => ['ws', ws, 'judgement'] as const,
   /** The next research point to rate blind. No event refreshes it: the card must not change while the user reads. */

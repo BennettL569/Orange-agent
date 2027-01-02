@@ -131,6 +131,11 @@ import type {
   PaperTemplate,
   PaperValuesView,
   PaperWordResult,
+  PlanPage,
+  PlanVerdictRequest,
+  LockPlanRequest,
+  MatchPlanRequest,
+  SavePlanRequest,
   ExportPaperWordRequest,
   ExploreDepth,
   PointAction,
@@ -221,7 +226,7 @@ export const CLIENT_HEADER = 'X-Orange-Client';
 export const CLIENT_ID = 'web';
 export const DEFAULT_BASE_URL = '/api';
 /** API major version this client was written for (`GET /version` → `api_version`); raised together with the server's. */
-export const SUPPORTED_API_VERSION = 2;
+export const SUPPORTED_API_VERSION = 3;
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
@@ -337,6 +342,13 @@ export function buildUrl(baseUrl: string, path: string, query?: Query): string {
     if (qs) url += `?${qs}`;
   }
   return url;
+}
+
+/** Which sheet of an experiment plan, in which language. */
+export interface PlanSheetQuery {
+  version?: number;
+  draft?: boolean;
+  locale: string;
 }
 
 export interface RequestOptions {
@@ -541,6 +553,28 @@ export function createClient(options: ClientOptions = {}) {
       const raw = await request<RawPoint & { assessment: EvidenceAssessment }>('POST', `${ws(id)}/points/${seg(pid)}/evidence`, { body });
       return { point: normalizePoint(raw), assessment: raw.assessment };
     },
+    // -- experiment plan (a document: nothing here starts a job); every change answers with the whole view --
+    /** The plan, its versions, and its comparison with the imported results; `version` shows an older one. */
+    getPlan: (id: WorkspaceId, pid: string, query: { version?: number; locale?: string } = {}) =>
+      request<PlanPage>('GET', `${ws(id)}/points/${seg(pid)}/plan`, { query }),
+    /** Save the draft as a whole (`null` discards it). */
+    savePlan: (id: WorkspaceId, pid: string, body: SavePlanRequest, locale?: string) =>
+      request<PlanPage>('PUT', `${ws(id)}/points/${seg(pid)}/plan`, { body, query: { locale } }),
+    /** Lock the saved draft as the next version. */
+    lockPlan: (id: WorkspaceId, pid: string, body: LockPlanRequest, locale?: string) =>
+      request<PlanPage>('POST', `${ws(id)}/points/${seg(pid)}/plan/lock`, { body, query: { locale } }),
+    /** Say what runs are in the plan, and which values of the results are a planned metric. */
+    matchPlan: (id: WorkspaceId, pid: string, body: MatchPlanRequest, locale?: string) =>
+      request<PlanPage>('POST', `${ws(id)}/points/${seg(pid)}/plan/match`, { body, query: { locale } }),
+    /** The user's own verdict on what counts as success. */
+    judgePlan: (id: WorkspaceId, pid: string, body: PlanVerdictRequest, locale?: string) =>
+      request<PlanPage>('POST', `${ws(id)}/points/${seg(pid)}/plan/verdict`, { body, query: { locale } }),
+    /** The sheet as Markdown; `draft`: what a lock would lock now. */
+    getPlanSheet: (id: WorkspaceId, pid: string, query: PlanSheetQuery) =>
+      request<string>('GET', `${ws(id)}/points/${seg(pid)}/plan/export`, { query: { ...query }, text: true }),
+    /** Same-origin download URL of the same sheet. */
+    planSheetUrl: (id: WorkspaceId, pid: string, query: PlanSheetQuery) =>
+      buildUrl(baseUrl, `${ws(id)}/points/${seg(pid)}/plan/export`, { ...query }),
     /** What `assessPoints` would do (`dry_run`): points, skipped ones and each point's targets. */
     assessPlan: (id: WorkspaceId, ids: string[], targets?: string[]) =>
       request<AssessPlan>('POST', `${ws(id)}/points:assess`, { body: { ids, ...(targets ? { targets } : {}), dry_run: true } }),

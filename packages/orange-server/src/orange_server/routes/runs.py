@@ -16,14 +16,17 @@
   ``limit`` default 200, max 2 000, ``offset`` ≥ 0; ``metric`` matches the entry's metric name exactly;
   ``mark`` (``for_paper`` / ``none`` / ``void``) only entries of runs with that mark
 * ``POST …/runs:import`` ``{path, experiment?, title?, point?, backend?, labels?, mark?, mark_reason?,
-  allow_duplicate?}`` → 201 ``{run, experiment, experiment_created, ledger_entries, warnings}``.
+  allow_duplicate?}`` → 201 ``{run, experiment, experiment_created, ledger_entries, warnings, plan}``.
   ``path`` is a folder on this machine chosen by the (authenticated) user; it must be absolute (or
   start with ``~``). The folder is validated (no links that leave it, size limits) and copied into
   ``experiments/E<NNNN>-<slug>/runs/R<NNNN>/``. ``backend`` names where it ran (``local`` or a
   configured compute server; its host is recorded). The answer comes once everything is copied
   (up to the 4 GiB import limit): clients use no read timeout. The same files imported again (e.g.
   a retry after a client gave up) → 409 ``run.already_imported`` with ``details.run``, unless
-  ``allow_duplicate``.
+  ``allow_duplicate``. When the research point has a locked experiment plan, ``point`` without ``experiment`` and
+  ``title`` adds the run to the experiment of the plan, and ``plan`` says what the run is in it and what is still
+  to run: ``{version, item: {kind, name, source}, datasets, not_counted, got, wanted, to_run, questions}`` (as in the
+  ``comparison`` of ``GET …/points/{pid}/plan``); null without a plan.
 * ``POST …/runs/{rid}/mark`` ``{mark: for_paper|void|none, reason?, revision?}`` → the run. ``void``
   needs a reason and is final; void runs can never be cited. Voiding a run used as experiment
   evidence invalidates that evidence and refreshes the card conclusions in the same transaction.
@@ -31,17 +34,21 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Query
 from orange_core.compute import LOCAL_BACKEND_ID, BackendRef
 from orange_core.compute.errors import BackendNotFound
+from orange_core.experiments import RunSummary, normalize_display_id
 from pydantic import BaseModel, Field
 
 from orange_server.routes import ActorDep, LocalPath, StateDep, WorkspaceDep, items
 from orange_server.state import AppState
+from orange_server.workspaces import OpenWorkspace
 
 router = APIRouter(tags=["experiments"])
+log = logging.getLogger(__name__)
 
 
 class ImportRunRequest(BaseModel):
@@ -143,14 +150,40 @@ def list_ledger(
     )
 
 
+def _plan_after_import(ow: OpenWorkspace, run: RunSummary) -> dict[str, Any] | None:
+    """What ``run`` is in the experiment plan of its research point, and what is still to run."""
+    try:
+        view = ow.plans.view(run.point_id) if run.point_id else None
+    except Exception as exc:  # the import happened; the answer must not fail because of this
+        log.warning("cannot compare %s with the experiment plan: %s", run.id, exc)
+        return None
+    if view is None or view.current is None or view.comparison is None:
+        return None
+    now = view.comparison.model_dump(mode="json")
+    own = next((row for row in now["runs"] if row["run"] == run.id), None)
+    if own is None:
+        return None
+    return {
+        "version": view.current.version,
+        "item": {key: own[key] for key in ("kind", "name", "source")},
+        "datasets": own["datasets"],
+        "not_counted": own["not_counted"],
+        **{key: now[key] for key in ("got", "wanted", "to_run", "questions")},
+    }
+
+
 @router.post("/workspaces/{ws}/runs:import", status_code=201)
 def import_run(
     state: StateDep, ow: WorkspaceDep, actor: ActorDep, body: Annotated[ImportRunRequest, Body()]
 ) -> dict[str, Any]:
     """Import a folder of results computed elsewhere (see the module docstring)."""
+    experiment = body.experiment
+    if body.point and not experiment and not body.title:
+        plan = ow.workspace.state.plans.of(normalize_display_id(body.point, "P") or "").locked
+        experiment = plan.experiment_id if plan else None
     outcome = ow.experiments.import_run(
         body.path,
-        experiment_id=body.experiment,
+        experiment_id=experiment,
         title=body.title,
         point_id=body.point,
         backend=_backend_ref(state, body.backend),
@@ -160,7 +193,7 @@ def import_run(
         actor=actor,
         allow_duplicate=body.allow_duplicate,
     )
-    return outcome.as_json()
+    return {**outcome.as_json(), "plan": _plan_after_import(ow, outcome.run)}
 
 
 @router.post("/workspaces/{ws}/runs/{rid}/mark")

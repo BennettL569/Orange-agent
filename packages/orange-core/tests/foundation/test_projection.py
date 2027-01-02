@@ -126,7 +126,10 @@ def test_counters_take_max_and_ignore_non_created():
     state.apply(mk(3, "point.updated", "P0099"))
     state.apply(mk(4, "question.created", "Q0002"))
     state.apply(mk(5, "job.created", "not-an-id"))
-    assert state.counters == {"P": 7, "Q": 2}
+    state.apply(mk(6, "run.imported", "R0004"))
+    state.apply(mk(7, "assumption.recorded", "A0003"))
+    state.apply(mk(8, "workspace.imported", "R0009"))
+    assert state.counters == {"P": 7, "Q": 2, "R": 4, "A": 3}
 
 
 def test_reducer_errors_strict_and_lenient(store):
@@ -264,6 +267,7 @@ def test_slice_modules_list():
         "orange_core.venues.events",
         "orange_core.kb.events",
         "orange_core.experiments.events",
+        "orange_core.plans.events",
         "orange_core.papers.events",
         "orange_core.references.events",
         "orange_core.datasets.events",

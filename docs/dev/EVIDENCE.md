@@ -5,6 +5,7 @@ which runs belong to the proposed method, the baseline and (optionally) ablation
 code (`orange_core.points.evidence`, rule version `experiment-evidence-2`; evidence recorded under
 version 1 stays readable and keeps its score) turns the ledger values into E (0-5). No
 model is involved. The R checklist is the user's own statement; Orange records who made it and when and cannot check it.
+A locked experiment plan answers two of its items instead (see "The experiment plan").
 
 ## Selecting runs and values (`points.experiment_evidence`)
 
@@ -34,7 +35,9 @@ Each observation retains the ledger ID of the value used. The finite-value check
 before these rules apply.
 
 If some method or baseline observations state a unit and others omit it, Orange adds the `unit_missing` note.
-Check that both sides use the same scale. Orange compares the recorded numbers without converting them.
+Check that both sides use the same scale. Orange compares the recorded numbers without converting them. When a unit is
+missing and the two means look like a fraction and a percentage (one not above 1, the other above 1 and not above 100, 50
+to 200 times apart), the note `fraction_and_percent` says so. It is a hint: E does not change.
 
 ## The rule
 
@@ -84,6 +87,68 @@ The E score cites the used runs, or the named runs when none was usable.
 A venue bar one or more points above E is a major gap, so E = 3 is `below` for a tier that wants E >= 4, and weak
 evidence can lower a target from `borderline` to `below`.
 
+## The experiment plan (`orange_core.plans`)
+
+A plan is what a person is going to run for one point, written down before. Orange runs nothing of it and generates no
+script. Slice `plans` (subject = point id) holds the draft, the locked versions, what the user said about runs and
+values, and the user's verdict; `PlanService` is the only writer. The event is the truth, `contract.yaml` a copy
+(`plans/files.py`; `docs/dev/COMPUTE.md` §7). User guide: 8.4.
+
+`plans/rules.py` is pure code without a model. `PlanCheck.compare` gives the comparison of the plan page: what is missing
+is *progress*, what differs a *deviation*, what only the user can say a *question*. `PlanCheck.evidence` gives
+`evidence.plan` at every preview and recording, and answers `preregistered_metric` and `no_post_hoc_metric_swap`.
+For each used run it takes every version that may have been in force at its start. First match wins:
+
+| condition | both items | reason |
+|---|---|---|
+| no used run | cannot tell | `no_run_used` |
+| a used run is not matched to the plan, set aside, another item than its arm, or on a dataset not in the plan | cannot tell | `runs_not_in_plan` |
+| for a used run none of these versions names the metric | no | `metric_not_in_plan`; `other_version` when a version locked before the import does and only the time in `run.json` excludes it |
+| a used run certainly started before version 1 | pre-registered no, swap cannot tell | `locked_after_runs` |
+| all versions name the metric, for every used run | yes | `planned_before_runs`; cannot tell with `other_hypothesis` when the card's claim changed since |
+| otherwise | cannot tell | `name_open`, `split_open`, `direction_differs`, `start_unknown` |
+
+**Whose answer counts** is `plan.answers[item].source`; `rigor[item]` holds the result.
+
+* *Cannot tell*: the user's answer, as without a plan. A user's *no* counts against a *yes* of the plan.
+* `locked_after_runs` and `other_version`: a user's *yes* counts with a note, because it contradicts a time that
+  `run.json` states or says where the metric was fixed before.
+* `metric_not_in_plan` stays *no*. The way out is the user's word that the value is a planned metric under another name
+  (`plan.matched`), which changes the answer itself.
+
+**A run may have the metric under another name.** Where the user said that `acc` is the planned `accuracy`, evidence on
+`accuracy` also uses the runs that have only `acc`, and the other way round (`PlanCheck.reading`): a run is read under its
+own name first, and `EvidenceRun.metric` / `.split` name the value when its name or its data split is another one (note
+`other_split` when a split is). Without such a word, or where two values of a run would fit, the run is not used. The
+evidence is what it would be with the files renamed.
+
+**Which dataset a run used** comes from the user, its label, or else the names of explained values that carry a planned
+dataset (`cifar100/acc`). A name such as `acc` places no run, also when the user explained it for one dataset: later runs
+may hold it too. Where only names of values tell the dataset, each tells it for its own value; the other values of the run
+stay open (`dataset_open`). An ablation may leave its dataset out; its value is judged where the values of the others are from.
+
+**Before or after a lock.** An import is compared with a lock by log number: what was imported before a lock started
+before it. Everything else rests on the start time in `run.json` and its `start_check` (`docs/dev/COMPUTE.md` §7): a
+`zoned` start is exact to 10 minutes, `no_zone` leaves 14 hours before and 12 after, `date_only` another day. A missing or
+impossible start is unknown, and so is every start when the dates of locks and imports do not rise as the log does (the
+clock was changed). Where the possible versions disagree the answer is *cannot tell*.
+
+`evidence.plan` also lists what a reader should know: how many planned baselines and datasets were compared (a dataset
+only when both sides have a value from it; else it is in `one_side`, or the runs are in `dataset_open`), those put
+into the plan only after the runs (`added_later`) and those taken out of it after a used run had started
+(`dropped_later`), usable runs that were not used or set aside (date and words of the
+user), the user's word on the metric, what was still to run, and the other planned metrics with the means of the same
+runs. None of this changes E.
+
+**After the recording** the record is a dated snapshot. `PlanCheck.since` compares it with what the user says now about the
+runs it uses: set aside, another entry, another dataset, another value as the metric. The plan view has these runs as
+`evidence_since`; the pages and the command line name them and ask to record again. `valid`, the status and the files of
+the point do not change, and a later version of the plan is no such change.
+
+**Limits.** The times come from a file that the user's own script writes: they can fit, the order is never proven. Who
+controls the computer can change the clock, `run.json` and the log. A local time with a false `Z` is not noticed when it
+lies before the import, and a wrong clock only when dates are out of order.
+
 ## Status rules
 
 Recording is refused while `verifying`, for drafts and archived points. `candidate`, `unverified`, `queued` keep their
@@ -108,8 +173,8 @@ Invalid evidence keeps its record, but E, R and the evidence type are removed, n
 it, and the point is flagged for a re-check until evidence is recorded again or the point is verified again. The status
 does not change. `ExperimentService.mark_run` updates the conclusions of the points that used the run in the same
 transaction, whoever calls it; other points are left alone. Every `PointService` weighs the scores by the tier of the
-target venue (`venues/weights.py`), so all callers reach the same conclusion. A writing package says only that the
-evidence is invalid and why; it leaves the numbers out.
+target venue (`venues/weights.py`), so all callers reach the same conclusion. A writing package holds valid evidence as it
+was recorded, `plan` included; of invalid evidence it says only that it is invalid and why, and leaves the numbers out.
 
 ## Venue verdicts and jobs
 

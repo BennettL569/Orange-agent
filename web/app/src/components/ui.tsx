@@ -253,12 +253,15 @@ export function Dialog({
   onClose,
   children,
   footer,
+  wide = false,
 }: {
   open: boolean;
   title: ReactNode;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
+  /** For a document to read. */
+  wide?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const titleId = useId();
@@ -310,13 +313,13 @@ export function Dialog({
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className="card relative w-full max-w-lg p-5 shadow-xl"
+        className={`card relative w-full p-5 shadow-xl ${wide ? 'max-w-4xl' : 'max-w-lg'}`}
       >
         <h2 id={titleId} className="mb-4 break-words text-xl">
           {title}
         </h2>
         {children}
-        {footer && <div className="mt-5 flex justify-end gap-2">{footer}</div>}
+        {footer && <div className="mt-5 flex flex-wrap justify-end gap-2">{footer}</div>}
       </div>
     </div>,
     document.body,

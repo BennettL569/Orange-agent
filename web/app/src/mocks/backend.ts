@@ -7,6 +7,7 @@
 import {
   ACTIVE_JOB_STATES,
   RESUMABLE_JOB_STATES,
+  RIGOR_ITEMS,
   SUPPORTED_API_VERSION,
   type AnswerRequest,
   type CacheLocationKind,
@@ -70,6 +71,7 @@ import * as fx from './fixtures';
 import { NO_BUILD_FACTS, PAPER_ACTIONS, createMockPapers, fakeSha, outlineView, roundSummaries, scaffoldOutline, type MockPaper } from './paperFixtures';
 import { MOCK_FULLTEXTS, createMockReferences, entry as referenceEntry, referenceCounts } from './referenceFixtures';
 import { createChatSkillsMock } from './chatSkillsMock';
+import { createPlansMock, createPlansState } from './plansMock';
 import { createRatingsMock, createRatingsState } from './ratingsMock';
 import { createResultsMock } from './resultsMock';
 import { createRunsMock } from './runsMock';
@@ -255,6 +257,7 @@ function createState() {
     /** An imported project: how many ratings and archive reasons came with it, and whose they are. */
     imported: null as ImportedOpinions | null,
     ratings: createRatingsState(),
+    plans: createPlansState(),
     papers: createMockPapers(),
     templates: [
       { id: 'article-en', name: 'General article', layer: 'builtin', languages: ['en'], venues: [] },
@@ -502,6 +505,23 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     dropAttachments: (threadId) => state.attachments.delete(threadId),
   });
 
+  /** Experiment plans of the points, and the results beside them. */
+  const plans = createPlansMock({
+    points: () => state.points,
+    runs: () => state.runs,
+    experiments: () => state.experiments,
+    ledger: () => state.ledger,
+    state: state.plans,
+    user: { kind: 'user', id: 'web' },
+    emit,
+    newExperiment: (title, point) => {
+      const id = nextId('E', state.experiments);
+      state.experiments.push({ id, slug: '', title, point_id: point, dir: `experiments/${id}`, created_at: now(), run_ids: [], revision: 0, updated_seq: 0, runs: 0 });
+      emit('experiment.created', id, { display_id: id, title }, WEB_USER);
+      return id;
+    },
+  });
+
   /** Experiments, runs, curves, the ledger, marks/import, the paper values view and external review. */
   const runs = createRunsMock({
     emit,
@@ -511,6 +531,8 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     papers: () => state.papers,
     resultsState: () => results.state,
     wsId: fx.WS_ID,
+    planExperiment: plans.experiment,
+    plan: plans.afterImport,
   });
 
   const nextId = (prefix: string, existing: { id: string }[]) => {
@@ -722,6 +744,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         if (from !== 'archived') break;
         if (!body.confirm) return error(422, 'point.purge_not_confirmed', 'Deleting a research point cannot be undone: confirm it.');
         state.points = state.points.filter((x) => x.id !== p.id);
+        delete state.plans.plans[p.id];
         emit('point.purged', p.id, { from }, WEB_USER);
         return new Response(null, { status: 204 });
       case 'archive': {
@@ -2700,7 +2723,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       return json(state.direction);
     }
     {
-      const res = runs.handle(method, sub, query, body);
+      const res = plans.handle(method, sub, query, body) ?? runs.handle(method, sub, query, body);
       if (res) return res;
     }
     {
@@ -3020,7 +3043,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         return !run ? [{ run: id, reason: 'not_found' }] : run.point_id !== p.id ? [{ run: id, reason: 'other_point' }] : [];
       });
       if (refused.length > 0) return error(422, 'point.evidence_runs_refused', 'Some runs cannot be used.', { point_id: p.id, runs: refused });
-      if (!b.dry_run && b.revision !== undefined && b.revision !== p.revision) return error(409, 'conflict', `${p.id} was changed elsewhere.`);
+      if (!b.dry_run && ((b.revision ?? p.revision) !== p.revision || (b.plan_seq ?? plans.seq(p.id)) !== plans.seq(p.id))) return error(409, 'conflict', `${p.id} was changed elsewhere.`);
       const arm = (name: 'method' | 'baseline', mean: number) => ({ seeds: (b[name] ?? []).map((_, i) => i + 1), n: b[name]?.length ?? 0, mean, std: 0.01 });
       const evidence: ExperimentEvidence = {
         metric: b.metric,
@@ -3043,12 +3066,14 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         rigor_notes: b.rigor_notes ?? {},
         void_runs: [],
         card_changed: false,
+        plan: plans.evidence(p.id, b) ?? null,
       };
       const assessment = { targets: ['tier/ccf-b-ai-ml-conf'], planned: true, reason: null };
+      const passes = RIGOR_ITEMS.every((item) => evidence.rigor[item] === true);
       if (b.dry_run) {
-        return json({ dry_run: true, revision: p.revision, evidence, passes: true, status: { from: p.status, to: p.status }, conclusion: p.conclusion, assessment });
+        return json({ dry_run: true, revision: p.revision, plan_seq: plans.seq(p.id), evidence, passes, status: { from: p.status, to: p.status }, conclusion: p.conclusion, assessment });
       }
-      p.experiment_evidence = { ...evidence, recorded_by: WEB_USER, recorded_at: now(), valid: true, passes: true };
+      p.experiment_evidence = { ...evidence, recorded_by: WEB_USER, recorded_at: now(), valid: true, passes };
       p.evidence_type = 'experiment';
       p.outdated_verdicts = p.venue_fit.map((f) => f.target_id);
       touch(p);

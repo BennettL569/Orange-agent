@@ -213,6 +213,7 @@ _REASON_PATTERNS: list[tuple[re.Pattern[str], str, tuple[str, ...]]] = [
         ("subject", "value"),
     ),
     (re.compile(r"^venue targets changed$"), "venue_targets", ()),
+    (re.compile(r"^plan (?P<subject>\S+) (?P<value>locked|answered)$"), "plan", ("subject", "value")),
     (re.compile(r"^(?P<subject>\S+) changed$"), "point", ("subject",)),
     (re.compile(r"^\(\+(?P<value>\d+) more\)$"), "more", ("value",)),
 ]

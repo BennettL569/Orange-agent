@@ -74,6 +74,7 @@ function useRunsSettled(ws: WorkspaceId) {
   const qc = useQueryClient();
   return () => {
     void qc.invalidateQueries({ queryKey: qk.runs(ws) });
+    void qc.invalidateQueries({ queryKey: qk.plans(ws) });
     void qc.invalidateQueries({ queryKey: qk.results(ws) });
     void qc.invalidateQueries({ queryKey: qk.datasets(ws) });
     void qc.invalidateQueries({ queryKey: qk.papers(ws) });

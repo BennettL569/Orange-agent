@@ -207,13 +207,11 @@ def test_assumption_reducer():
             "point_id": "P0001", "job_id": None, "recorded_by": "writer"}  # fmt: skip
     f("assumption.recorded", "A0007", data)
     a = f.qs.assumptions["A0007"]
-    assert a.basis.ref == "doi:x" and a.created_at == T0 and f.qs.max_assumption_number == 7
+    assert a.basis.ref == "doi:x" and a.created_at == T0
     f("assumption.recorded", "A0007", {**data, "text": "again"})
     assert f.qs.assumptions["A0007"].text == "t"
     f("assumption.recorded", "A0008", {**data, "basis": {"kind": "rumour", "ref": ""}})
     assert "A0008" not in f.qs.assumptions  # invalid basis: skipped, never crashes
-    f("assumption.recorded", "A0002", {**data, "display_id": "A0002"})
-    assert f.qs.max_assumption_number == 7
 
 
 def test_find_open_duplicate():

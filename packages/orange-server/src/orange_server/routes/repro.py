@@ -1,8 +1,8 @@
 """Reproduction packages (plan §5.10 "导出复现包"; ``docs/dev/COMPUTE.md`` §12).
 
-* ``POST …/repro`` ``{paper?, runs?, out?, zip?, include_code?}`` → 201 ``{name, path, relative_path?, zip,
-  files, bytes, in_workspace, manifest (summary), warnings, download?}``. Default destination
-  ``results/repro/`` (git-ignored); ``out`` is an absolute folder or file on this computer. Never
+* ``POST …/repro`` ``{paper?, runs?, out?, zip?, include_code?, include_plan?}`` → 201 ``{name, path,
+  relative_path?, zip, files, bytes, in_workspace, manifest (summary), warnings, download?}``. Default
+  destination ``results/repro/`` (git-ignored); ``out`` is an absolute folder or file on this computer. Never
   overwrites (409 ``repro.destination_exists``); nothing to export → 422 ``repro.nothing_to_export``.
 * ``GET …/repro/{name}`` → a zip package of ``results/repro/`` (404 ``repro.not_found`` otherwise).
 """
@@ -31,13 +31,16 @@ class ReproRequest(BaseModel):
     out: LocalPath | None = Field(default=None, description="Absolute destination; default results/repro/")
     zip: bool = Field(default=True, description="One .zip file (default) instead of a folder")
     include_code: bool = Field(default=True, description="Include git snapshots of the experiments' code")
+    include_plan: bool = Field(
+        default=True, description="Include the experiment plans, all versions (hypothesis, notes, budget)"
+    )
 
 
 @router.post("/workspaces/{ws}/repro", status_code=201)
 def create_repro(ow: WorkspaceDep, body: Annotated[ReproRequest, Body()]) -> dict[str, Any]:
     pkg, result = export_repro(
         ow.workspace, paper=body.paper or None, runs=body.runs, out=body.out, as_zip=body.zip,
-        include_code=body.include_code,
+        include_code=body.include_code, include_plan=body.include_plan,
     )  # fmt: skip
     folder = repro_dir(ow.workspace)
     in_workspace = result.path.parent == folder.resolve()

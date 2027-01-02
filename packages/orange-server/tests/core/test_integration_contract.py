@@ -2,7 +2,7 @@
 
 * (a) ``GET / PATCH /api/config`` - app-level settings, never secrets;
 * (c) orphaned jobs are listed with the running jobs of a workspace;
-* (f) generated point views are written on every point change and when a workspace is opened;
+* (f) generated point views and ``contract.yaml`` are written on every change and when a workspace is opened;
 * budget ``by_day``; doctor messages are catalog messages (``message_key`` + ``args``) and the
   home-level orphan check lists every orphaned job; demo-mode services are dropped with the
   exploration services after a config change; the real runtime uses the live provider resolver.
@@ -21,9 +21,11 @@ from orange_core.clock import frozen_clock
 from orange_core.config import load_app_config, patch_config, save_app_config
 from orange_core.i18n import t
 from orange_core.jobs import JobState
+from orange_core.plans import PlanService
 from orange_core.points import PointService
 from orange_core.points.views import parse_point_md
 from orange_core.workspace import init_workspace
+from orange_server import workspaces
 
 # --- (a) app-level settings ------------------------------------------------------------------------
 
@@ -203,13 +205,70 @@ def test_opening_a_workspace_writes_missing_views(api: Any, tmp_path: Path) -> N
 
 def test_closing_the_workspace_stops_writing_views(state: Any, ws_id: str, ow: Any) -> None:
     assert ow._unsubscribe_views is not None
+    assert ow._unsubscribe_plan_files is not None
     assert ow._unsubscribe_snapshots is not None
     workspace = ow.workspace
     subscribers = len(workspace._subscribers)
     ow.close()
-    # the point views and the git snapshots both stop
+    # the point views, the plan files and the git snapshots all stop
     assert ow._unsubscribe_views is None and ow._unsubscribe_snapshots is None
-    assert len(workspace._subscribers) == subscribers - 2
+    assert ow._unsubscribe_plan_files is None
+    assert len(workspace._subscribers) == subscribers - 3
+
+
+PLAN = {
+    "hypothesis": "Sparse is as good.",
+    "metrics": [{"name": "accuracy", "better": "higher"}],
+    "baselines": [{"name": "Dense"}],
+    "datasets": [{"name": "CIFAR-100"}],
+    "seeds": 3,
+    "success": "Within 0.5 points.",
+    "stop": "After 40 hours.",
+}
+
+
+def test_plan_files_are_written_on_opening_and_after_each_lock(api: Any, state: Any, tmp_path: Path) -> None:
+    root = tmp_path / "offline"
+    ws = init_workspace(root, name="offline")
+    try:
+        pid = PointService(ws).add_user_point("Idea planned while the server was not running").id
+        PlanService(ws).lock(pid, plan=PLAN, draft_seq=0, plan_seq=0)
+        locked = ws.state.plans.of(pid)
+    finally:
+        ws.close()
+    folder = root / locked.versions[0].dir
+    assert not folder.exists()
+    opened = api.post("/api/workspaces", {"path": str(root)})
+    assert opened.status_code in (200, 201), opened.text
+    assert (folder / "contract.yaml").read_text("utf-8") == locked.versions[0].contract
+
+    live = state.workspaces.get(opened.json()["id"]).workspace
+    changed = {**PLAN, "seeds": 5}
+    PlanService(live).lock(
+        pid, plan=changed, draft_seq=locked.draft_seq, plan_seq=locked.plan_seq, reason="more seeds"
+    )
+    assert (folder / "contract.yaml").read_text("utf-8") == live.state.plans.of(pid).versions[1].contract
+
+
+def test_plan_files_are_written_before_the_git_version_is_taken(
+    api: Any, state: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    there: list[bool] = []
+
+    def watch(ws: Any) -> Any:
+        return ws.subscribe(
+            lambda events: there.extend(
+                (ws.root / e.data["dir"] / "contract.yaml").is_file() for e in events if e.type == "plan.locked"
+            )
+        )
+
+    monkeypatch.setattr(workspaces, "subscribe_snapshots", watch)
+    opened = api.post("/api/workspaces", {"path": str(tmp_path / "new"), "init": True, "name": "new"})
+    assert opened.status_code in (200, 201), opened.text
+    live = state.workspaces.get(opened.json()["id"]).workspace
+    pid = PointService(live).add_user_point("Idea with a plan").id
+    PlanService(live).lock(pid, plan=PLAN, draft_seq=0, plan_seq=0)
+    assert there == [True]
 
 
 # --- budget by_day -----------------------------------------------------------------------------------

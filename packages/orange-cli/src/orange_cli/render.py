@@ -9,7 +9,7 @@ titles go through :func:`cell` (a plain :class:`~rich.text.Text`)."""
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -29,6 +29,7 @@ __all__ = [
     "cell",
     "conclusion_line",
     "evidence_block",
+    "evidence_line",
     "money",
     "option_text",
     "point_detail",
@@ -533,14 +534,14 @@ def _gap_lines(point: Mapping[str, Any]) -> list[Text]:
     return lines
 
 
-def evidence_block(evidence: Mapping[str, Any]) -> RenderableType:
+def evidence_block(evidence: Mapping[str, Any], since: Sequence[Mapping[str, Any]] = ()) -> RenderableType:
     """The recorded (or previewed) experiment evidence: E with its explanation, runs, the user's R
-    statement."""
+    statement. ``since``: its runs of which the user has said something else since (``evidence_since`` of the plan)."""
     method, baseline = _dict(evidence.get("method")), _dict(evidence.get("baseline"))
     better = str(evidence.get("better"))
     head = f"{s(evidence.get('metric'))} · " + label(f"points.evidence.better.{better}", better)
-    if evidence.get("split"):
-        head += f" · {evidence['split']}"
+    if split := _split_text(evidence):
+        head += f" · {split}"
     if evidence.get("unit"):
         head += f" · {evidence['unit']}"
     parts: list[RenderableType] = [Text(msg("points.evidence.title"), style="bold underline"), Text(head)]
@@ -559,6 +560,9 @@ def evidence_block(evidence: Mapping[str, Any]) -> RenderableType:
         else:
             reason = str(run.get("reason"))
             used = label(f"points.evidence.run_reason.{reason}", reason)
+        if run.get("metric"):
+            value, split = s(run["metric"]), run.get("split") or (evidence.get("split") and msg("points.evidence.no_split"))
+            used += msg("points.evidence.other_name", value=msg("plans.answer.runs", runs=value, why=split) if split else value)
         for row in rows:
             table.add_row(
                 cell(label(f"points.evidence.arm.{arm}", arm)),
@@ -594,7 +598,7 @@ def evidence_block(evidence: Mapping[str, Any]) -> RenderableType:
     for note in _items(evidence.get("notes")):
         parts.append(Text("  · " + label(f"points.evidence.note.{note}", str(note)), style="dim"))
 
-    date = str(evidence.get("recorded_at") or "")[:10]
+    date = _day(evidence["recorded_at"]) if evidence.get("recorded_at") else ""
     if date:
         actor = _dict(evidence.get("recorded_by"))
         parts.append(
@@ -607,23 +611,85 @@ def evidence_block(evidence: Mapping[str, Any]) -> RenderableType:
                 )
             )
         )
-        parts.append(Text(msg("points.evidence.statement", date=date), style="italic"))
+        statement = "points.evidence.statement_plan" if evidence.get("plan") else "points.evidence.statement"
+        parts.append(Text(msg(statement, date=date), style="italic"))
+    said, lines = _plan_of_evidence(evidence)
     rigor = _dict(evidence.get("rigor"))
     notes = _dict(evidence.get("rigor_notes"))
     for item in RIGOR_ITEMS:
         answer = {True: "passed", False: "failed"}.get(rigor.get(item), "unanswered")
-        line = f"  {label(f'points.rigor.{item}', item)}: {msg(f'cli.point.evidence.answer.{answer}')}"
+        state, (source, text) = msg(f"cli.point.evidence.answer.{answer}"), said.get(item, ("", ""))
+        if source and answer != "unanswered":
+            state = msg("plans.evidence.state", state=state, source=msg(f"plans.evidence.by_{source}"))
+        line = f"  {label(f'points.rigor.{item}', item)}: {state}"
         if notes.get(item):
             line += f" — {notes[item]}"
         parts.append(Text(line))
-    if any(rigor.get(item) is not True for item in RIGOR_ITEMS):
-        parts.append(Text(msg("points.evidence.rigor_open"), style="yellow"))
+        if text:
+            parts.append(Text(f"    {text}", style="dim"))
     void = _items(evidence.get("void_runs"))
+    gaps = (int(evidence.get("e_score") or 0) < 3, any(rigor.get(item) is not True for item in RIGOR_ITEMS))
+    if any(gaps):
+        gap = "both" if all(gaps) else "score" if gaps[0] else "rigor"
+        parts.append(Text(msg(f"points.evidence.{gap}_open"), style="yellow"))
+    elif not void and not evidence.get("card_changed") and not since:
+        parts.append(Text(msg("points.evidence.enough"), style="green"))
     if void:
         parts.append(Text(msg("points.evidence.void", runs=", ".join(map(str, void))), style="red"))
     if evidence.get("card_changed"):
         parts.append(Text(msg("points.evidence.card_changed"), style="red"))
+    if since:
+        parts.append(Text(since_line(since), style="yellow"))
+    if lines:
+        parts.append(Text(msg("plans.evidence.title"), style="bold"))
+        parts += [Text(f"  {line}") for line in lines]
     return Group(*parts)
+
+
+def since_line(runs: Sequence[Mapping[str, Any]]) -> str:
+    """That the user has said something else about runs of the recorded evidence since."""
+    from orange_core.i18n import get_locale
+    from orange_core.points.model import PlanAnswerRun
+    from orange_core.points.plan_text import runs_text
+
+    named = runs_text([PlanAnswerRun.model_validate(run) for run in runs], get_locale())
+    return msg("plans.evidence.since", runs=named)
+
+
+def _split_text(evidence: Mapping[str, Any]) -> str:
+    """The data split of ``evidence``; some of its runs may have their value from another one."""
+    split = str(evidence.get("split") or "")
+    some = split and "other_split" in _items(evidence.get("notes"))
+    return msg("points.evidence.split_some", split=split) if some else split
+
+
+def evidence_line(evidence: Mapping[str, Any]) -> str:
+    """Which evidence this is: the metric, what it was compared with, and its strength."""
+    comma, metric = msg("points.view.list_separator"), s(evidence.get("metric"))
+    if split := _split_text(evidence):
+        metric = msg("plans.answer.runs", runs=metric, why=split)
+    did = _dict(_dict(evidence.get("plan")).get("compared"))
+    against, where = comma.join(_items(did.get("baselines"))), comma.join(_items(did.get("datasets")))
+    if against and where:
+        against = msg("plans.answer.runs", runs=against, why=where)
+    runs = [str(r.get("run_id")) for r in map(_dict, _items(evidence.get("runs"))) if r.get("arm") == "baseline"]
+    return msg("points.evidence.line", metric=metric, baseline=against or comma.join(runs), score=s(evidence.get("e_score")))
+
+
+def _plan_of_evidence(evidence: Mapping[str, Any]) -> tuple[dict[str, tuple[str, str]], list[str]]:
+    """What the experiment plan says about recorded evidence: for every rigor item whose answer counts (``plan`` or
+    ``user``) and the sentence of the plan, then what a reader has to know besides. Empty without a plan."""
+    from orange_core.i18n import get_locale
+    from orange_core.points.model import ExperimentEvidence
+    from orange_core.points.plan_text import answer_text, plan_lines
+    from orange_core.shared_types import RigorItem
+
+    if not evidence.get("plan"):
+        return {}, []
+    found, locale = ExperimentEvidence.model_validate(evidence), get_locale()
+    assert found.plan is not None
+    said = {i.value: (found.answered_by(i), answer_text(found, i, locale)) for i in RigorItem}
+    return said, plan_lines(found.plan, locale)
 
 
 def _stat(value: Any) -> str:
@@ -885,8 +951,10 @@ def point_detail(
     currency_info: Mapping[str, Any] | None = None,
     *,
     targets: Mapping[str, Any] | None = None,
+    since: Sequence[Mapping[str, Any]] = (),
 ) -> RenderableType:
-    """Card view: header, conclusion line, 7 dimension bars with ±, venue matrix, closest work.
+    """Card view: header, conclusion line, 7 dimension bars with ±, venue matrix, closest work. ``since``: as in
+    :func:`evidence_block`.
     Models and the web wrote most of it, so no text may steer the terminal."""
     point, targets = _printable(point), _printable(targets)
     parts: list[RenderableType] = []
@@ -970,7 +1038,7 @@ def point_detail(
     evidence = point.get("experiment_evidence")
     if isinstance(evidence, Mapping):
         parts.append(Text(""))
-        parts.append(evidence_block(evidence))
+        parts.append(evidence_block(evidence, [_printable(run) for run in since]))
 
     closest = _closest_table(point)
     if closest is not None:

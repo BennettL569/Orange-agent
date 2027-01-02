@@ -9,7 +9,7 @@ checks each point against the literature and the reasoning of several model fami
 honestly against your target venues or venue tiers. When something is unclear, it puts a question in
 your inbox instead of guessing.
 
-> **Version 0.1.0 is an early build for personal use; no public release exists yet.** The research-point
+> **Version 0.1.0 is an early build: the source is public, but no release has been published yet.** The research-point
 > engine (M1a nodes 1 and 2) and writing, citations and review (M1b) work. Orange does not run experiments:
 > you run them on your own computer or servers and import the results with `orange run import`. See "Status" below.
 
@@ -61,6 +61,7 @@ The step-by-step tutorial is the [user guide](docs/user-guide/en.md).
 
 **Research points and verification**
 - Adding a point drafts a card first (with papers, PDFs, or ideas imported from notes). Verification starts after you confirm it. Quick, standard and deep all support reasoning checks. Standard and deep can automatically revise an eligible agent point once if a fatal flaw is confirmed or remains unsettled.
+- An experiment plan for a point: metrics, baselines, datasets, seeds, success and stop criteria, locked with a date before the runs. Orange then shows which planned results are missing and what differs from the plan. It only writes the plan; it runs nothing and writes no scripts for it.
 - Experimental evidence comes from runs you import: you choose the metric, the method runs and the baseline runs, code computes the evidence score E by fixed rules (seeds, stability, significance), and you confirm the rigor checklist.
 - The full state machine: work stages after selection, completion, archive, permanent deletion; re-scoring under the current rubric, settling disputed scores, two-way `point.md` sync; a question inbox (optional system notifications).
 
@@ -106,7 +107,7 @@ The step-by-step tutorial is the [user guide](docs/user-guide/en.md).
 - Running experiments (a decision, see above); Docker / SSH experiment executors, Snakemake pipelines, MLflow.
 - Elo tournament ranking of ideas; reading edits back from Word (Word is export only); Zotero sync.
 - The Electron desktop shell, interactive terminal chat (TUI), native Windows (use WSL2); the plugin API, ACP.
-- A public release: none exists yet (install from a source checkout or release files, see "Install").
+- A published GitHub release: none exists yet (install from a source checkout, git or release files, see "Install").
 
 **Known open items**:
 
@@ -115,7 +116,7 @@ The step-by-step tutorial is the [user guide](docs/user-guide/en.md).
 - The fields of the 3 venue profiles have not been checked by a person yet; the evidence bars of the tier profiles are Orange's estimates.
 - The OpenAlex source ids of NeurIPS and ICLR await confirmation.
 
-Quality gates: about 11,600 automated Python tests plus the web tests; CI on ubuntu and macOS; offline eval gates on every PR that touches prompts or scoring; hard-coded UI string checks and pseudo-locale layout screenshots; real-model evals are run by hand on the maintainer's computer, not in CI.
+Quality gates: about 12,100 automated Python tests plus the web tests; CI on ubuntu and macOS; offline eval gates on every PR that touches prompts or scoring; hard-coded UI string checks and pseudo-locale layout screenshots; real-model evals are run by hand on the maintainer's computer, not in CI.
 
 ## Install
 
@@ -128,13 +129,13 @@ need Python or Node. If no uv is installed, the installer downloads a pinned
 | Published release (recommended, once one exists) | `curl -LsSf https://github.com/BennettL569/Orange-agent/releases/latest/download/install.sh \| sh`, or `sh packaging/install.sh` (GitHub release v0.1.0) | everyday use | includes the web UI |
 | Release files you built or were given | `scripts/build_release.sh`, then `sh packaging/install.sh --source dist` | your own builds | building the web UI needs pnpm; installing does not |
 | Source checkout | `sh packaging/install.sh --source /path/to/Orange-agent` | following local code | built with uv only; includes the web UI only if `scripts/build_web.sh` ran in the checkout |
-| git | `sh packaging/install.sh --source git+ssh://git@github.com/BennettL569/Orange-agent[@REF]` | developers | cloned with your git login, then built like a checkout: **no web UI** (build output is not committed) |
+| git | `sh packaging/install.sh --source git+https://github.com/BennettL569/Orange-agent[@REF]` | developers | cloned with git (the repository is public, no login needed), then built like a checkout: **no web UI** (build output is not committed) |
 
 Every method installs the same way: Orange gets its own environment in `~/.orange/runtime/env` (with its
 Python in `~/.orange/runtime/python`), every third-party package is checked against the sha256 recorded in
 `uv.lock`, and `orange` is linked into `~/.local/bin`. Nothing else on the system changes.
 
-**No public release yet.** The default source is the GitHub release v0.1.0, which has not been
+**No GitHub release yet.** The default source is the GitHub release v0.1.0, which has not been
 published yet. Until then, `sh packaging/install.sh` stops with a message that
 names the alternatives: a source checkout or release files (`--source`). Details:
 [packaging/README.md, "Installing without a published release"](packaging/README.md#12-installing-without-a-published-release).
@@ -265,6 +266,7 @@ Global options: `-w/--workspace PATH|ID`, `--json` (machine-readable output), `-
 | `orange point verify P0007 …` / `select P0007 --venue …` / `archive` / `restore` / `pin` / `unpin` | verify, select, archive, restore, pin |
 | `orange point fix P0007 D3 [--undo]` | tick off a defect listed by the reasoning check (changes only the count, never the verdict) |
 | `orange point rate [P0007]` / `orange point archive P0007 --reason "…" [--never-again]` / `orange point judgement` | rate points (blind without an ID), archive with a reason, see what the explorers are told |
+| `orange exp plan P0007` / `edit` / `lock` / `check` / `assign R0001 …` / `metric P0007 accuracy --is acc` / `verdict` / `export` | experiment plan: write, lock, compare with the imported results, say what a run or a value is, your conclusion, save as a sheet |
 | `orange point start P0007` / `stage` / `complete` / `pause` / `resume` / `purge` | work stages after selection, completion, pause, permanently delete an archived point |
 | `orange point rescore [P0007 …] [--budget] [--yes]` / `review-score P0007 C --note …` / `assess P0007 --venue …` | re-score under the current rubric, settle a disputed score, fine venue assessment |
 | `orange point sync P0007` | import your edits of `points/P0007-*/point.md` |
@@ -406,8 +408,8 @@ Use a temporary `ORANGE_HOME` for tests and manual runs; never touch your real `
 
 ## License
 
-Orange is for personal use for now and has no open-source license yet. Every dependency is chosen to
+Orange is licensed under [Apache-2.0](LICENSE). Every dependency is chosen to
 be compatible with Apache-2.0, and `scripts/check_licenses.py` enforces this in CI (policy in
-[docs/dev/CI.md](docs/dev/CI.md)). Material ported from other projects is recorded in
+[docs/dev/CI.md](docs/dev/CI.md)). Material ported from other projects keeps its own license and is recorded in
 `third_party/` and [docs/porting/](docs/porting/). Model catalog data comes from
 [models.dev](https://models.dev) (MIT).

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -19,10 +21,12 @@ from orange_capabilities.tools.points import (
     ResourcesPatch,
     ValidationPatch,
 )
+from orange_core.clock import utcnow
 from orange_core.errors import ConflictError, ValidationFailed
 from orange_core.events import Actor
 from orange_core.experiments import ExperimentService
 from orange_core.literature import InvalidIdentifier
+from orange_core.plans import PlanService
 from orange_core.points import Action, InvalidTransition, PointNotFound, PointStatus, card_digest
 from orange_core.points.experiment_evidence import EvidenceRequest
 from orange_core.points.model import ValidationKind
@@ -91,8 +95,38 @@ def test_experiment_evidence_is_read_only_for_the_agent(
     assert_json_safe(card, tmp_path)
     evidence = card["experiment_evidence"]
     assert evidence["e_score"] == 3 and evidence["valid"] is True
-    assert evidence["rigor_is_user_statement"] is True and len(evidence["runs"]) == 6
+    assert set(evidence["rigor_from"].values()) == {"user"} and len(evidence["rigor_from"]) == 5
+    assert len(evidence["runs"]) == 6
     assert not [name for name in tools.__all__ if "evidence" in name]
+
+
+def test_the_agent_is_told_what_the_experiment_plan_answers(
+    ctx: ToolContext, services: ToolServices, scores: Scores, ws: Workspace, tmp_path: Path
+) -> None:
+    point = services.points.create_candidate(title="Evidence", problem="p", hypothesis="h", scores=scores(4))
+    plan = {
+        "hypothesis": "h", "metrics": [{"name": "acc", "better": "higher"}], "baselines": [{"name": "CNN"}],
+        "datasets": [{"name": "D1"}], "seeds": 1, "success": "better", "stop": "a week",
+    }  # fmt: skip
+    PlanService(ws).lock(point.id, plan=plan, draft_seq=0, plan_seq=0)
+    start = (utcnow() + timedelta(minutes=5)).isoformat()
+    ids = []
+    for label, value in (("method", 0.9), ("CNN", 0.8)):
+        folder = tmp_path / label
+        folder.mkdir()
+        run = {"exit_code": 0, "seed": 1, "started_at": start, "labels": {"plan": label}}
+        (folder / "run.json").write_text(json.dumps(run), encoding="utf-8")
+        (folder / "metrics.json").write_text(json.dumps({"acc": value}), encoding="utf-8")
+        ids.append(ExperimentService(ws).import_run(folder, point_id=point.id, title="t").run.id)
+    swap = {"no_post_hoc_metric_swap": False}
+    request = EvidenceRequest(metric="acc", better="higher", method=ids[:1], baseline=ids[1:], rigor=swap)
+    services.points.record_evidence(point.id, request)
+    evidence = tools.get_point(ctx, point.id)["experiment_evidence"]
+    assert evidence["rigor"]["preregistered_metric"] is True
+    assert evidence["rigor"]["no_post_hoc_metric_swap"] is False
+    who = evidence["rigor_from"]
+    assert who["preregistered_metric"] == "plan"
+    assert {who[item] for item in who if item != "preregistered_metric"} == {"user"}
 
 
 def test_get_point_is_compact_and_complete(

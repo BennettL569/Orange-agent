@@ -409,6 +409,8 @@ class EvidencePreview(BaseModel):
     """The card conclusion after the recording."""
     revision: int
     """The point's revision the preview was computed from (``expected_revision`` of the recording)."""
+    plan_seq: int
+    """The same for what the experiment plan says (``plan_seq`` of the recording)."""
     point: ResearchPoint
     """The simulated point after the recording."""
 
@@ -1387,7 +1389,8 @@ class PointService:
     ) -> ResearchPoint | None:
         """Delete an archived point for good (its events stay in the log; the projection drops it).
         Returns the point as it was (``None`` when ``idem`` shows it was already purged by this
-        command). Generated view files are removed unless ``remove_files=False``."""
+        command). Generated view files and the files of its experiment plan are removed unless
+        ``remove_files=False``; its experiment and the imported runs stay."""
         actor = actor or Actor.user()
         with self.ws.transaction():
             if self._replayed(idem) is not None and pid not in self._state:
@@ -1396,7 +1399,12 @@ class PointService:
             self._check_revision(point, expected_revision)
             plan_transition(point.status, Action.PURGE)
             snapshot = point.model_copy(deep=True)
+            experiment_plan = self.ws.state.plans.of(pid)
             self._commit([self._event(ev.PURGED, pid, actor, {"from": point.status.value})], idem)
+            if remove_files:  # before the subscribers hear of it: the git version is without the files
+                from orange_core.plans.files import remove_plan_files  # plans reads points too
+
+                remove_plan_files(self.ws, experiment_plan)
         if remove_files:
             try:
                 remove_views(self.ws, snapshot)
@@ -1888,10 +1896,10 @@ class PointService:
 
         point = self._require(pid)
         evidence = collect_evidence(self.ws, point, request)
-        data = evidence.model_dump(
-            mode="json",
-            exclude={"recorded_by", "recorded_at", "recorded_seq", "void_runs", "card_changed"},
-        )
+        exclude = {"recorded_by", "recorded_at", "recorded_seq", "void_runs", "card_changed"}
+        if evidence.plan is None:
+            exclude.add("plan")  # without a plan the log holds what it always held
+        data = evidence.model_dump(mode="json", exclude=exclude)
         events = [self._event(ev.EVIDENCE_RECORDED, pid, actor, {"evidence": data})]
         point_after = self._after(events).get(pid)
         new_status = evidence_outcome(point_after, point.experiment_evidence)
@@ -1914,7 +1922,7 @@ class PointService:
         :class:`EvidenceMetricUnknown`) and :class:`~orange_core.points.evidence.EvidenceRefused`.
         """
         # read first: an edit during the computation then makes recording this preview a conflict
-        revision = self._require(pid).revision
+        revision, plan_seq = self._require(pid).revision, self.ws.state.plans.of(pid).plan_seq
         _events, evidence, status_from, status_to, final_point = self._evidence_events(
             pid, request, Actor.user()
         )
@@ -1924,6 +1932,7 @@ class PointService:
             status_to=status_to,
             conclusion=self.conclusion_for(final_point),
             revision=revision,
+            plan_seq=plan_seq,
             point=final_point,
         )
 
@@ -1933,13 +1942,15 @@ class PointService:
         request: EvidenceRequest,
         *,
         expected_revision: int | None = None,
+        plan_seq: int | None = None,
         actor: Actor | None = None,
         idem: str | None = None,
     ) -> ResearchPoint:
         """Record experiment evidence (``point.evidence_recorded`` plus, when the status changes,
         ``point.transitioned`` with reason ``experiment_evidence``), in one batch. Recording again
         simply replaces the evidence. Raises :class:`~orange_core.errors.ConflictError` for a stale
-        ``expected_revision`` and :class:`~orange_core.points.evidence.EvidenceRefused` in a status
+        ``expected_revision`` or ``plan_seq`` (the experiment plan, or what was said about its runs, changed since
+        the preview) and :class:`~orange_core.points.evidence.EvidenceRefused` in a status
         that cannot record."""
         actor = actor or Actor.user()
         with self.ws.transaction():
@@ -1947,6 +1958,12 @@ class PointService:
                 return self.get(pid)
             point = self._require(pid)
             self._check_revision(point, expected_revision)
+            now = self.ws.state.plans.of(pid).plan_seq
+            if plan_seq is not None and plan_seq != now:
+                raise ConflictError(
+                    f"the experiment plan of {pid} changed since it was read",
+                    details={"point_id": pid, "expected_plan_seq": plan_seq, "plan_seq": now},
+                )
             events, *_ = self._evidence_events(pid, request, actor)
             self._commit(events, idem)
         return self.get(pid)

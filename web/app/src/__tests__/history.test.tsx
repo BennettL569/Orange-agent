@@ -219,15 +219,35 @@ describe('HistoryPage', () => {
     expect(within(second).getByText('研究点 P0006 已改动，实验运行 R0002 标记为 论文用')).toBeTruthy();
   });
 
-  it('renders venue profile and target snapshot reasons in English and Chinese', async () => {
+  it('renders venue profile, target and experiment plan reasons in English and Chinese', async () => {
     const reasons = [
       { kind: 'venue_profile', subject: 'venue/mine', value: 'created' },
       { kind: 'venue_profile', subject: 'venue/mine', value: 'deleted' },
       { kind: 'venue_targets' },
+      { kind: 'plan', subject: 'P0007', value: 'locked' },
+      { kind: 'plan', subject: 'P0008', value: 'answered' },
     ];
     for (const [locale, expected] of [
-      ['en', ['Venue profile venue/mine created', 'Venue profile venue/mine deleted', 'Target venues changed']],
-      ['zh-CN', ['创建了投稿目标画像 venue/mine', '删除了投稿目标画像 venue/mine', '投稿目标已更改']],
+      [
+        'en',
+        [
+          'Venue profile venue/mine created',
+          'Venue profile venue/mine deleted',
+          'Target venues changed',
+          'Experiment plan of P0007 locked',
+          'Answers or verdict on the experiment plan of P0008 changed',
+        ],
+      ],
+      [
+        'zh-CN',
+        [
+          '创建了投稿目标画像 venue/mine',
+          '删除了投稿目标画像 venue/mine',
+          '投稿目标已更改',
+          'P0007 的实验计划书已定稿',
+          'P0008 的实验计划书：说明或结论有更新',
+        ],
+      ],
     ] as const) {
       const backend = createMockBackend();
       backend.state.config.locale.ui_locale = locale;

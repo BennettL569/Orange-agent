@@ -65,6 +65,15 @@ def test_ledger_view_filters_and_total(svc: ExperimentService, workspace: Worksp
         svc.ledger_view(mark="maybe")
 
 
+def test_a_line_that_is_not_text_is_skipped(svc: ExperimentService, tmp_path: Path) -> None:
+    """As a line that is no JSON: one bad byte does not take the results away."""
+    _seed_runs(svc, tmp_path)
+    whole = svc.ledger_path.read_bytes()
+    first, rest = whole.split(b"\n", 1)
+    svc.ledger_path.write_bytes(first + b"\n\xff\xfe garbage\n{broken\n\n" + rest)
+    assert svc.ledger_view()["total"] == 4
+
+
 def test_ledger_view_pagination(svc: ExperimentService, tmp_path: Path) -> None:
     _seed_runs(svc, tmp_path)
     page = svc.ledger_view(limit=2, offset=1)

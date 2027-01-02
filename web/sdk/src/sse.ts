@@ -4,8 +4,9 @@
  * Frames are `id: <seq>\nevent: <type>\ndata: <event JSON>\n\n`. Resuming:
  *
  * - while the browser's EventSource reconnects by itself it sends `Last-Event-ID: <seq>` natively;
- * - when the EventSource gives up (readyState CLOSED: HTTP error, server restart refused, …) this
- *   module opens a new one with `?since=<last seq>` after a back-off;
+ * - when the EventSource gives up (readyState CLOSED: HTTP error, server restart refused, …), or its
+ *   own reconnect failed as well (it would go on every few seconds for ever), this module opens a new
+ *   one with `?since=<last seq>` after a back-off;
  * - events with `seq <= last seen seq` are dropped, so overlaps after a resume are harmless;
  * - a jump in `seq` (an event type we had no listener for, or frames lost while disconnected)
  *   and any re-open without a known seq call `onGap`, so the app can refetch everything.
@@ -145,18 +146,16 @@ export function subscribeEvents(
     };
     es.onerror = () => {
       if (closed || source !== es) return;
-      if (es.readyState === EVENT_SOURCE_CLOSED) {
-        // The browser gave up; reopen ourselves with ?since=<last seq>.
-        es.close();
-        source = null;
-        attempt += 1;
-        setState('reconnecting');
-        options.onFatalClose?.();
-        timer = setTimeout(connect, delay(attempt));
-      } else {
-        // Native retry in progress; it sends Last-Event-ID itself.
-        setState('reconnecting');
-      }
+      const gaveUp = es.readyState === EVENT_SOURCE_CLOSED;
+      attempt += 1;
+      setState('reconnecting');
+      // Native retry in progress; it sends Last-Event-ID itself.
+      if (!gaveUp && attempt === 1) return;
+      // The browser gave up, or its retry failed; reopen ourselves with ?since=<last seq>.
+      es.close();
+      source = null;
+      if (gaveUp) options.onFatalClose?.();
+      timer = setTimeout(connect, delay(attempt));
     };
   };
 

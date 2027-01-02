@@ -68,19 +68,24 @@ export function ReproResultView({ ws, result }: { ws: WorkspaceId; result: Repro
   );
 }
 
+/** What a package may leave out; the fields of `ReproRequest`. */
+const ALL_INCLUDED = { zip: true, include_code: true, include_plan: true };
+type Options = typeof ALL_INCLUDED;
+
 /** Export options shared by the page form and the paper's button. */
-function ReproOptions({ zip, setZip, code, setCode }: { zip: boolean; setZip: (v: boolean) => void; code: boolean; setCode: (v: boolean) => void }) {
+function ReproOptions({ value, onChange }: { value: Options; onChange: (v: Options) => void }) {
   const { t } = useT();
+  const box = (key: keyof Options, text: string) => (
+    <label className="inline-flex items-center gap-2">
+      <input type="checkbox" checked={value[key]} onChange={(e) => onChange({ ...value, [key]: e.target.checked })} />
+      {text}
+    </label>
+  );
   return (
     <div className="mb-3 flex flex-wrap gap-x-5 gap-y-1 text-sm">
-      <label className="inline-flex items-center gap-2">
-        <input type="checkbox" checked={zip} onChange={(e) => setZip(e.target.checked)} />
-        {t('web.results.repro.zip')}
-      </label>
-      <label className="inline-flex items-center gap-2">
-        <input type="checkbox" checked={code} onChange={(e) => setCode(e.target.checked)} />
-        {t('web.results.repro.include_code')}
-      </label>
+      {box('zip', t('web.results.repro.zip'))}
+      {box('include_code', t('web.results.repro.include_code'))}
+      {box('include_plan', t('web.results.repro.include_plan'))}
     </div>
   );
 }
@@ -97,8 +102,7 @@ export function ReproPanel({ ws }: { ws: WorkspaceId }) {
   const [scope, setScope] = useState<'paper' | 'runs'>('paper');
   const [paper, setPaper] = useState('');
   const [picked, setPicked] = useState<string[]>([]);
-  const [zip, setZip] = useState(true);
-  const [code, setCode] = useState(true);
+  const [options, setOptions] = useState(ALL_INCLUDED);
   const paperList = papers.data ?? [];
   const chosenPaper = paper || paperList[0]?.id || '';
   const canSubmit = (scope === 'paper' ? chosenPaper !== '' : picked.length > 0) && !exportRepro.isPending && !readOnly;
@@ -106,7 +110,7 @@ export function ReproPanel({ ws }: { ws: WorkspaceId }) {
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!canSubmit) return;
-    exportRepro.mutate(scope === 'paper' ? { paper: chosenPaper, zip, include_code: code } : { runs: picked, zip, include_code: code });
+    exportRepro.mutate(scope === 'paper' ? { paper: chosenPaper, ...options } : { runs: picked, ...options });
   };
 
   return (
@@ -138,7 +142,7 @@ export function ReproPanel({ ws }: { ws: WorkspaceId }) {
         ) : (
           <RunPicker legend={t('web.results.repro.runs_legend')} runs={runs} value={picked} onChange={setPicked} max={200} />
         )}
-        <ReproOptions zip={zip} setZip={setZip} code={code} setCode={setCode} />
+        <ReproOptions value={options} onChange={setOptions} />
         <button type="submit" className="btn btn-primary" disabled={!canSubmit} aria-busy={exportRepro.isPending} title={readOnly ? hint : undefined}>
           {t('web.results.repro.export')}
         </button>
@@ -158,19 +162,18 @@ export function PaperReproPanel({ ws, paperId }: { ws: WorkspaceId; paperId: str
   const { t } = useT();
   const exportRepro = useExportRepro(ws);
   const { readOnly, hint } = useReadOnly(ws);
-  const [zip, setZip] = useState(true);
-  const [code, setCode] = useState(true);
+  const [options, setOptions] = useState(ALL_INCLUDED);
   return (
     <Section title={t('web.results.repro.title')} id="paper-repro">
       <p className="muted mb-3 text-xs">{t('web.results.repro.paper_intro')}</p>
-      <ReproOptions zip={zip} setZip={setZip} code={code} setCode={setCode} />
+      <ReproOptions value={options} onChange={setOptions} />
       <button
         type="button"
         className="btn"
         disabled={exportRepro.isPending || readOnly}
         title={readOnly ? hint : undefined}
         aria-busy={exportRepro.isPending}
-        onClick={() => exportRepro.mutate({ paper: paperId, zip, include_code: code })}
+        onClick={() => exportRepro.mutate({ paper: paperId, ...options })}
       >
         {t('web.results.repro.export_paper')}
       </button>

@@ -10,6 +10,7 @@ import type {
   Experiment,
   ExternalReviewPlan,
   ExternalReviewResult,
+  ImportRunPlan,
   LedgerEntry,
   LedgerItem,
   OrangeEvent,
@@ -45,6 +46,10 @@ export interface RunsMockDeps {
   /** The shared "Data & figures" state, so a run's data manifest matches the datasets page. */
   resultsState: () => { runsDataDiffers: string[]; manifest: { sha256: string | null } };
   wsId: string;
+  /** The experiment of the plan of a point. */
+  planExperiment: (point: string) => string | undefined;
+  /** `plan` of an import answer: what the run is in the experiment plan of its point. */
+  plan: (run: RunSummary) => ImportRunPlan | null;
 }
 
 const slug = (text: string) => {
@@ -121,7 +126,8 @@ export function createRunsMock(deps: RunsMockDeps) {
       return error(409, 'run.already_imported', `these files were already imported as ${existingId}`, { run: existingId, experiment: existing?.experiment_id ?? 'E0001' });
     }
     if (body.mark === 'void') return error(422, 'validation_failed', 'a run cannot be imported as void', { fields: ['mark'] });
-    const eid = (body.experiment as string) || nextId('E', deps.experiments.map((e) => e.id));
+    const planned = body.point && !body.title ? deps.planExperiment(body.point as string) : undefined;
+    const eid = (body.experiment as string) || planned || nextId('E', deps.experiments.map((e) => e.id));
     let exp = deps.experiments.find((e) => e.id === eid);
     const created = !exp;
     if (!exp) {
@@ -136,6 +142,7 @@ export function createRunsMock(deps: RunsMockDeps) {
       experiment_id: eid,
       point_id: point,
       dir: `${exp.dir}/runs/${rid}`,
+      folder: path.replace(/\/+$/, '').split('/').pop()!,
       origin: 'import',
       status: 'succeeded',
       exit_code: 0,
@@ -169,12 +176,12 @@ export function createRunsMock(deps: RunsMockDeps) {
     state.curves[rid] = { run: rid, source: null, metrics: [], series: [], truncated: false, skipped: 0, lines: 0 };
     const prev = state.importedPaths.get(path);
     const warnings = [
-      ...(path.includes('links') ? ['symlink_skipped:latest', 'renamed:artifacts/_renamed/notes.txt', 'env_lock_detected:artifacts/uv.lock', 'provenance_partial'] : []),
+      ...(path.includes('links') ? ['symlink_skipped:latest', 'renamed:artifacts/_renamed/notes.txt', 'env_lock_detected:artifacts/uv.lock', 'provenance_partial', 'time_without_zone', 'start_without_time', 'start_after_import', 'start_too_early'] : []),
       ...(prev && body.allow_duplicate ? [`duplicate_of:${prev}`] : []),
     ];
     state.importedPaths.set(path, rid);
     deps.emit('run.imported', rid, { display_id: rid, experiment_id: eid, point_id: point, mark: run.mark }, USER);
-    return json({ run, experiment: exp, experiment_created: created, ledger_entries: 1, warnings }, 201);
+    return json({ run, experiment: exp, experiment_created: created, ledger_entries: 1, warnings, plan: deps.plan(run) }, 201);
   };
 
   const ledgerView = (query: URLSearchParams): Response => {

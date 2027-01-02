@@ -8,6 +8,8 @@ experiment code … are, see ``workspace.GITIGNORE_LINES``) after the moments wo
 * the research direction was set (``direction.set``);
 * the user changed a research point (any ``point.*`` event with a user actor: ``point sync``,
   edits, selection, archiving …);
+* an experiment plan was locked, or the user said what belongs to it (``plan.locked``, ``plan.matched``,
+  ``plan.judged``: its ``contract.yaml`` is committed; a saved draft makes no version);
 * a run was imported or marked (``run.imported``, ``run.marked``: the ledger and ``run.json``
   change with them);
 * a paper was created, built successfully, or changed status (``paper.created``, ``paper.built``
@@ -222,6 +224,12 @@ def _reasons(events: Iterable[Event]) -> list[str]:
             reasons.append("research direction set")
         elif event.type.startswith("point.") and event.actor.kind == "user" and event.subject:
             reasons.append(f"{event.subject} changed")
+        elif event.type == "plan.locked" and event.subject:
+            reasons.append(f"plan {event.subject} locked")
+        elif event.type in ("plan.matched", "plan.judged") and event.subject:
+            # the first lock leaves earlier runs out of the plan in the same commit: that is no answer of its own
+            if event.type == "plan.judged" or reasons[-1:] != [f"plan {event.subject} locked"]:
+                reasons.append(f"plan {event.subject} answered")
         elif event.type == "run.imported" and event.subject:
             reasons.append(f"run {event.subject} imported")
         elif event.type == "run.marked" and event.subject:

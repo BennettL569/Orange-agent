@@ -155,6 +155,74 @@
       "title": "EvidenceArm",
       "type": "object"
     },
+    "EvidencePlan": {
+      "description": "The experiment plan beside the evidence, as it was at the recording\n(:meth:`orange_core.plans.rules.PlanCheck.evidence`).",
+      "properties": {
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        },
+        "sha256": {
+          "title": "Sha256",
+          "type": "string"
+        },
+        "locked_at": {
+          "format": "date-time",
+          "title": "Locked At",
+          "type": "string"
+        },
+        "answers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/PlanAnswer"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/RigorItem"
+          },
+          "title": "Answers",
+          "type": "object"
+        },
+        "compared": {
+          "$ref": "#/$defs/PlanCompared"
+        },
+        "left_out": {
+          "items": {
+            "$ref": "#/$defs/PlanLeftOut"
+          },
+          "title": "Left Out",
+          "type": "array"
+        },
+        "said": {
+          "items": {
+            "$ref": "#/$defs/PlanSaid"
+          },
+          "title": "Said",
+          "type": "array"
+        },
+        "still_to_run": {
+          "items": {
+            "$ref": "#/$defs/PlanOpenItem"
+          },
+          "title": "Still To Run",
+          "type": "array"
+        },
+        "other_metrics": {
+          "items": {
+            "$ref": "#/$defs/PlanOtherMetric"
+          },
+          "title": "Other Metrics",
+          "type": "array"
+        }
+      },
+      "required": [
+        "version",
+        "sha256",
+        "locked_at",
+        "answers",
+        "compared"
+      ],
+      "title": "EvidencePlan",
+      "type": "object"
+    },
     "EvidenceRun": {
       "description": "One named run of an evidence recording: its arm, whether it was used, and why not.",
       "properties": {
@@ -190,6 +258,30 @@
           ],
           "default": null,
           "title": "Reason"
+        },
+        "metric": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric"
+        },
+        "split": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Split"
         }
       },
       "required": [
@@ -377,6 +469,17 @@
           },
           "title": "Rigor Notes",
           "type": "object"
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvidencePlan"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -397,6 +500,372 @@
         "rigor"
       ],
       "title": "ExperimentEvidenceData",
+      "type": "object"
+    },
+    "PlanAnswer": {
+      "description": "What the experiment plan says about one rigor item. ``rigor`` of the evidence holds what counts.",
+      "properties": {
+        "answer": {
+          "enum": [
+            "yes",
+            "no",
+            "cannot_tell"
+          ],
+          "title": "Answer",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "runs": {
+          "items": {
+            "$ref": "#/$defs/PlanAnswerRun"
+          },
+          "title": "Runs",
+          "type": "array"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        },
+        "source": {
+          "enum": [
+            "plan",
+            "user"
+          ],
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "answer",
+        "reason",
+        "source"
+      ],
+      "title": "PlanAnswer",
+      "type": "object"
+    },
+    "PlanAnswerRun": {
+      "description": "A run an answer is about.",
+      "properties": {
+        "run": {
+          "title": "Run",
+          "type": "string"
+        },
+        "why": {
+          "default": "",
+          "title": "Why",
+          "type": "string"
+        },
+        "said": {
+          "default": "",
+          "title": "Said",
+          "type": "string"
+        },
+        "at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "At"
+        }
+      },
+      "required": [
+        "run"
+      ],
+      "title": "PlanAnswerRun",
+      "type": "object"
+    },
+    "PlanCompared": {
+      "description": "How much of the plan the evidence covers.",
+      "properties": {
+        "baselines": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Baselines",
+          "type": "array"
+        },
+        "baselines_planned": {
+          "title": "Baselines Planned",
+          "type": "integer"
+        },
+        "datasets": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Datasets",
+          "type": "array"
+        },
+        "datasets_planned": {
+          "title": "Datasets Planned",
+          "type": "integer"
+        },
+        "one_side": {
+          "items": {
+            "type": "string"
+          },
+          "title": "One Side",
+          "type": "array"
+        },
+        "dataset_open": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Dataset Open",
+          "type": "array"
+        },
+        "added_later": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Added Later",
+          "type": "array"
+        },
+        "dropped_later": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Dropped Later",
+          "type": "array"
+        }
+      },
+      "required": [
+        "baselines",
+        "baselines_planned",
+        "datasets",
+        "datasets_planned"
+      ],
+      "title": "PlanCompared",
+      "type": "object"
+    },
+    "PlanLeftOut": {
+      "description": "A usable run of the research point that the evidence does not use.",
+      "properties": {
+        "run": {
+          "title": "Run",
+          "type": "string"
+        },
+        "reason": {
+          "enum": [
+            "before_lock",
+            "not_selected",
+            "set_aside",
+            "not_said"
+          ],
+          "title": "Reason",
+          "type": "string"
+        },
+        "why": {
+          "default": "",
+          "title": "Why",
+          "type": "string"
+        },
+        "at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "At"
+        }
+      },
+      "required": [
+        "run",
+        "reason"
+      ],
+      "title": "PlanLeftOut",
+      "type": "object"
+    },
+    "PlanOpenItem": {
+      "description": "Planned results that were not there yet.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "method",
+            "baseline",
+            "ablation"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "dataset": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Dataset"
+        },
+        "got": {
+          "title": "Got",
+          "type": "integer"
+        },
+        "wanted": {
+          "title": "Wanted",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "dataset",
+        "got",
+        "wanted"
+      ],
+      "title": "PlanOpenItem",
+      "type": "object"
+    },
+    "PlanOtherMetric": {
+      "description": "Another metric that was planned for these runs, with the means of the same runs (``null``: no value that\ncould be compared).",
+      "properties": {
+        "metric": {
+          "title": "Metric",
+          "type": "string"
+        },
+        "better": {
+          "enum": [
+            "higher",
+            "lower"
+          ],
+          "title": "Better",
+          "type": "string"
+        },
+        "dataset": {
+          "title": "Dataset",
+          "type": "string"
+        },
+        "method_mean": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Method Mean"
+        },
+        "baseline_mean": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Baseline Mean"
+        },
+        "difference": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Difference"
+        },
+        "looks_percent": {
+          "default": false,
+          "title": "Looks Percent",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "metric",
+        "better",
+        "dataset",
+        "method_mean",
+        "baseline_mean",
+        "difference"
+      ],
+      "title": "PlanOtherMetric",
+      "type": "object"
+    },
+    "PlanSaid": {
+      "description": "The user's word on which value is a planned metric.",
+      "properties": {
+        "metric": {
+          "title": "Metric",
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Name"
+        },
+        "split": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Split"
+        },
+        "dataset": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dataset"
+        },
+        "at": {
+          "format": "date-time",
+          "title": "At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "metric",
+        "name",
+        "at"
+      ],
+      "title": "PlanSaid",
       "type": "object"
     },
     "RigorItem": {

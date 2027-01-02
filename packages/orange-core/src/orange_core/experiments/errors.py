@@ -9,6 +9,7 @@ __all__ = [
     "ExperimentPointMismatch",
     "ExperimentPointNotFound",
     "InvalidRunMark",
+    "LedgerUnreadable",
     "RunAlreadyImported",
     "RunImportInvalid",
     "RunImportPathInvalid",
@@ -57,6 +58,13 @@ class RunImportStorageFailed(OrangeError):
 
     code = "run.import_storage_failed"
     http_status = 507
+
+
+class LedgerUnreadable(OrangeError):
+    """``results/ledger.jsonl`` is there, but cannot be read."""
+
+    code = "run.ledger_unreadable"
+    http_status = 500
 
 
 class RunAlreadyImported(ConflictError):

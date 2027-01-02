@@ -683,7 +683,7 @@ class ServerSection(_Section):
     """``[server]``."""
 
     port: int = Field(0, ge=0, le=65535)
-    """Local HTTP port; 0 picks a free port at start-up."""
+    """Local HTTP port; 0 picks the port of the last start, or a free one, at start-up."""
 
 
 class TelemetrySection(_Section):

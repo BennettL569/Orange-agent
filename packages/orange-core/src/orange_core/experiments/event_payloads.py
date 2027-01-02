@@ -8,7 +8,7 @@ from __future__ import annotations
 from pydantic import BaseModel, ConfigDict, Field
 
 from orange_core.events.payloads import register_payload
-from orange_core.experiments.model import RunMark
+from orange_core.experiments.model import RunMark, StartCheck
 
 __all__ = ["ExperimentCreatedData", "RunBackendData", "RunImportedData", "RunMarkedData"]
 
@@ -48,12 +48,17 @@ class RunImportedData(BaseModel):
     experiment_id: str = ""
     point_id: str | None = None
     dir: str = ""
+    folder: str = ""
+    """Name of the folder it was imported from."""
     import_id: str | None = None
     status: str = "unknown"
     """``succeeded`` / ``failed`` / ``cancelled`` / ``unknown``."""
     exit_code: int | None = None
     started_at: str | None = None
     ended_at: str | None = None
+    start_check: StartCheck | None = None
+    """Absent without a start time. ``no_zone``: it has no time zone and was read as UTC; ``date_only``: it has no
+    minutes; ``impossible``: it is before the year 2000, or the start or the end is later than the import."""
     backend: RunBackendData = Field(default_factory=RunBackendData)
     provenance: str | None = None
     """``complete`` / ``partial``."""

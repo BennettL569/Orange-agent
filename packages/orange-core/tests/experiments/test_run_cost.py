@@ -81,3 +81,23 @@ def test_old_and_malformed_cost_events_still_project_the_run(workspace: Workspac
     cost = svc.get_run("R0004").cost
     assert cost is not None and cost.gpu_hours == 3.0 and cost.amount is None
     assert len(svc.list_runs()) == 4  # no run was dropped
+
+
+def test_an_unknown_start_check_still_projects_the_run(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A later Orange may write another word. This one then knows nothing about the time, and keeps the run."""
+    monkeypatch.delenv("ORANGE_STRICT_EVENT_PAYLOADS", raising=False)
+    svc = ExperimentService(workspace)
+    with workspace.transaction():
+        workspace.commit(
+            NewEvent(
+                type="experiment.created",
+                actor=Actor.user("cli"),
+                subject="E0001",
+                data={"display_id": "E0001", "title": "Old", "dir": "experiments/E0001"},
+            )
+        )
+        for rid, check in (("R0001", "zoned"), ("R0002", "by_the_moon"), ("R0003", ["zoned"])):
+            workspace.commit(_imported_event(rid, {"start_check": check}))
+    assert [svc.get_run(rid).start_check for rid in ("R0001", "R0002", "R0003")] == ["zoned", None, None]

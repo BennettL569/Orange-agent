@@ -58,6 +58,7 @@ from orange_core.points.model import (
     open_fixes,
     review_note,
 )
+from orange_core.points.plan_text import answer_text, plan_lines, split_text, value_text
 from orange_core.points.scoring import is_legacy
 from orange_core.points.states import PointStatus
 from orange_core.shared_types import PRE_DIMENSIONS, Dimension, EvidenceType, RigorItem
@@ -457,7 +458,7 @@ def evidence_lines(evidence: ExperimentEvidence, locale: str) -> list[str]:
         ]
     line = f"{_cell(evidence.metric)} · {r(f'points.evidence.better.{evidence.better}')}"
     if evidence.split:
-        line += f" · {_cell(evidence.split)}"
+        line += f" · {_cell(split_text(evidence, r.locale))}"
     if evidence.unit:
         line += f" · {_cell(evidence.unit)}"
     out += [line, "", f"E = {evidence.e_score}/5 — {_evidence_reason(r, evidence)}", ""]
@@ -482,12 +483,24 @@ def evidence_lines(evidence: ExperimentEvidence, locale: str) -> list[str]:
             state = r("points.evidence.used")
         else:
             state = r(f"points.evidence.run_reason.{run.reason}") if run.reason else r("points.view.no")
+        if value := value_text(evidence, run, r.locale):
+            state += r("points.evidence.other_name", value=_cell(value))
         out.append(f"- {arm}: `{_cell(run.run_id)}` — {state}")
     out.append("")
     if evidence.notes:
         out += [f"- {_cell(r(f'points.evidence.note.{note}'))}" for note in evidence.notes]
         out.append("")
     return out
+
+
+def _plan_block(r: _R, evidence: ExperimentEvidence) -> list[str]:
+    """What the experiment plan says about the evidence; nothing without a plan."""
+    if evidence.plan is None:
+        return []
+    answers = [(item, answer_text(evidence, item, r.locale)) for item in evidence.plan.answers]
+    lines = [r("points.view.meta_line", label=r(f"points.rigor.{item.value}"), value=_cell(text)) for item, text in answers]
+    lines += [f"- {_cell(line)}" for line in plan_lines(evidence.plan, r.locale)]
+    return [f"## {r('plans.evidence.title')}", "", *lines, ""]
 
 
 def _defect_lines(r: _R, defect: ReviewDefect) -> list[str]:
@@ -610,10 +623,12 @@ def _render_evidence_md(r: _R, point: ResearchPoint) -> str:
         out.append("")
     if point.experiment_evidence is not None:
         out += evidence_lines(point.experiment_evidence, r.locale)
+        out += _plan_block(r, point.experiment_evidence)
     out += [f"## {r('points.view.heading.rigor')}", ""]
     ev = point.experiment_evidence
     if ev is not None:
-        out += [r("points.evidence.statement", date=_evidence_date(ev)), ""]
+        statement = "points.evidence.statement" if ev.plan is None else "points.evidence.statement_plan"
+        out += [r(statement, date=_evidence_date(ev)), ""]
         if not ev.passes:
             out += [r("points.evidence.rigor_open"), ""]
     for item in RigorItem:
@@ -626,6 +641,8 @@ def _render_evidence_md(r: _R, point: ResearchPoint) -> str:
             if value is False
             else r("points.view.rigor_unknown")
         )
+        if ev is not None and ev.plan is not None and value is not None:
+            state = r("plans.evidence.state", state=state, source=r(f"plans.evidence.by_{ev.answered_by(item)}"))
         if ev is not None and (note := _cell(ev.rigor_notes.get(item))):
             state += f" — {note}"
         out.append(f"- [{mark}] {r(f'points.rigor.{item.value}')} — {state}")

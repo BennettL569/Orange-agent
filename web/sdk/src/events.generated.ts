@@ -118,6 +118,20 @@ export interface EvidenceArm {
   [key: string]: unknown;
 }
 
+/** The experiment plan beside the evidence, as it was at the recording (:meth:`orange_core.plans.rules.PlanCheck.evidence`). */
+export interface EvidencePlan {
+  version: number;
+  sha256: string;
+  locked_at: string;
+  answers: Record<string, PlanAnswer>;
+  compared: PlanCompared;
+  left_out?: PlanLeftOut[];
+  said?: PlanSaid[];
+  still_to_run?: PlanOpenItem[];
+  other_metrics?: PlanOtherMetric[];
+  [key: string]: unknown;
+}
+
 /** One named run of an evidence recording: its arm, whether it was used, and why not. */
 export interface EvidenceRun {
   run_id: string;
@@ -125,6 +139,8 @@ export interface EvidenceRun {
   arm: 'method' | 'baseline' | 'ablation';
   used: boolean;
   reason?: string | null;
+  metric?: string | null;
+  split?: string | null;
   [key: string]: unknown;
 }
 
@@ -160,6 +176,7 @@ export interface ExperimentEvidenceData {
   rule_version: string;
   rigor: Record<string, boolean | null>;
   rigor_notes?: Record<string, string>;
+  plan?: EvidencePlan | null;
   [key: string]: unknown;
 }
 
@@ -342,6 +359,145 @@ export interface PaperFormatSettingsData {
 export interface PaperReviewSettingsData {
   max_rounds?: number | null;
   panel?: boolean | null;
+  [key: string]: unknown;
+}
+
+/** What the experiment plan says about one rigor item. ``rigor`` of the evidence holds what counts. */
+export interface PlanAnswer {
+  answer: 'yes' | 'no' | 'cannot_tell';
+  reason: string;
+  runs?: PlanAnswerRun[];
+  version?: number | null;
+  source: 'plan' | 'user';
+  [key: string]: unknown;
+}
+
+/** A run an answer is about. */
+export interface PlanAnswerRun {
+  run: string;
+  why?: string;
+  said?: string;
+  at?: string | null;
+  [key: string]: unknown;
+}
+
+/** The card's own hypothesis and method at the moment of a lock. */
+export interface PlanClaim {
+  hypothesis?: string;
+  method?: string;
+  [key: string]: unknown;
+}
+
+/** How much of the plan the evidence covers. */
+export interface PlanCompared {
+  baselines: string[];
+  baselines_planned: number;
+  datasets: string[];
+  datasets_planned: number;
+  one_side?: string[];
+  dataset_open?: string[];
+  added_later?: string[];
+  dropped_later?: string[];
+  [key: string]: unknown;
+}
+
+/** The plan as the user writes it. */
+export interface PlanContent {
+  hypothesis?: string;
+  /** In no order of importance: every metric that was planned is planned. */
+  metrics?: PlannedMetric[];
+  baselines?: PlannedItem[];
+  datasets?: PlannedItem[];
+  /** Random seeds per method and dataset; ``none``: the computation has no randomness. */
+  seeds?: number | 'none' | null;
+  ablations?: PlannedItem[];
+  success?: string;
+  stop?: string;
+  steps?: string;
+  budget?: string;
+  /** What the result will not show. */
+  limits?: string;
+  [key: string]: unknown;
+}
+
+/** A usable run of the research point that the evidence does not use. */
+export interface PlanLeftOut {
+  run: string;
+  reason: 'before_lock' | 'not_selected' | 'set_aside' | 'not_said';
+  why?: string;
+  at?: string | null;
+  [key: string]: unknown;
+}
+
+/** Planned results that were not there yet. */
+export interface PlanOpenItem {
+  kind: 'method' | 'baseline' | 'ablation';
+  name: string;
+  dataset: string | null;
+  got: number;
+  wanted: number;
+  [key: string]: unknown;
+}
+
+/** Another metric that was planned for these runs, with the means of the same runs (``null``: no value that could be compared). */
+export interface PlanOtherMetric {
+  metric: string;
+  better: 'higher' | 'lower';
+  dataset: string;
+  method_mean: number | null;
+  baseline_mean: number | null;
+  difference: number | null;
+  looks_percent?: boolean;
+  [key: string]: unknown;
+}
+
+/** What the user says a run is. */
+export interface PlanRunItem {
+  /** ``none``: not part of the plan. */
+  kind: 'method' | 'baseline' | 'ablation' | 'none';
+  /** Name of the baseline or ablation. */
+  name?: string;
+  /** Planned datasets of the run; ``null``: as the run itself says. */
+  datasets?: string[] | null;
+  /** Why the run is not part of the plan (``before_plan``: left out when the plan was first locked). */
+  why?: string;
+  [key: string]: unknown;
+}
+
+/** The user's word on which value is a planned metric. */
+export interface PlanSaid {
+  metric: string;
+  name: string | null;
+  split?: string | null;
+  dataset?: string | null;
+  at: string;
+  [key: string]: unknown;
+}
+
+/** A value of the result files that the user says is the planned metric. */
+export interface PlanValue {
+  /** As in the ledger. */
+  name: string;
+  /** ``null``: any split. */
+  split?: string | null;
+  /** Planned dataset of the value; ``null``: that of the run. */
+  dataset?: string | null;
+  [key: string]: unknown;
+}
+
+/** A baseline, a dataset (or test case) or an ablation. */
+export interface PlannedItem {
+  name?: string;
+  note?: string;
+  [key: string]: unknown;
+}
+
+/** A metric and its direction; unit, data split and the way it is measured go into the note. */
+export interface PlannedMetric {
+  name?: string;
+  /** Never guessed: ``null`` until the user has said it. */
+  better?: 'higher' | 'lower' | null;
+  note?: string;
   [key: string]: unknown;
 }
 
@@ -1359,6 +1515,53 @@ export interface PaperWordExportedData {
   [key: string]: unknown;
 }
 
+/** ``data`` of ``plan.judged``. */
+export interface PlanJudgedData {
+  version: number;
+  /** The user's own verdict; ``null`` takes it back. */
+  verdict: 'reached' | 'not_reached' | 'unclear' | null;
+  note?: string;
+  [key: string]: unknown;
+}
+
+/** ``data`` of ``plan.locked``. */
+export interface PlanLockedData {
+  version: number;
+  /** The card's title at the lock. */
+  title?: string;
+  claim: PlanClaim;
+  plan: PlanContent;
+  /** The exact text of ``contract.yaml``. */
+  contract: string;
+  /** Of the bytes of ``contract``. */
+  sha256: string;
+  locked_at: string;
+  /** Why the plan changes (from version 2). */
+  reason?: string;
+  experiment_id: string;
+  /** ``experiments/E0003-<slug>``: where the files are written. */
+  dir: string;
+  /** The draft that was locked: with ``count_earlier_runs`` it tells a repeated request from another one. */
+  draft_seq?: number;
+  /** As requested at the first lock: runs imported before count for the plan. */
+  count_earlier_runs?: boolean;
+  [key: string]: unknown;
+}
+
+/** ``data`` of ``plan.matched``: only the named runs and metrics change, ``null`` forgets what was said. */
+export interface PlanMatchedData {
+  runs?: Record<string, PlanRunItem | null>;
+  values?: Record<string, PlanValue[] | 'not_measured' | null>;
+  [key: string]: unknown;
+}
+
+/** ``data`` of ``plan.saved``. */
+export interface PlanSavedData {
+  /** The whole draft; ``null`` discards it. */
+  plan: PlanContent | null;
+  [key: string]: unknown;
+}
+
 /** ``data`` of ``point.aged``. */
 export interface PointAgedData {
   /** Card conclusion after the change (``null`` clears it); attached by ``PointService._commit``. */
@@ -1756,12 +1959,16 @@ export interface RunImportedData {
   experiment_id?: string;
   point_id?: string | null;
   dir?: string;
+  /** Name of the folder it was imported from. */
+  folder?: string;
   import_id?: string | null;
   /** ``succeeded`` / ``failed`` / ``cancelled`` / ``unknown``. */
   status?: string;
   exit_code?: number | null;
   started_at?: string | null;
   ended_at?: string | null;
+  /** Absent without a start time. ``no_zone``: it has no time zone and was read as UTC; ``date_only``: it has no minutes; ``impossible``: it is before the year 2000, or the start or the end is later than the import. */
+  start_check?: 'zoned' | 'no_zone' | 'date_only' | 'impossible' | null;
   backend?: RunBackendData;
   /** ``complete`` / ``partial``. */
   provenance?: string | null;
@@ -1962,6 +2169,10 @@ export interface EventDataByType {
   'paper.status_changed': PaperStatusChangedData;
   'paper.updated': PaperUpdatedData;
   'paper.word_exported': PaperWordExportedData;
+  'plan.judged': PlanJudgedData;
+  'plan.locked': PlanLockedData;
+  'plan.matched': PlanMatchedData;
+  'plan.saved': PlanSavedData;
   'point.aged': PointAgedData;
   'point.archived': PointArchivedData;
   'point.concluded': PointConcludedData;
@@ -2059,6 +2270,10 @@ export const EVENT_TYPES = [
   'paper.status_changed',
   'paper.updated',
   'paper.word_exported',
+  'plan.judged',
+  'plan.locked',
+  'plan.matched',
+  'plan.saved',
   'point.aged',
   'point.archived',
   'point.concluded',

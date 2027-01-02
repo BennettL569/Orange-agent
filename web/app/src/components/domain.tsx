@@ -102,7 +102,9 @@ export function EvidenceBadge({ point }: { point: EvidencePoint }) {
 export function EvidenceNote({ point }: { point: EvidencePoint }) {
   const { t } = useT();
   if (!point.evidence_type || !VERIFIED_STATUSES.includes(point.status)) return null;
-  let key: string | null = 'web.point.evidence_hint.experiment';
+  // a plan that could not tell leaves the whole checklist to the user
+  const fromPlan = Object.values(point.experiment_evidence?.plan?.answers ?? {}).some((a) => a?.source === 'plan');
+  let key: string | null = `web.point.evidence_hint.experiment${fromPlan ? '_plan' : ''}`;
   if (changedUnchecked(point)) key = reviewNote(point);
   else if (point.evidence_type !== 'experiment') {
     const checked = point.reasoning_check != null || point.open_fixes != null;

@@ -1,8 +1,10 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { Job } from '@orange/sdk';
+import { qk } from '../api/keys';
 import { createMockBackend } from '../mocks/backend';
-import { renderApp, requestsTo, wsPath } from '../test/renderApp';
+import { addRun, lockPlan, PLAN } from '../test/plans';
+import { renderApp, requestsTo, WS_ID, wsPath } from '../test/renderApp';
 
 describe('point detail', () => {
   it('shows conclusion, evidence badge, score bars, venue matrix, closest work, plan and history', async () => {
@@ -510,5 +512,92 @@ describe('point detail: revise by the reviews', () => {
     expect(actions.getAttribute('tabindex')).toBe('-1');
     expect(actions.className).toContain('focus:not-focus-visible:outline-none');
     focusSpy.mockRestore();
+  });
+});
+
+describe('point detail: the experiment plan', () => {
+  const link = (name: string) => screen.findByRole('link', { name });
+  const status = async () => (await screen.findByTestId('plan-status')).textContent;
+
+  it('has only a small link on a candidate, and nothing on a draft or an archived point', async () => {
+    const backend = createMockBackend();
+    const { router } = renderApp(wsPath('/points/P0002'), { backend });
+    expect((await link('Write an experiment plan')).getAttribute('href')).toBe(wsPath('/points/P0002/plan'));
+    expect(screen.queryByTestId('plan-status')).toBeNull();
+    expect(screen.queryByText(/Write an experiment plan before the next runs/)).toBeNull();
+    for (const [pid, state] of [['P0008', 'archived'], ['P0003', 'draft']] as const) {
+      backend.state.points.find((p) => p.id === pid)!.status = state;
+      await act(() => router.navigate(wsPath(`/points/${pid}`)));
+      await screen.findByText(pid, { selector: 'span' });
+      await screen.findByRole('heading', { name: 'Validation plan' });
+      await waitFor(() => expect(requestsTo(backend, 'GET', /\/runs$/).length).toBeGreaterThan(0));
+      expect(screen.queryByTestId('plan-status')).toBeNull();
+      expect(screen.queryByRole('link', { name: 'Write an experiment plan' })).toBeNull();
+    }
+  });
+
+  it('says how far the plan is, from none to the results', async () => {
+    const backend = createMockBackend();
+    const { queryClient } = renderApp(wsPath('/points/P0006'), { backend });
+    expect(await status()).toBe('No experiment plan yet. Orange fills in what the card says; you add the rest.Write the plan');
+    const again = () => act(() => queryClient.refetchQueries({ queryKey: qk.plans(WS_ID) }));
+    backend.state.plans.plans.P0006 = { draft: { ...PLAN, success: '', metrics: [{ name: 'accuracy', better: null, note: '' }] }, draftAt: '2026-12-02T08:00:00Z', draftSeq: 3, planSeq: 0, versions: [], runs: {}, values: {}, verdict: null };
+    await again();
+    await waitFor(async () => expect(await status()).toMatch(/^Draft saved .*Still needed: Metrics, accuracy: Better when higher or lower; What counts as success\.Continue$/));
+    lockPlan(backend);
+    await again();
+    await waitFor(async () => expect(await status()).toMatch(/^Version 1, locked Dec 1, 2026\. No results yet\.Open$/));
+    addRun(backend, 'R0011', { role: 'method', dataset: 'Plate A' }, { acc: 0.9, memory: 4 }, { started_at: '2026-11-01T08:00:00Z' });
+    await again();
+    await waitFor(async () => expect(await status()).toMatch(/1 of 4 results in\. 1 different from the plan\. 1 question for you\.Open$/));
+  });
+
+  it('puts the plan in the place of the success and stop texts of the card, also where the card is edited', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend, 'P0001');
+    const { user } = renderApp(wsPath('/points/P0001'), { backend });
+    const section = (await screen.findByTestId('plan-status')).closest('section')!;
+    const replaced = await within(section).findByRole('link', { name: 'Replaced by the experiment plan, version 1' });
+    expect(replaced.getAttribute('href')).toBe(wsPath('/points/P0001/plan'));
+    expect(section.textContent).not.toContain('No improvement at ≤8 sensors');
+    expect(section.textContent).toContain('3-seed MVE on the synthetic 2D plate dataset'); // the other texts stay
+    await user.click(screen.getByRole('button', { name: 'Edit card' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    // both fields can still be changed here: the sentence says which ones no longer count
+    expect(dialog.getByRole('link', { name: 'The next two fields (Success threshold, Stop criteria) are replaced by the experiment plan, version 1' })).toBeTruthy();
+    expect((dialog.getByLabelText(/^Success/) as HTMLTextAreaElement).value).toContain('≥20% lower relative L2 error'); // nothing is deleted
+  });
+
+  it.each([401, 500])('keeps the open card editor and its text when asking for the point again fails with %i', async (status) => {
+    const backend = createMockBackend();
+    const { fetch } = backend;
+    let fails = false;
+    backend.fetch = async (input, init) =>
+      fails && /\/points\/P0001$/.test(input) && (init?.method ?? 'GET') === 'GET' ? Response.json({ error: { code: status === 401 ? 'auth.required' : 'internal', message: 'no' } }, { status }) : fetch(input, init);
+    const { user, queryClient } = renderApp(wsPath('/points/P0001'), { backend });
+    await user.click(await screen.findByRole('button', { name: 'Edit card' }));
+    const field = () => within(screen.getByRole('dialog', { hidden: true })).getByLabelText(/^Success/) as HTMLTextAreaElement;
+    await user.type(field(), ' My own words.');
+    fails = true;
+    await act(() => queryClient.refetchQueries({ queryKey: qk.point(WS_ID, 'P0001') }));
+    await screen.findByTestId('not-current-notice');
+    expect(field().value).toContain('My own words.');
+    fails = false;
+    await act(() => queryClient.refetchQueries({ queryKey: qk.point(WS_ID, 'P0001') }));
+    expect(field().value).toContain('My own words.');
+    await waitFor(() => expect(screen.queryByTestId('not-current-notice')).toBeNull());
+    expect(field().value).toContain('My own words.');
+  });
+
+  it('leads to the plan after the work was started, and says what goes when a point is deleted', async () => {
+    const { user, router } = renderApp(wsPath('/points/P0006'));
+    await user.click(await screen.findByRole('button', { name: /Start working on P0006/ }));
+    // the plan may be locked already, so the message asks for none
+    expect(screen.queryByRole('button', { name: 'Write an experiment plan' })).toBeNull();
+    await user.click(await screen.findByRole('button', { name: 'Open the experiment plan' }));
+    expect(router.state.location.pathname).toBe(wsPath('/points/P0006/plan'));
+    await act(() => router.navigate(wsPath('/points/P0008')));
+    await user.click(await screen.findByRole('button', { name: /Delete P0008 permanently/ }));
+    expect((await screen.findByRole('dialog')).textContent).toContain('Its experiment plan, if there is one, is deleted too; experiments and their runs stay.');
   });
 });

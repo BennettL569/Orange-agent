@@ -22,6 +22,10 @@ describe('applyEvent', () => {
     ['job.completed', 'J0001', [qk.jobs('w'), qk.summary('w'), qk.report('w', 'J0001')]],
     ['budget.charged', null, [qk.budget('w'), qk.summary('w')]],
     ['direction.set', null, [qk.direction('w')]],
+    ['plan.locked', 'P0001', [qk.plans('w')]],
+    ['run.imported', 'R0001', [qk.plans('w')]],
+    ['point.edited', 'P0001', [qk.plans('w')]],
+    ['venue.targets_changed', null, [qk.plans('w')]],
   ] as const)('%s invalidates the affected queries', (type, subject, keys) => {
     const qc = new QueryClient();
     const spy = vi.spyOn(qc, 'invalidateQueries');

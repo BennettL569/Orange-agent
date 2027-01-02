@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import socket
 import stat
 import subprocess
 import sys
@@ -23,6 +24,7 @@ from orange_server.lifecycle import (
     ServerThread,
     bind_unix,
     instance_running,
+    last_port_path,
     log_config,
     read_server_json,
     server_json_path,
@@ -94,6 +96,26 @@ def test_real_server_tcp_unix_socket_and_server_json(
     assert not instance_running(orange_home)
     if socket_file is not None:
         assert not socket_file.exists()
+
+
+def test_a_restart_keeps_the_address(live_settings: ServerSettings, orange_home: Path) -> None:
+    """A page that is still open in the browser finds the server again."""
+
+    def port() -> int:
+        with ServerThread(live_settings, enable_jobs=False, runtime_factory=FakeRuntime) as srv:
+            return srv.server.port
+
+    first = port()
+    assert port() == first
+    for address in ("127.0.0.1", "0.0.0.0"):  # somebody else has it now: on this address, or on all of them
+        with socket.socket() as other:
+            other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            other.bind((address, first))
+            other.listen()
+            assert port() != first
+        last_port_path(orange_home).write_text(str(first), encoding="ascii")
+    last_port_path(orange_home).write_text("nonsense", encoding="ascii")
+    assert port() > 0
 
 
 def test_lock_released_after_failed_prepare(live_settings: ServerSettings, orange_home: Path) -> None:

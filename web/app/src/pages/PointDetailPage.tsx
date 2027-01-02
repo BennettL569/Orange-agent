@@ -11,8 +11,10 @@ import {
   type ScoreDimension,
   type VenueFit,
   type WorkspaceId,
+  isApiError,
 } from '@orange/sdk';
 import { useExportPack, useJudgement, usePapers, usePoint, usePointAction, useReviewScore, useRuns, useVenues, useVenueProfile, useWithholdNotes, type ArchiveChoice } from '../api/hooks';
+import { usePlan } from '../api/planHooks';
 import { useReadOnly } from '../api/useReadOnly';
 import {
   ConclusionLine,
@@ -34,6 +36,7 @@ import { AssessVenuesDialog } from '../components/AssessVenuesDialog';
 import { evidenceExplanation, EvidenceSection } from '../components/EvidenceSection';
 import { NewPaperDialog } from '../components/NewPaperDialog';
 import { PointActions } from '../components/PointActions';
+import { PlanStatus, ReplacedByPlan } from '../components/plan/PlanStatus';
 import { PointReview, ReviewDefectList } from '../components/PointReview';
 import { CardEditButtons, DraftPanel } from '../components/PointDrafts';
 import { RaiseBudgetDialog } from '../components/RaiseBudgetDialog';
@@ -42,7 +45,7 @@ import { RatingLines } from '../components/RatingOverview';
 import { RescoreDialog } from '../components/RescoreDialog';
 import { useToast } from '../components/Toasts';
 import { PackResultView } from '../components/WritingPack';
-import { Badge, Dialog, EmptyState, ErrorState, isStaleConflict, Loading, Section, TONE_CLASSES, useErrorText } from '../components/ui';
+import { Badge, Dialog, EmptyState, ErrorState, isStaleConflict, Loading, NotCurrentNotice, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useVenueName } from '../components/venueNames';
 import { useT, type Translator } from '../i18n/useT';
 import { fieldLabel } from '../lib/profileLabels';
@@ -72,7 +75,8 @@ export function PointDetailPage() {
   useMarkScoresSeen(ws, point.data && showsOrangesView(point.data.composite, point.data.conclusion?.value) ? [point.data.id] : []);
 
   if (point.isPending) return <Loading />;
-  if (point.isError) return <ErrorState error={point.error} onRetry={() => void point.refetch()} />;
+  // a later request that failed takes the page away only when the point is gone: an open editor keeps its text
+  if (!point.data || (isApiError(point.error) && point.error.status === 404)) return <ErrorState error={point.error} onRetry={() => void point.refetch()} />;
   const p = point.data;
 
   return (
@@ -80,6 +84,7 @@ export function PointDetailPage() {
       <nav aria-label={t('web.common.breadcrumb')} className="text-sm">
         <Link to={`${base}/points`}>← {t('web.nav.points')}</Link>
       </nav>
+      {point.isError && <NotCurrentNotice error={point.error} onRetry={() => void point.refetch()} />}
 
       <header className="grid grid-cols-1 gap-3">
         <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -132,7 +137,7 @@ export function PointDetailPage() {
           <ClosestWork point={p} />
         </div>
         <div className="grid min-w-0 grid-cols-1 content-start gap-5 lg:col-span-2">
-          <ValidationPlan point={p} />
+          <ValidationPlan ws={ws} point={p} />
           <Assumptions point={p} />
           <Revisions point={p} />
           <Runs ws={ws} pointId={p.id} />
@@ -1013,9 +1018,11 @@ function ClosestWork({ point }: { point: ResearchPoint }) {
   );
 }
 
-function ValidationPlan({ point: p }: { point: ResearchPoint }) {
+function ValidationPlan({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }) {
   const { t, label } = useT();
   const v = p.validation;
+  const plan = usePlan(ws, p.id, p.status !== 'draft').data;
+  const replaced = plan?.current ? (['success_threshold', 'kill_criteria'] as const).filter((k) => v[k]) : [];
   const rows: [string, string | null | undefined][] = [
     ['mve_plan', v.mve_plan],
     ['success_threshold', v.success_threshold],
@@ -1024,16 +1031,29 @@ function ValidationPlan({ point: p }: { point: ResearchPoint }) {
   ];
   return (
     <Section title={t('web.point.section.validation')} actions={<Badge tone="info">{label(`points.validation_kind.${v.kind}`)}</Badge>}>
+      {p.status !== 'draft' && (
+        <div className="mb-3 empty:hidden">
+          <PlanStatus ws={ws} point={p} />
+        </div>
+      )}
       <dl className="grid gap-3 text-sm">
         {rows
-          .filter(([, val]) => val)
+          .filter(([k, val]) => val && !(replaced as string[]).includes(k))
           .map(([k, val]) => (
             <div key={k}>
               <dt className="label">{t(`web.point.validation.${k}`)}</dt>
               <dd className="leading-relaxed whitespace-pre-line">{val}</dd>
             </div>
           ))}
-        {rows.every(([, val]) => !val) && <p className="muted">{t('web.point.validation.none')}</p>}
+        {replaced.length > 0 && (
+          <div>
+            <dt className="label">{replaced.map((k) => t(`web.point.validation.${k}`)).join(' · ')}</dt>
+            <dd>
+              <ReplacedByPlan ws={ws} pid={p.id} />
+            </dd>
+          </div>
+        )}
+        {rows.every(([, val]) => !val) && !plan?.current && !plan?.draft && <p className="muted">{t('web.point.validation.none')}</p>}
       </dl>
     </Section>
   );

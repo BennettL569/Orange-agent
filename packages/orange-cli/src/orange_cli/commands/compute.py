@@ -17,10 +17,32 @@ from rich.table import Table
 from rich.text import Text
 
 from orange_cli import render
+from orange_cli.commands import exp
+from orange_cli.sdk import OrangeApiError
 from orange_cli.state import AppState as CliState
-from orange_cli.state import CliError, LocalizedCommand, LocalizedGroup, cli_command, get_state, label, msg
+from orange_cli.state import (
+    CliError,
+    LocalizedCommand,
+    LocalizedGroup,
+    cli_command,
+    get_state,
+    label,
+    localized_error,
+    msg,
+)
 
 __all__ = ["compute_app", "run_app"]
+
+#: Warnings of an import that need no more than their own sentence.
+_PLAIN_WARNINGS = (
+    "data_manifest_differs",
+    "time_without_zone",
+    "start_without_time",
+    "start_after_import",
+    "start_too_early",
+    "run_json_unreadable",
+    "run_json_not_object",
+)
 
 compute_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
 run_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
@@ -260,7 +282,7 @@ def _missing_text(run: dict[str, Any]) -> str:
 @cli_command
 def run_import(
     ctx: typer.Context,
-    path: Annotated[Path, typer.Argument()],
+    paths: Annotated[list[Path], typer.Argument()],
     experiment: Annotated[str | None, typer.Option("--experiment", "-e")] = None,
     title: Annotated[str | None, typer.Option("--title")] = None,
     point: Annotated[str | None, typer.Option("--point", "-p")] = None,
@@ -269,51 +291,100 @@ def run_import(
     for_paper: Annotated[bool, typer.Option("--for-paper")] = False,
     allow_duplicate: Annotated[bool, typer.Option("--allow-duplicate")] = False,
 ) -> None:
+    """One folder after the other. With ``--title`` the first one that is imported creates the experiment and the
+    others join it. Folders that cannot be imported are listed at the end (exit code 1)."""
     state = get_state(ctx)
-    source = path.expanduser().resolve()
-    if not source.exists():
-        raise CliError("cli.path_missing", f"{source} does not exist", details={"path": str(source)})
-    out = state.ws_call(
-        state.client().import_run,
-        source,
-        experiment=experiment,
-        title=title,
-        point=point,
-        backend=backend,
-        labels=_parse_labels(labels),
-        mark="for_paper" if for_paper else None,
-        allow_duplicate=allow_duplicate,
-    )
+    client = state.client()
+    about = {
+        "point": point,
+        "backend": backend,
+        "labels": _parse_labels(labels),
+        "mark": "for_paper" if for_paper else None,
+        "allow_duplicate": allow_duplicate,
+    }
+    where = {"experiment": experiment, "title": title}
+
+    def one(path: Path) -> dict[str, Any]:
+        source = path.expanduser().resolve()
+        if not source.exists():
+            raise CliError("cli.path_missing", f"{source} does not exist", details={"path": str(source)})
+        return state.ws_call(client.import_run, source, **where, **about)
+
+    if len(paths) == 1:
+        out = one(paths[0])
+        state.result(out, lambda: (_show_import(state, out), _show_plan(state, out)))
+        return
+    done: list[dict[str, Any]] = []
+    failed: list[dict[str, Any]] = []
+    for path in paths:
+        try:
+            out = one(path)
+        except (OrangeApiError, CliError) as exc:
+            failed.append({"path": str(path), "code": exc.code, "message": exc.message, "details": exc.details})
+            continue
+        done.append(out)
+        if title:
+            where = {"experiment": (out.get("experiment") or {}).get("id"), "title": None}
+        if not state.json_output:
+            _show_import(state, out)
 
     def show() -> None:
-        run = out.get("run") if isinstance(out.get("run"), dict) else {}
-        warnings = [w for w in out.get("warnings") or [] if isinstance(w, str)]
-        exp = out.get("experiment") if isinstance(out.get("experiment"), dict) else {}
-        key = "cli.run.imported_new" if out.get("experiment_created") else "cli.run.imported"
-        state.text(
-            msg(
-                key,
-                run=render.s(run.get("id")),
-                experiment=render.s(exp.get("id")),
-                title=render.s(exp.get("title")),
-            ),
-            style="green",
-        )
-        state.text(msg("cli.run.ledger_count", count=int(out.get("ledger_entries") or 0)), style="dim")
-        for warning in warnings:
-            if warning.startswith("duplicate_of:"):
-                state.text(msg("cli.run.duplicate_of", run=warning.partition(":")[2]), style="yellow")
-            elif warning.startswith("renamed:"):
-                state.text(msg("cli.run.renamed", path=warning.partition(":")[2]), style="yellow")
-            elif warning.startswith("env_lock_detected:"):
-                state.text(msg("cli.run.env_lock_detected", path=warning.partition(":")[2]), style="dim")
-            elif warning == "data_manifest_differs":
-                state.text(msg("cli.run.data_manifest_differs"), style="yellow")
-        if run.get("provenance") != "complete":
-            state.text(msg("cli.run.partial", fields=_missing_text(run)), style="yellow")
-        state.text(msg("cli.run.stored_at", dir=render.s(run.get("dir"))), style="dim")
+        state.text(msg("cli.run.folders_done", done=len(done), total=len(paths)), style="bold")
+        if done:
+            _show_plan(state, done[-1])
+        if failed:
+            state.text(msg("cli.run.folders_failed"), style="red")
+            for f in failed:
+                text = localized_error(f["code"], f["message"], f["details"])
+                state.text("  " + msg("cli.run.folder_failed", path=f["path"], message=text), style="red")
 
-    state.result(out, show)
+    state.result({"items": done, "errors": failed}, show)
+    if failed:
+        raise typer.Exit(1)
+
+
+def _show_import(state: CliState, out: dict[str, Any]) -> None:
+    run = out.get("run") if isinstance(out.get("run"), dict) else {}
+    warnings = [w for w in out.get("warnings") or [] if isinstance(w, str)]
+    experiment = out.get("experiment") if isinstance(out.get("experiment"), dict) else {}
+    key = "cli.run.imported_new" if out.get("experiment_created") else "cli.run.imported"
+    state.text(
+        msg(
+            key,
+            run=render.s(run.get("id")),
+            folder=render.s(run.get("folder")),
+            experiment=render.s(experiment.get("id")),
+            title=render.s(experiment.get("title")),
+        ),
+        style="green",
+    )
+    state.text(msg("cli.run.ledger_count", count=int(out.get("ledger_entries") or 0)), style="dim")
+    for warning in warnings:
+        if warning.startswith("duplicate_of:"):
+            state.text(msg("cli.run.duplicate_of", run=warning.partition(":")[2]), style="yellow")
+        elif warning.startswith("renamed:"):
+            state.text(msg("cli.run.renamed", path=warning.partition(":")[2]), style="yellow")
+        elif warning.startswith("env_lock_detected:"):
+            state.text(msg("cli.run.env_lock_detected", path=warning.partition(":")[2]), style="dim")
+        elif warning in _PLAIN_WARNINGS:
+            state.text(msg(f"cli.run.{warning}"), style="yellow")
+    if run.get("provenance") != "complete":
+        state.text(msg("cli.run.partial", fields=_missing_text(run)), style="yellow")
+    state.text(msg("cli.run.stored_at", dir=render.s(run.get("dir"))), style="dim")
+    plan = out.get("plan") if isinstance(out.get("plan"), dict) else None
+    if plan is not None:
+        fields = {key: plan[key] for key in ("datasets", "not_counted")}
+        text, style = exp.run_line({**plan["item"], "run": run.get("id"), **fields})
+        state.text(text, style=style)
+
+
+def _show_plan(state: CliState, out: dict[str, Any]) -> None:
+    """How far the experiment plan is after the import, and what only the user can say."""
+    plan = out.get("plan") if isinstance(out.get("plan"), dict) else None
+    if plan is not None:
+        pid = str((out.get("run") or {}).get("point_id") or (out.get("experiment") or {}).get("point_id") or "")
+        for line, style in exp.after_import(pid, plan):
+            state.text(line, style=style)
 
 
 @run_app.command("list", cls=LocalizedCommand)
@@ -336,6 +407,7 @@ def run_list(
             return
         table = _table(
             (msg("cli.col.id"), {}),
+            (msg("cli.run.col.folder"), {"overflow": "fold"}),
             (msg("cli.run.col.experiment"), {}),
             (msg("cli.run.col.point"), {}),
             (msg("cli.run.col.status"), {}),
@@ -346,6 +418,7 @@ def run_list(
         for r in rows:
             table.add_row(
                 render.cell(r.get("id")),
+                render.cell(r.get("folder") or "—"),
                 render.cell(r.get("experiment_id")),
                 render.cell(r.get("point_id") or "—"),
                 render.cell(label(f"compute.run_status.{r.get('status')}", render.s(r.get("status")))),
@@ -373,7 +446,9 @@ def run_show(ctx: typer.Context, rid: Annotated[str, typer.Argument()]) -> None:
         seeds = run.get("seeds") if isinstance(run.get("seeds"), dict) else {}
         ledger = run.get("ledger") if isinstance(run.get("ledger"), list) else []
         files = record.get("files") if isinstance(record.get("files"), list) else []
+        source = record.get("source") if isinstance(record.get("source"), dict) else {}
         rows: list[tuple[str, Any]] = [
+            (msg("cli.run.col.folder"), render.s(source.get("original_name") or run.get("folder") or "—")),
             (msg("cli.run.col.experiment"), render.s(run.get("experiment_id"))),
             (msg("cli.run.col.point"), render.s(run.get("point_id") or "—")),
             (
@@ -405,7 +480,7 @@ def run_show(ctx: typer.Context, rid: Annotated[str, typer.Argument()]) -> None:
                                                  style="yellow" if status == "differs" else ""))
             )  # fmt: skip
         if run.get("mark_reason"):
-            rows.insert(9, (msg("cli.run.field.reason"), render.s(run.get("mark_reason"))))
+            rows.insert(10, (msg("cli.run.field.reason"), render.s(run.get("mark_reason"))))
         state.print(render.titled(msg("cli.run.title", id=render.s(run.get("id"))), render.kv_table(rows)))
         if run.get("provenance") != "complete":
             state.text(msg("cli.run.partial", fields=_missing_text(run)), style="yellow")

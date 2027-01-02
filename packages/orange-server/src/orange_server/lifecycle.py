@@ -9,9 +9,11 @@ Files under Orange home (``ORANGE_HOME``, default ``~/.orange``):
 * ``server.sock`` (0600) — unix socket for the CLI (requests use ``Host: orange``). When the path is
   too long for ``AF_UNIX`` the socket is created in a private temporary directory instead and
   ``server.json["socket"]`` says where;
+* ``server.port`` — the port of the last start, kept when the server stops;
 * ``logs/server.log`` — output of a ``--detach``-ed server.
 
-The TCP socket binds 127.0.0.1 (``port=0`` → a free port). Non-loopback binds need
+The TCP socket binds 127.0.0.1 (``port=0`` → the port of the last start if it is free, so that a page that is still
+open in the browser finds the server again; else a free port). Non-loopback binds need
 ``insecure_remote`` (plan §5.17 item 5).
 """
 
@@ -51,6 +53,7 @@ __all__ = [
     "bind_unix",
     "detach",
     "instance_running",
+    "last_port_path",
     "lock_path",
     "log_config",
     "logs_dir",
@@ -84,6 +87,10 @@ def lock_path(home: Path) -> Path:
 
 def socket_path(home: Path) -> Path:
     return home / "server.sock"
+
+
+def last_port_path(home: Path) -> Path:
+    return home / "server.port"
 
 
 def logs_dir(home: Path) -> Path:
@@ -155,6 +162,28 @@ def bind_tcp(host: str, port: int) -> socket.socket:
         sock.close()
         raise
     return sock
+
+
+def _last_port(home: Path) -> int:
+    """The port of the last start; 0 when it is not known."""
+    try:
+        port = int(last_port_path(home).read_text(encoding="ascii"))
+    except (OSError, ValueError):
+        return 0
+    return port if 0 < port < 65536 else 0
+
+
+def _bind_server(settings: ServerSettings) -> socket.socket:
+    """The socket of the server: on the port that is set, else on that of the last start if nobody uses it, else on a
+    free one. Who listens on all addresses does not stop a bind to one of them, so the port is tried first."""
+    host, last = settings.host, 0 if settings.port else _last_port(settings.home)
+    if last:
+        try:
+            socket.create_connection(("127.0.0.1" if host == "localhost" else host, last), timeout=0.5).close()
+        except OSError:
+            with contextlib.suppress(OSError):
+                return bind_tcp(host, last)
+    return bind_tcp(host, settings.port)
 
 
 def unix_sockets_supported() -> bool:
@@ -344,7 +373,7 @@ class OrangeServer:
             # a server killed hard leaves its files behind; we own the lock, so they are stale
             with contextlib.suppress(FileNotFoundError):
                 server_json_path(self.home).unlink()
-            self._tcp = bind_tcp(self.settings.host, self.settings.port)
+            self._tcp = _bind_server(self.settings)
             if self.unix_socket and unix_sockets_supported():
                 self._unix, self._unix_path, self._unix_tmp = bind_unix(socket_path(self.home))
             factory = self.app_factory
@@ -378,6 +407,8 @@ class OrangeServer:
             "runtime_mode": self.settings.runtime_mode,
         }
         write_server_json(self.home, self.info)
+        with contextlib.suppress(OSError):  # the next start then takes any free port
+            last_port_path(self.home).write_text(str(self.port), encoding="ascii")
         self.started.set()
         extra = f" and {self._unix_path}" if self._unix_path else ""
         log.info("Orange server %s listening on %s%s", __version__, self.url, extra)

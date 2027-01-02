@@ -28,6 +28,7 @@
   "errors.run.import_too_large": "{what, select, files {The folder has more than {limit, number} files.} total {The folder is larger than the import limit.} file {The file {path} is larger than the import limit.} metrics {The run has more than {limit, number} distinct metric values.} other {The folder is too large to import.}}",
   "errors.run.import_invalid": "The folder holds nothing to import. It needs run.json, metrics.jsonl, metrics.json or stdout.log.",
   "errors.run.import_storage_failed": "{reason, select, no_space {Nothing was imported: the disk that holds the workspace is full. Free some space and try again.} other {Nothing was imported: Orange could not write the files into the workspace.}}",
+  "errors.run.ledger_unreadable": "Orange cannot read the results (results/ledger.jsonl). Check the permissions of the file, then try again.",
   "errors.run.already_imported": "These files were already imported as run {run} (experiment {experiment}). Importing them again would count the same results twice. If you really want a second copy, use “orange run import --allow-duplicate”.",
   "errors.run.invalid_mark": "“{mark}” cannot be used here. Marks are for_paper, void and none, and a run cannot be imported as void.",
   "errors.run.void_reason_required": "Say why the run is void. The reason is kept with the run.",

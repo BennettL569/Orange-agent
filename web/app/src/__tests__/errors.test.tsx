@@ -46,7 +46,7 @@ describe('useErrorText', () => {
     expect(screen.getByTestId('e3').textContent).toBe('Confirm the research direction when selecting a point.');
     expect(screen.getByTestId('e4').textContent).toMatch(/changed elsewhere/);
     expect(screen.getByTestId('e5').textContent).toBe('I am a teapot.');
-    expect(screen.getByTestId('e6').textContent).toMatch(/Cannot reach the Orange server/);
+    expect(screen.getByTestId('e6').textContent).toMatch(/Cannot reach the Orange server.*its address may have changed: copy what is not saved/);
     expect(screen.getByTestId('e7').textContent).toBe('This question was already answered or cancelled.');
     // a link in the paper folder is named as such, not "not a section" or "no outline is waiting"
     expect(screen.getByTestId('e8').textContent).toMatch(/^sections\/method\.tex is a link, or lies outside the paper folder\./);

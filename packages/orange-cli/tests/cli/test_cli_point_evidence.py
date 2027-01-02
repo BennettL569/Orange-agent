@@ -4,6 +4,7 @@ runs, the view without options, and the "stops at borderline" hint of ``point sh
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,8 @@ EVIDENCE = {
 POINT = {"id": "P0007", "title": "Neural operators", "status": "verified", "revision": 4}
 PREVIEW = {
     "dry_run": True,
+    "revision": 6,  # the point changed after it was read
+    "plan_seq": 12,
     "evidence": EVIDENCE,
     "passes": False,
     "status": {"from": "verified", "to": "verified"},
@@ -87,11 +90,62 @@ def test_preview_then_confirm(server: FakeServer, lang: str) -> None:
     result = run_cli(["point", "evidence", "7", *ARGS, *answers, "--yes", "--lang", lang])
     assert result.exit_code == 0, result.output
     sent = _body(route)
-    assert sent["revision"] == 4 and "dry_run" not in sent
+    assert (sent["revision"], sent["plan_seq"]) == (6, 12) and "dry_run" not in sent
     assert sent["method"] == ["R0001"] and sent["baseline"] == ["R0002"]
     assert sent["rigor"]["no_leakage"] is False and sent["rigor"]["fair_baseline"] is True
     assert sent["rigor_notes"] == {"no_leakage": "held out"}
     assert t("cli.point.evidence.done", lang, id="P0007") in result.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_the_evidence_that_is_replaced_is_named(server: FakeServer, lang: str) -> None:
+    _route(server)
+    command = ["point", "evidence", "7", *ARGS, "--dry-run", "--lang", lang]
+    before = t("points.evidence.replaces", lang, evidence="@").split("@")[0]
+    assert before not in run_cli(command).output
+    old = {**EVIDENCE, "metric": "f1", "split": "val", "e_score": 3}
+    server.json("GET", server.wpath("/points/P0007"), {**POINT, "experiment_evidence": old})
+    f1 = {"en": "f1 (val), compared with R0002, ", "zh-CN": "f1（val），对比 R0002，"}[lang]
+    assert before + f1 in run_cli(command).output.replace("\n", "")
+    compared = {"baselines": ["Dense", "CNN"], "datasets": ["SVHN"]}
+    old["plan"] = {"compared": compared}
+    assert {"en": "Dense, CNN (SVHN), evidence", "zh-CN": "Dense、CNN（SVHN），证据"}[lang] in render_line(old, lang)
+    old["notes"] = ["other_split"]  # the values of the baselines are from another one
+    assert t("points.evidence.split_some", lang, split="val") in render_line(old, lang)
+
+
+def render_line(evidence: dict[str, Any], lang: str) -> str:
+    from orange_core.i18n import use_locale
+
+    with use_locale(lang):
+        return render.evidence_line(evidence)
+
+
+def test_the_date_of_the_record_is_the_users_day(server: FakeServer, monkeypatch: pytest.MonkeyPatch) -> None:
+    """As in the browser and as the dates of the plan beside it: 20:00 UTC is the next day in China."""
+    recorded = {**EVIDENCE, "recorded_at": "2026-12-31T20:00:00Z", "recorded_by": {"kind": "user", "id": "local"}}
+    server.json("GET", server.wpath("/points/P0007"), {**POINT, "experiment_evidence": recorded})
+    try:
+        with monkeypatch.context() as patch:
+            for zone, day in (("Asia/Shanghai", "2027-01-01"), ("America/Los_Angeles", "2026-12-31")):
+                patch.setenv("TZ", zone)
+                time.tzset()
+                text = run_cli(["point", "show", "P0007", "--lang", "en"]).output
+                assert f"Recorded by user:local, {day} (rule" in " ".join(text.split()), zone
+    finally:
+        time.tzset()
+
+
+@pytest.mark.parametrize(
+    ("score", "passed", "code"), [(3, True, "enough"), (2, True, "score_open"), (4, False, "rigor_open"), (1, False, "both_open")]
+)
+def test_the_preview_says_whether_this_is_enough(server: FakeServer, score: int, passed: bool, code: str) -> None:
+    rigor = {**dict.fromkeys(render.RIGOR_ITEMS, True), "no_leakage": passed}
+    evidence = {**EVIDENCE, "e_score": score, "rigor": rigor}
+    server.json("POST", server.wpath("/points/P0007/evidence"), {**PREVIEW, "evidence": evidence})
+    text = " ".join(run_cli(["point", "evidence", "7", *ARGS, "--dry-run", "--lang", "en"]).output.split())
+    for other in ("enough", "score_open", "rigor_open", "both_open"):
+        assert (t(f"points.evidence.{other}", "en") in text) is (other == code)
 
 
 def test_dry_run_sends_no_real_call_and_usage_errors(server: FakeServer) -> None:

@@ -12,7 +12,8 @@ Write rules:
 * ``request_verification`` only queues the point (``enqueue`` / ``request_verify`` / ``retry``);
   verifying costs money and is done by an exploration or verification job.
 * Experiment evidence is read-only here (``experiment_evidence`` of the card): recording it is the
-  user's action (CLI or web), so no tool writes it. Its rigor answers are the user's own statement.
+  user's action (CLI or web), so no tool writes it. Its rigor answers are the user's own statement, except
+  for those that come from a locked experiment plan (``rigor_from``).
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ from orange_core.points.model import (
 )
 from orange_core.points.views import status_text
 from orange_core.runtime_api import ToolContext
-from orange_core.shared_types import Origin, WorkRef
+from orange_core.shared_types import Origin, RigorItem, WorkRef
 from pydantic import BaseModel, ConfigDict, Field
 
 from orange_capabilities._common import (
@@ -188,7 +189,7 @@ def _experiment_evidence(point: ResearchPoint) -> dict[str, Any] | None:
         "rigor": {enum_value(k): v for k, v in evidence.rigor.items()},
         "valid": evidence.valid,
         "card_changed_since": evidence.card_changed or None,
-        "rigor_is_user_statement": True,
+        "rigor_from": {item.value: evidence.answered_by(item) for item in RigorItem},
     }
 
 

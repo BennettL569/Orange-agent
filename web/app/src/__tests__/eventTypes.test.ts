@@ -25,6 +25,7 @@ const REGISTRIES = [
   'venues/events.py',
   'kb/events.py',
   'experiments/events.py',
+  'plans/events.py',
   'papers/events.py',
   'references/events.py',
   'datasets/events.py',

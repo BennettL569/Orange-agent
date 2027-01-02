@@ -148,6 +148,20 @@ The page's own strings are `web.results.*` (`content/locales/{en,zh-CN}/web.resu
 | `web.nav.runs` | — | ✓ | Navigation item "Experiments" |
 | `web.runs.*` | columns, filters, marks, import, charts, … | ✓ | The Experiments page, run page and import dialog |
 
+## Experiment plan (`plans.*`, owner: plans; `web.plan.*`; `web.plans.json`)
+
+`plans.*` is shared with the command line and the files that Orange writes: the page composes its sentences with the
+same parameters (`web/app/src/lib/plan.ts` beside `orange_cli/commands/exp.py`).
+
+| Key pattern | Values | Present | Used for |
+|---|---|---|---|
+| `plans.field.<field>` | hypothesis, card_hypothesis, method, metrics, …, name, better, note, reason | ✓ | Labels of the form, missing and refused entries, what a version changed |
+| `plans.problem.<code>` | too_long, too_many, … (codes of `plan.invalid`) | ✓ | What is wrong with an entry |
+| `plans.question.<kind>`, `plans.deviation.<kind>` | run_not_said, dataset_not_said, name_open, split_open; other_dataset, started_before_lock, changed_after_start, metric_absent, not_measured | ✓ | Results beside the plan |
+| `plans.compare.*`, `plans.time.*`, `plans.why.*`, `plans.count`, `plans.count_fixed`, `plans.target.*`, `plans.lock.*`, `plans.note.*`, `plans.file.*`, `plans.verdict.*`, `plans.sheet.*` | — | ✓ | Plan page |
+| `plans.answer.<reason>`, `plans.evidence.*` | planned_before_runs, metric_not_in_plan, locked_after_runs, … (`_user`: the user's answer counts) | ✓ | Evidence dialog and section |
+| `web.plan.*` | status, card, form, conflict, lock, runs, values, versions, … | ✓ | Plan page and the line on the point page |
+
 ## Paper page (`web.paper.*`; `web.paper.json`)
 
 | Key pattern | Values | Present | Used for |

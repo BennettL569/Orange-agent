@@ -1,17 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
+import { Link, useParams, useSearchParams } from 'react-router';
 import { useQueries } from '@tanstack/react-query';
 import { isApiError, type RunMark, type RunSummary } from '@orange/sdk';
-import { useComputeBackends, usePoints } from '../api/hooks';
-import { useExperiments, useImportRun, useLedgerInfinite, useMarkRun, useRunsFiltered } from '../api/runsHooks';
+import { usePoints } from '../api/hooks';
+import { useExperiments, useLedgerInfinite, useMarkRun, useRunsFiltered } from '../api/runsHooks';
 import { useReadOnly } from '../api/useReadOnly';
 import { qk } from '../api/keys';
 import { useClient } from '../services';
 import { CurvesOverlay } from '../components/RunCurves';
-import { dataWarningText } from '../components/DatasetsPanel';
+import { ImportRunDialog } from '../components/ImportRunDialog';
 import { Badge, Dialog, EmptyState, ErrorState, Field, Loading, PageHeader, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useToast } from '../components/Toasts';
-import { useT, type Translator } from '../i18n/useT';
+import { useT } from '../i18n/useT';
 import { costParts, durationParts, durationSeconds, metricUnion, seedsLabel } from '../lib/runs';
 import { usePageTitle } from '../lib/usePageTitle';
 
@@ -127,7 +127,7 @@ export function RunsPage() {
         <LedgerSection ws={ws} experiment={experiment} point={point} mark={mark} />
       </div>
       {voiding && <VoidDialog ws={ws} run={voiding} onClose={() => setVoiding(null)} />}
-      {importing && <ImportDialog ws={ws} onClose={() => setImporting(false)} />}
+      {importing && <ImportRunDialog ws={ws} point={point} onClose={() => setImporting(false)} />}
     </>
   );
 }
@@ -208,6 +208,7 @@ function RunsTable({ ws, runs, ticked, onToggle, onVoid }: { ws: string; runs: R
                 </td>
                 <td className="font-mono text-xs whitespace-nowrap">
                   <Link to={`${base}/runs/${encodeURIComponent(r.id)}`} className={r.citable ? '' : 'line-through'}>{r.id}</Link>
+                  {r.folder && <span className="muted block max-w-40 truncate font-sans" title={r.folder}>{r.folder}</span>}
                 </td>
                 <td className="font-mono text-xs">{r.experiment_id}</td>
                 <td className="font-mono text-xs">{r.point_id ? <Link to={`${base}/points/${encodeURIComponent(r.point_id)}`}>{r.point_id}</Link> : '—'}</td>
@@ -471,197 +472,4 @@ function VoidDialog({ ws, run, onClose }: { ws: string; run: RunSummary; onClose
       </Field>
     </Dialog>
   );
-}
-
-function ImportDialog({ ws, onClose }: { ws: string; onClose: () => void }) {
-  const tr = useT();
-  const { t } = tr;
-  const navigate = useNavigate();
-  const experiments = useExperiments(ws);
-  const points = usePoints(ws);
-  const backends = useComputeBackends(ws);
-  const importRun = useImportRun(ws);
-  const { readOnly, hint } = useReadOnly(ws);
-  const toast = useToast();
-  const errorText = useErrorText();
-  const [result, setResult] = useState<{ id: string; warnings: string[] } | null>(null);
-  const [path, setPath] = useState('');
-  const [experiment, setExperiment] = useState('');
-  const [title, setTitle] = useState('');
-  const [point, setPoint] = useState('');
-  const [backend, setBackend] = useState('local');
-  const [labels, setLabels] = useState('');
-  const [forPaper, setForPaper] = useState(false);
-  const [duplicate, setDuplicate] = useState<{ run: string } | null>(null);
-  const base = `/w/${encodeURIComponent(ws)}`;
-
-  const parseLabels = () =>
-    Object.fromEntries(
-      labels.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
-        const i = l.indexOf('=');
-        return i < 0 ? [l, ''] : [l.slice(0, i).trim(), l.slice(i + 1).trim()];
-      }),
-    );
-
-  const submit = (allowDuplicate: boolean) => {
-    if (readOnly || !path.trim()) return;
-    importRun.mutate(
-      {
-        path: path.trim(),
-        experiment: experiment || undefined,
-        title: experiment ? undefined : title.trim() || undefined,
-        point: point || undefined,
-        backend: backend || undefined,
-        labels: parseLabels(),
-        mark: forPaper ? 'for_paper' : undefined,
-        allow_duplicate: allowDuplicate,
-      },
-      {
-        onSuccess: (res) => {
-          if (res.warnings.length === 0) {
-            toast.push({ kind: 'success', message: t('web.runs.import.done', { id: res.run.id }) });
-            onClose();
-            navigate(`${base}/runs/${encodeURIComponent(res.run.id)}`);
-          } else {
-            // keep the dialog open in a result step so the warnings are not lost
-            setResult({ id: res.run.id, warnings: res.warnings });
-          }
-        },
-        onError: (err) => {
-          if (isApiError(err) && err.code === 'run.already_imported') {
-            setDuplicate({ run: String(err.details.run ?? '') });
-          } else {
-            toast.push({ kind: 'error', message: errorText(err) });
-          }
-        },
-      },
-    );
-  };
-
-  const openRun = (id: string) => {
-    onClose();
-    navigate(`${base}/runs/${encodeURIComponent(id)}`);
-  };
-
-  if (result) {
-    return (
-      <Dialog
-        open
-        onClose={onClose}
-        title={t('web.runs.import.title')}
-        footer={
-          <>
-            <button type="button" className="btn" onClick={onClose}>{t('common.close')}</button>
-            <button type="button" className="btn btn-primary" onClick={() => openRun(result.id)} data-testid="import-open-run">
-              {t('web.runs.import.open_run', { id: result.id })}
-            </button>
-          </>
-        }
-      >
-        <p className={`mb-3 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.success}`} data-testid="import-done">
-          {t('web.runs.import.done', { id: result.id })}
-        </p>
-        <div data-testid="import-warnings">
-          <p className="label">{t('web.runs.import.warnings')}</p>
-          <ul className="muted grid gap-0.5 text-xs">
-            {result.warnings.map((w) => (
-              <li key={w}>{warningText(w, tr)}</li>
-            ))}
-          </ul>
-        </div>
-      </Dialog>
-    );
-  }
-
-  return (
-    <Dialog
-      open
-      onClose={onClose}
-      title={t('web.runs.import.title')}
-      footer={
-        <>
-          <button type="button" className="btn" onClick={onClose}>{t('common.cancel')}</button>
-          <button type="button" className="btn btn-primary" disabled={!path.trim() || importRun.isPending || readOnly} title={readOnly ? hint : undefined} onClick={() => submit(false)} aria-busy={importRun.isPending}>
-            {t('web.runs.import.submit')}
-          </button>
-        </>
-      }
-    >
-      <p className="mb-3 text-sm">{t('web.runs.import.intro')}</p>
-      <Field label={t('web.runs.import.path')} htmlFor="import-path">
-        <input id="import-path" className="input font-mono" value={path} onChange={(e) => setPath(e.target.value)} placeholder={t('web.runs.import.path_placeholder')} />
-      </Field>
-      <Field label={t('web.runs.import.experiment')} htmlFor="import-experiment">
-        <select id="import-experiment" className="input" value={experiment} onChange={(e) => setExperiment(e.target.value)}>
-          <option value="">{t('web.runs.import.new_experiment')}</option>
-          {(experiments.data ?? []).map((e) => (
-            <option key={e.id} value={e.id}>{e.id} · {e.title}</option>
-          ))}
-        </select>
-      </Field>
-      {!experiment && (
-        <Field label={t('web.runs.import.title_label')} htmlFor="import-title">
-          <input id="import-title" className="input" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={300} />
-        </Field>
-      )}
-      <Field label={t('web.runs.import.point')} htmlFor="import-point">
-        <select id="import-point" className="input" value={point} onChange={(e) => setPoint(e.target.value)}>
-          <option value="">{t('web.runs.import.no_point')}</option>
-          {(points.data ?? []).map((p) => (
-            <option key={p.id} value={p.id}>{p.id} · {p.title}</option>
-          ))}
-        </select>
-      </Field>
-      <Field label={t('web.runs.import.backend')} htmlFor="import-backend">
-        <select id="import-backend" className="input" value={backend} onChange={(e) => setBackend(e.target.value)}>
-          <option value="local">{t('web.runs.import.backend_local')}</option>
-          {(backends.data?.items ?? []).filter((b) => b.id !== 'local').map((b) => (
-            <option key={b.id} value={b.id}>{b.label ?? b.id}</option>
-          ))}
-        </select>
-      </Field>
-      <Field label={t('web.runs.import.labels')} htmlFor="import-labels">
-        <textarea id="import-labels" className="input font-mono" value={labels} onChange={(e) => setLabels(e.target.value)} rows={2} placeholder="rank=8" />
-      </Field>
-      <label className="inline-flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={forPaper} onChange={(e) => setForPaper(e.target.checked)} />
-        {t('web.runs.import.mark')}
-      </label>
-      {duplicate && (
-        <div className={`mt-3 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`} data-testid="import-duplicate">
-          <p>{t('web.runs.import.already_imported', { run: duplicate.run })}</p>
-          <div className="mt-2 flex gap-2">
-            <Link className="btn btn-sm" to={`${base}/runs/${encodeURIComponent(duplicate.run)}`}>{t('web.runs.import.open_existing', { run: duplicate.run })}</Link>
-            <button type="button" className="btn btn-sm" disabled={importRun.isPending || readOnly} title={readOnly ? hint : undefined} onClick={() => submit(true)}>
-              {t('web.runs.import.second_copy')}
-            </button>
-          </div>
-        </div>
-      )}
-    </Dialog>
-  );
-}
-
-function warningText(w: string, tr: Translator): string {
-  const { t, label } = tr;
-  if (w === 'provenance_partial') return t('web.runs.import.warning.provenance_partial');
-  if (w === 'data_manifest_differs') return t('web.runs.import.warning.data_manifest_differs');
-  if (w === 'no_run_json') return t('web.runs.import.warning.no_run_json');
-  if (w === 'hardware_keys_dropped') return t('web.runs.import.warning.hardware_keys_dropped');
-  if (w === 'extra_dropped') return t('web.runs.import.warning.extra_dropped');
-  if (w === 'labels_truncated') return t('web.runs.import.warning.labels_truncated');
-  if (w === 'notes_truncated') return t('web.runs.import.warning.notes_truncated');
-  if (w === 'metrics_json_unreadable') return t('web.runs.import.warning.metrics_json_unreadable');
-  if (w === 'metrics_truncated') return t('web.runs.import.warning.metrics_truncated');
-  if (w === 'run_json_unreadable') return t('web.runs.import.warning.run_json_unreadable');
-  if (w === 'run_json_not_object') return t('web.runs.import.warning.run_json_not_object');
-  if (w.startsWith('metrics_skipped:')) return t('web.runs.import.warning.metrics_skipped', { count: w.slice('metrics_skipped:'.length) });
-  if (w.startsWith('duplicate_of:')) return t('web.runs.import.warning.duplicate_of', { run: w.slice('duplicate_of:'.length) });
-  if (w.startsWith('renamed:')) return t('web.runs.import.warning.renamed', { path: w.slice('renamed:'.length) });
-  if (w.startsWith('env_lock_detected:')) return t('web.runs.import.warning.env_lock_detected', { path: w.slice('env_lock_detected:'.length) });
-  if (w.startsWith('invalid_field:')) return label(`compute.provenance.field.${w.slice('invalid_field:'.length)}`);
-  // symlink_skipped / dir_skipped / special_file_skipped / unsafe_name_skipped: the data catalog's helper
-  const dataWarning = dataWarningText(tr, w);
-  if (dataWarning !== w) return dataWarning;
-  return t('web.runs.import.warning.other', { code: w });
 }

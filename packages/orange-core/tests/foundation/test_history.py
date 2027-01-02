@@ -314,3 +314,27 @@ def test_venue_profile_and_targets_snapshots(git_ws):
             text = t("cli.history.reason.venue_profile", lang, subject="venue/mine", value=action)
             assert "venue/mine" in text and text != "cli.history.reason.venue_profile"
         assert t("cli.history.reason.venue_targets", lang) != "cli.history.reason.venue_targets"
+
+
+def test_plan_reasons_are_translated():
+    from orange_core.events import NewEvent
+    from orange_core.i18n import t
+    from orange_core.snapshots import snapshot_reason
+
+    def message(*types):
+        return snapshot_reason([NewEvent(type=x, actor=USER, subject="P0007", data={}) for x in types])
+
+    assert message("plan.saved") is None
+    texts = set()
+    for type_, value in (("plan.locked", "locked"), ("plan.matched", "answered"), ("plan.judged", "answered")):
+        said = message(type_)
+        assert said == f"Orange snapshot: plan P0007 {value}"
+        assert parse_reasons(said) == [{"kind": "plan", "subject": "P0007", "value": value}]
+        for lang in ("en", "zh-CN"):
+            text = t("cli.history.reason.plan", lang, subject="P0007", value=value)
+            assert "P0007" in text and "cli." not in text
+            texts.add(text)
+    assert len(texts) == 4
+    # leaving earlier runs out belongs to the lock; a verdict after it does not
+    assert message("plan.locked", "plan.matched") == "Orange snapshot: plan P0007 locked"
+    assert message("plan.locked", "plan.judged") == "Orange snapshot: plan P0007 locked, plan P0007 answered"

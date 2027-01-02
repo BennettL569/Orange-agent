@@ -201,6 +201,7 @@
   "web.results.repro.runs_legend": "Runs",
   "web.results.repro.zip": "One .zip file",
   "web.results.repro.include_code": "Include code snapshots (git)",
+  "web.results.repro.include_plan": "Include the experiment plan, all versions (hypothesis, notes, budget)",
   "web.results.repro.export": "Export package",
   "web.results.repro.export_paper": "Export reproduction package",
   "web.results.repro.written": "Written to {path}.",

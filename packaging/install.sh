@@ -13,7 +13,7 @@
 #                         included only if scripts/build_web.sh was run in the checkout)
 #   git+https://…[@ref]   a git repository: cloned with git (a private one needs your git login), then built
 #                         like a checkout (no web UI unless the ref contains a web build)
-# Without a published release (or while the repository is private) install from a checkout or from release
+# Without a published release install from a checkout or from release
 # files you were given; the installer says how when the default release cannot be downloaded.
 #
 # Steps: 1. use `uv` from PATH (>= $ORANGE_UV_MIN) or download the pinned uv $ORANGE_UV_VERSION (sha256 pinned
@@ -514,7 +514,7 @@ fi
 
 # ------------------------------------------------------------------ 3. release files -> wheel folder
 wheel_dir=""
-release_missing() { # the default GitHub release is not there (not published yet, or a private repository)
+release_missing() { # the default GitHub release is not there (not published yet, or GitHub not reachable)
   checkout=""
   case "$0" in
     */*)
@@ -525,15 +525,15 @@ release_missing() { # the default GitHub release is not there (not published yet
   {
     msg "install.sh: error: Orange ${ORANGE_VERSION} could not be downloaded from ${ORANGE_REPO_URL}/releases:" \
       "install.sh：错误：无法从 ${ORANGE_REPO_URL}/releases 下载 Orange ${ORANGE_VERSION}："
-    msg "    no release v${ORANGE_VERSION} has been published there yet, the repository is private, or GitHub could not be reached." \
-      "    那里还没有发布 v${ORANGE_VERSION}、代码仓库是私有的，或者无法连接 GitHub。"
+    msg "    no release v${ORANGE_VERSION} has been published there yet, or GitHub could not be reached." \
+      "    那里还没有发布 v${ORANGE_VERSION}，或者无法连接 GitHub。"
     if [ -n "$checkout" ]; then
       msg "    This installer is part of the source checkout ${checkout}; install from it:" \
         "    本安装脚本位于源码目录 ${checkout} 中，可以直接从它安装："
       printf '      sh "%s/packaging/install.sh" --source "%s"\n' "$checkout" "$checkout"
     else
-      msg "    Install from a source checkout instead (a private repository needs your GitHub login, e.g. gh repo clone):" \
-        "    请改为从源码目录安装（私有仓库需要你的 GitHub 登录，例如 gh repo clone）："
+      msg "    Install from a source checkout instead:" \
+        "    请改为从源码目录安装："
       printf '      git clone %s.git orange-src\n' "$ORANGE_REPO_URL"
       printf '      sh orange-src/packaging/install.sh --source orange-src\n'
     fi

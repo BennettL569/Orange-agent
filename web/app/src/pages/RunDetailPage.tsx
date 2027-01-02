@@ -48,6 +48,7 @@ export function RunDetailPage() {
       <RunHeader ws={ws} run={r} />
       <Section title={t('web.run.facts_title')} id="run-facts">
         <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
+          <Fact label={t('web.run.facts.folder')}>{record?.source?.original_name || r.folder || t('web.run.facts.unknown')}</Fact>
           <Fact label={t('web.run.facts.started')}>{r.started_at ? formatDate(r.started_at) : t('web.run.facts.unknown')}</Fact>
           <Fact label={t('web.run.facts.ended')}>{r.ended_at ? formatDate(r.ended_at) : t('web.run.facts.unknown')}</Fact>
           <Fact label={t('web.run.facts.duration')}>{dur ? t(`web.runs.duration.${dur.key}`, dur) : t('web.run.facts.unknown')}</Fact>

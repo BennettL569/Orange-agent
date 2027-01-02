@@ -59,16 +59,15 @@ def read_ledger(path: Path, *, runs: Mapping[str, RunSummary] | None = None) -> 
     returned — leftovers of an import that never committed are dropped.
     """
     try:
-        fh = open(path, encoding="utf-8")
+        fh = open(path, "rb")
     except FileNotFoundError:
         return
     with fh:
         for number, line in enumerate(fh, start=1):
-            text = line.strip()
-            if not text:
+            if not line.strip():
                 continue
             try:
-                entry = LedgerEntry.model_validate(json.loads(text))
+                entry = LedgerEntry.model_validate(json.loads(line.decode("utf-8")))
             except (ValueError, ValidationError) as exc:
                 log.warning("ledger %s line %d is not a valid entry: %s", path, number, str(exc)[:200])
                 continue

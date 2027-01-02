@@ -25,6 +25,7 @@ from orange_cli.commands.common import (
     parse_model_options,
     parse_selection,
 )
+from orange_cli.commands.exp import evidence_hints
 from orange_cli.commands.point_drafts import follow_draft, split_papers
 from orange_cli.commands.ratings import show_held_back, target_names
 from orange_cli.progress import (
@@ -876,7 +877,18 @@ def point_show(ctx: typer.Context, pid: Annotated[str, typer.Argument()]) -> Non
     # a verdict stored without a judgment record predates the per-verdict flags: take its target's
     old_verdicts = any(isinstance(f, dict) and not f.get("record") for f in point.get("venue_fit") or [])
     targets = _target_info(state, client) if old_verdicts and not state.json_output else {}
-    state.result(point, lambda: state.print(render.point_detail(point, currency_info(state), targets=targets)))
+    since = [] if state.json_output else _evidence_since(state, client, point)
+    state.result(point, lambda: state.print(render.point_detail(point, currency_info(state), targets=targets, since=since)))
+
+
+def _evidence_since(state: AppState, client: OrangeClient, point: dict[str, Any]) -> list[dict[str, Any]]:
+    """The runs of the recorded evidence of which the user has said something else since. Best effort."""
+    if not (point.get("experiment_evidence") or {}).get("plan"):
+        return []
+    try:
+        return state.ws_call(client.get_plan, str(point.get("id"))).get("evidence_since") or []
+    except OrangeApiError:
+        return []
 
 
 def _target_info(state: AppState, client: OrangeClient) -> dict[str, dict[str, Any]]:
@@ -1534,6 +1546,8 @@ def point_evidence(
     assessment = preview.get("assessment") or {}
     if not state.json_output:
         state.print(render.evidence_block(preview.get("evidence") or {}))
+        for hint in evidence_hints(real_id, preview.get("evidence") or {}):
+            state.text(hint, style="yellow")
         status = preview.get("status") or {}
         state.text(_status_line(status.get("from"), status.get("to")))
         line = render.conclusion_line(preview)
@@ -1548,13 +1562,15 @@ def point_evidence(
                 msg("cli.point.evidence.wont_assess", reason=_not_assessed_reason(assessment.get("reason"))),
                 style="yellow",
             )
+        if before := point.get("experiment_evidence"):
+            state.text(msg("points.evidence.replaces", evidence=render.evidence_line(before)), style="yellow")
     if dry_run:
         state.result(preview, lambda: state.text(msg("cli.point.evidence.dry_run"), style="dim"))
         return
     confirm(state, msg("cli.point.evidence.confirm", id=real_id), yes=yes)
-    result = state.ws_call(
-        client.record_evidence, real_id, {**body, "revision": int(point.get("revision") or 0)}
-    )
+    # what was previewed: another revision, or another plan by now, is a conflict
+    seen = {"revision": preview.get("revision"), "plan_seq": preview.get("plan_seq")}
+    result = state.ws_call(client.record_evidence, real_id, {**body, **seen})
 
     def show() -> None:
         state.text(msg("cli.point.evidence.done", id=real_id), style="green")
@@ -1646,10 +1662,11 @@ def _show_evidence(state: AppState, client: OrangeClient, point: dict[str, Any],
         metrics.setdefault(str(entry.get("run_id")), set()).add(str(entry.get("name")))
     listed = [{**run, "metric_names": sorted(metrics.get(str(run.get("id")), set()))} for run in runs]
     evidence = point.get("experiment_evidence")
+    since = [] if state.json_output else _evidence_since(state, client, point)
 
     def show() -> None:
         if evidence:
-            state.print(render.evidence_block(evidence))
+            state.print(render.evidence_block(evidence, since))
         else:
             state.text(msg("points.evidence.none"), style="dim")
         if not listed:

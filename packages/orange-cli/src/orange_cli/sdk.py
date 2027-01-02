@@ -6,7 +6,7 @@ Connection
 ----------
 ``~/.orange/server.json`` (0600, written by the server) describes the running server::
 
-    {"pid": 4242, "port": 51234, "token": "...", "version": "0.1.0", "api_version": 2,
+    {"pid": 4242, "port": 51234, "token": "...", "version": "0.1.0", "api_version": 3,
      "socket": "/Users/me/.orange/server.sock"}
 
 Only ``pid``, ``port`` and ``token`` are required; ``socket`` defaults to ``~/.orange/server.sock``.
@@ -95,7 +95,7 @@ log = logging.getLogger(__name__)
 #: API major version this client speaks (``GET /api/version`` → ``api_version``), the same number as in
 #: ``orange_server`` and ``web/sdk/src/client.ts``. Raise all three in a release whose commands need something the
 #: server of the release before does not have: an update leaves a running server as it is.
-API_VERSION = 2
+API_VERSION = 3
 CLIENT_ID = "cli"
 #: Base URL used over the unix socket (the host part is ignored by the transport).
 UDS_BASE_URL = "http://orange"
@@ -893,8 +893,66 @@ class OrangeClient:
 
     def record_evidence(self, ws: str, pid: str, body: Mapping[str, Any]) -> dict[str, Any]:
         """``POST /points/{pid}/evidence`` (``dry_run: true``: the preview, nothing written; else the
-        point plus ``assessment``)."""
+        point plus ``assessment``). Send ``revision`` and ``plan_seq`` of the preview: a point or
+        plan that has changed since is a conflict."""
         return self._post(f"/workspaces/{_seg(ws)}/points/{_seg(pid)}/evidence", dict(body))
+
+    # --- experiment plans ----------------------------------------------------------------------
+    # every call below answers with the view of ``GET …/plan`` (``orange_server.routes.plans``)
+    def _plan(self, ws: str, pid: str, action: str = "") -> str:
+        return f"/workspaces/{_seg(ws)}/points/{_seg(pid)}/plan{action}"
+
+    def get_plan(self, ws: str, pid: str, *, version: int | None = None) -> dict[str, Any]:
+        """``GET /points/{pid}/plan``: the draft, the locked versions and the results beside the plan. Writes
+        nothing."""
+        return self._get(self._plan(ws, pid), version=version)
+
+    def save_plan(self, ws: str, pid: str, plan: Mapping[str, Any] | None, *, draft_seq: int) -> dict[str, Any]:
+        """``PUT /points/{pid}/plan``: the whole draft, complete or not (``None``: discard it)."""
+        body = {"plan": None if plan is None else dict(plan), "draft_seq": draft_seq}
+        return self.request("PUT", self._plan(ws, pid), json_body=body)
+
+    def lock_plan(
+        self,
+        ws: str,
+        pid: str,
+        *,
+        draft_seq: int,
+        plan_seq: int,
+        plan: Mapping[str, Any] | None = None,
+        reason: str = "",
+        count_earlier_runs: bool = False,
+    ) -> dict[str, Any]:
+        """``POST /points/{pid}/plan/lock``: lock ``plan``, or the draft, as the next version."""
+        body = {
+            "plan": None if plan is None else dict(plan), "reason": reason, "count_earlier_runs": count_earlier_runs,
+            "draft_seq": draft_seq, "plan_seq": plan_seq,
+        }  # fmt: skip
+        return self._post(self._plan(ws, pid, "/lock"), body)
+
+    def match_plan(
+        self,
+        ws: str,
+        pid: str,
+        *,
+        plan_seq: int,
+        runs: Mapping[str, Any] | None = None,
+        values: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """``POST /points/{pid}/plan/match``: what runs are in the plan, and which values its metrics are. Every
+        entry replaces what was said about that run or metric before; ``None`` forgets it."""
+        body = {"runs": dict(runs or {}), "values": dict(values or {}), "plan_seq": plan_seq}
+        return self._post(self._plan(ws, pid, "/match"), body)
+
+    def judge_plan(self, ws: str, pid: str, verdict: str | None, *, note: str = "") -> dict[str, Any]:
+        """``POST /points/{pid}/plan/verdict``: ``reached``, ``not_reached``, ``unclear`` or ``None``."""
+        return self._post(self._plan(ws, pid, "/verdict"), {"verdict": verdict, "note": note})
+
+    def export_plan(
+        self, ws: str, pid: str, *, version: int | None = None, draft: bool = False, locale: str | None = None
+    ) -> str:
+        """``GET /points/{pid}/plan/export``: the sheet as Markdown."""
+        return self._get(self._plan(ws, pid, "/export"), version=version, draft=draft or None, locale=locale)
 
     def list_ledger(self, ws: str, *, point: str | None = None, limit: int = 2000) -> list[dict[str, Any]]:
         """Read all matching entries, using ``limit`` as the page size."""
@@ -1281,7 +1339,7 @@ class OrangeClient:
         mark_reason: str | None = None,
         allow_duplicate: bool = False,
     ) -> dict[str, Any]:
-        """``POST …/runs:import`` with an absolute local folder → ``{run, experiment, warnings, …}``.
+        """``POST …/runs:import`` with an absolute local folder → ``{run, experiment, warnings, plan, …}``.
 
         No read timeout (:data:`IMPORT_TIMEOUT`): the server answers once everything is copied. A
         folder whose files were already imported is refused (409 ``run.already_imported`` naming the
@@ -1392,12 +1450,13 @@ class OrangeClient:
         out: str | Path | None = None,
         zip_file: bool = True,
         include_code: bool = True,
+        include_plan: bool = True,
     ) -> dict[str, Any]:
-        """``POST …/repro {paper?, runs?, out?, zip?, include_code?}`` → ``{name, path, zip, files, bytes,
-        manifest, warnings, …}``. No read timeout (code snapshots can take a while)."""
+        """``POST …/repro {paper?, runs?, out?, zip?, include_code?, include_plan?}`` → ``{name, path, zip,
+        files, bytes, manifest, warnings, …}``. No read timeout (code snapshots can take a while)."""
         body = _drop_none(
             {"paper": paper, "runs": list(runs or []), "out": str(out) if out is not None else None,
-             "zip": zip_file, "include_code": include_code}
+             "zip": zip_file, "include_code": include_code, "include_plan": include_plan}
         )  # fmt: skip
         return self._post(f"/workspaces/{_seg(ws)}/repro", body, timeout=IMPORT_TIMEOUT)
 

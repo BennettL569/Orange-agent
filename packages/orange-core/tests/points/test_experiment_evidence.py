@@ -19,6 +19,7 @@ from orange_core.events import Actor, NewEvent
 from orange_core.experiments import ExperimentService
 from orange_core.experiments.ledger import append_entries
 from orange_core.experiments.model import LedgerEntry, LedgerSource
+from orange_core.plans import PlanService
 from orange_core.points.evidence import EvidenceRefused
 from orange_core.points.experiment_evidence import EvidenceRequest, collect_evidence
 from orange_core.points.model import ExperimentEvidence, ResearchPoint
@@ -538,7 +539,7 @@ def test_unit_missing_note_uses_only_compared_values(
     )
     mixed = collect_evidence(svc.ws, point, request(method=[method], baseline=[baseline]))
     assert mixed.e_score == 3 and mixed.unit == "%"
-    assert "unit_missing" in mixed.notes
+    assert {"unit_missing", "fraction_and_percent"} <= set(mixed.notes)
     # The unseeded summary, excluded run and ablation do not contribute compared values.
     stated = do_import(
         svc, tmp_path, "stated", run={"exit_code": 0}, final={"acc": 86},
@@ -548,7 +549,7 @@ def test_unit_missing_note_uses_only_compared_values(
     same = collect_evidence(
         svc.ws, point, request(method=[method, failed], baseline=[stated], ablation=[baseline])
     )
-    assert "unit_missing" not in same.notes
+    assert not {"unit_missing", "fraction_and_percent"} & set(same.notes)
 
 
 def test_mixed_experiments_note(svc: ExperimentService, point: ResearchPoint, tmp_path: Path) -> None:
@@ -1038,6 +1039,41 @@ def test_a_void_run_leaves_unrelated_conclusions_alone(
     assert points.get(used.id).conclusion.reason_key == "points.reason.evidence_void"
     # a recomputation of every point by a service made without weights gives the same answer
     assert PointService(workspace).refresh_conclusions() == []
+
+
+def test_runs_older_than_the_plan_are_not_preregistered(
+    svc: ExperimentService, point: ResearchPoint, workspace: Workspace, tmp_path: Path
+) -> None:
+    """The user says yes to everything, but the plan was locked after the runs."""
+    ids = [
+        do_import(
+            svc,
+            tmp_path,
+            f"{arm}{seed}",
+            metrics=[acc_line(base + seed / 1000, seed)],
+            run={"exit_code": 0, "labels": {"plan": arm}},
+            point_id=point.id,
+        )
+        for arm, base in (("method", 0.9), ("dense", 0.8))
+        for seed in (1, 2, 3)
+    ]
+    request_ = EvidenceRequest(
+        metric="acc", better="higher", method=ids[:3], baseline=ids[3:], rigor=dict.fromkeys(RigorItem, True)
+    )
+    assert collect_evidence(workspace, point, request_).passes
+    plan = {
+        "hypothesis": "H",
+        "metrics": [{"name": "acc", "better": "higher"}],
+        "baselines": [{"name": "dense"}],
+        "datasets": [{"name": "CIFAR-100"}],
+        "seeds": 3,
+        "success": "better",
+        "stop": "40 hours",
+    }
+    PlanService(workspace).lock(point.id, plan=plan, draft_seq=0, plan_seq=0, count_earlier_runs=True)
+    evidence = collect_evidence(workspace, point, request_)
+    assert evidence.e_score == 3 and not evidence.passes
+    assert evidence.rigor[RigorItem.PREREGISTERED_METRIC] is False
 
 
 def test_a_preview_carries_the_revision_it_was_computed_from(

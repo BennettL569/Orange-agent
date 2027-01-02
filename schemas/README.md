@@ -18,6 +18,7 @@ files are never touched.
 | Folder | Describes |
 |---|---|
 | `compute/` | `run.json`, `RunSpec`, one `results/ledger.jsonl` entry |
+| `experiments/` | `contract.yaml`, a locked version of an experiment plan |
 | `papers/` | writing-package manifest, `paper.toml`, AI-use entry, figure provenance, review round / response, the reviewers' and reviser's strict JSON |
 | `venues/` | a venue / tier profile YAML file |
 | `components/` | `component.json` of an installed optional component |

@@ -43,6 +43,7 @@ import type {
   OutlineActionRequest,
   PackRequest,
   PaperFormatRequest,
+  PlanPage,
   PointAction,
   PointActionRequest,
   PointPatch,
@@ -62,10 +63,18 @@ import type {
   WorkspaceId,
   WritePaperRequest,
 } from '@orange/sdk';
+import { authStore } from '../auth/authStore';
 import { readAsBase64 } from '../lib/files';
 import type { OneTimeSecret } from '../lib/secret';
 import { useClient } from '../services';
 import { qk } from './keys';
+
+/**
+ * When to ask again for something that is polled every `ms`: never while the session has ended (the next
+ * sign-in loads everything again), and after a longer wait each time that no answer came.
+ */
+const pollAfter = (ms: number, { state }: { state: { data?: unknown; dataUpdatedAt: number; errorUpdatedAt: number } }): number | false =>
+  state.data !== undefined && !authStore.unauthorized && Math.min(Math.max(ms, state.errorUpdatedAt - state.dataUpdatedAt), ms * 16);
 
 // -- queries ------------------------------------------------------------------------------------
 
@@ -433,7 +442,7 @@ export const usePermissions = (ws?: WorkspaceId) => {
 /** Non-model APIs with today's usage and rate-limit status (refreshed every 30 s while shown). */
 export const useApis = () => {
   const client = useClient();
-  return useQuery({ queryKey: qk.apis(), queryFn: () => client.listApis(), refetchInterval: 30_000 });
+  return useQuery({ queryKey: qk.apis(), queryFn: () => client.listApis(), refetchInterval: (q) => pollAfter(30_000, q) });
 };
 
 /** Compute servers; with `ws` the project's default backend is marked. */
@@ -735,11 +744,12 @@ export const usePointAction = (ws: WorkspaceId) => {
     },
     onSuccess: (updated, v) => {
       if (updated) qc.setQueryData(qk.point(ws, updated.id), updated);
-      // purge answers 204: the point is gone
-      if (v.action === 'purge') qc.removeQueries({ queryKey: qk.point(ws, v.point.id) });
+      // purge answers 204: the point is gone, and its plan with it
+      if (v.action === 'purge') for (const queryKey of [qk.point(ws, v.point.id), qk.plan(ws, v.point.id)]) qc.removeQueries({ queryKey });
     },
     onSettled: (_data, _err, v) => {
       void qc.invalidateQueries({ queryKey: qk.points(ws) });
+      void qc.invalidateQueries({ queryKey: qk.plans(ws) });
       void qc.invalidateQueries({ queryKey: qk.judgement(ws) });
       void qc.invalidateQueries({ queryKey: qk.summary(ws) });
       if (v.action === 'verify') void qc.invalidateQueries({ queryKey: qk.jobs(ws) });
@@ -966,10 +976,10 @@ export const useMarkFix = (ws: WorkspaceId) => {
 export const usePreviewEvidence = (ws: WorkspaceId, pid: string) => {
   const client = useClient();
   return useMutation({
-    // the answer stays tied to the request and the revision it was made for: only that may be recorded
+    // the answer stays tied to the request and to the card and plan it was made for: only that may be recorded
     mutationFn: async (request: EvidenceRequest) => {
       const result = await client.previewEvidence(ws, pid, request);
-      return { request, revision: result.revision, result };
+      return { request, revision: result.revision, plan_seq: result.plan_seq, result };
     },
   });
 };
@@ -979,7 +989,11 @@ export const useRecordEvidence = (ws: WorkspaceId, pid: string) => {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (body: EvidenceRequest) => client.recordEvidence(ws, pid, body),
-    onSuccess: ({ point }) => qc.setQueryData(qk.point(ws, point.id), point),
+    onSuccess: ({ point }) => {
+      qc.setQueryData(qk.point(ws, point.id), point);
+      // what was said since belongs to the record that this one replaces
+      qc.setQueryData<PlanPage>(qk.planView(ws, point.id), (view) => view && { ...view, evidence_since: [] });
+    },
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: qk.points(ws) });
       void qc.invalidateQueries({ queryKey: qk.jobs(ws) });
@@ -988,7 +1002,7 @@ export const useRecordEvidence = (ws: WorkspaceId, pid: string) => {
 };
 
 /** The ledger entries of a point's runs (metric names for the evidence dialog). */
-export const usePointLedger = (ws: WorkspaceId, point: string) => {
+export const usePointLedger = (ws: WorkspaceId, point: string, enabled = true) => {
   const client = useClient();
   return useQuery({
     queryKey: [...qk.runs(ws), 'ledger', point],
@@ -1000,6 +1014,7 @@ export const usePointLedger = (ws: WorkspaceId, point: string) => {
         if (!page.items.length || items.length >= page.total) return { items, total: page.total };
       }
     },
+    enabled,
   });
 };
 
@@ -1097,7 +1112,7 @@ export const useDraftJob = (ws: WorkspaceId, jid: string | undefined, pid: strin
       return job;
     },
     enabled: Boolean(jid),
-    refetchInterval: (q) => (q.state.data && ACTIVE_JOB_STATES.includes(q.state.data.state) ? 2000 : false),
+    refetchInterval: (q) => (q.state.data && ACTIVE_JOB_STATES.includes(q.state.data.state) ? pollAfter(2000, q) : false),
   });
 };
 

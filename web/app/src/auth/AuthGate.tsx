@@ -1,5 +1,8 @@
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { useLocation, useNavigate } from 'react-router';
 import { isApiError, SUPPORTED_API_VERSION, type OrangeClient } from '@orange/sdk';
+import { useErrorText } from '../components/ui';
 import { useT } from '../i18n/useT';
 import { useClient } from '../services';
 import { authStore } from './authStore';
@@ -35,10 +38,12 @@ type Phase = 'exchanging' | 'ready' | 'failed';
 /**
  * Auth bootstrap (plan §5.17): `orange web` opens `/?code=<one-time code>`; main.tsx takes the code
  * out of the URL before the router starts ({@link takeAuthCode}) and we exchange it for an HttpOnly
- * SameSite=Strict cookie via `POST /api/auth/session`. Any 401 afterwards shows {@link UnauthorizedPage}.
+ * SameSite=Strict cookie via `POST /api/auth/session`. Any 401 afterwards shows {@link UnauthorizedPage} over the
+ * page, which stays as it is below: text that was not saved yet is there again after the next sign-in.
  */
 export function AuthGate({ children, authCode = null }: { children: ReactNode; authCode?: string | null }) {
   const client = useClient();
+  const qc = useQueryClient();
   const [phase, setPhase] = useState<Phase>(() => (authCode ? 'exchanging' : 'ready'));
   const unauthorized = useSyncExternalStore(authStore.subscribe, () => authStore.unauthorized);
   const [incompatible, setIncompatible] = useState(false);
@@ -85,14 +90,23 @@ export function AuthGate({ children, authCode = null }: { children: ReactNode; a
     return () => {
       alive = false;
     };
-  }, [client]);
+  }, [client, unauthorized]);
 
-  if (unauthorized || phase === 'failed') return <UnauthorizedPage />;
+  const goOn = () => {
+    setPhase('ready');
+    authStore.reset();
+    void qc.invalidateQueries();
+  };
+
+  if (phase === 'failed' || unauthorized === 'signed_out') return <UnauthorizedPage onSignedIn={goOn} />;
   if (phase === 'exchanging') return <Splash />;
   return (
     <>
-      {incompatible && <IncompatibleBanner />}
-      {children}
+      <div hidden={unauthorized === 'ended'}>
+        {incompatible && <IncompatibleBanner />}
+        {children}
+      </div>
+      {unauthorized === 'ended' && <UnauthorizedPage kept onSignedIn={goOn} />}
     </>
   );
 }
@@ -115,42 +129,71 @@ function IncompatibleBanner() {
   );
 }
 
-export function UnauthorizedPage() {
+/** `kept`: the page is still there below, with whatever was typed. */
+function UnauthorizedPage({ kept = false, onSignedIn }: { kept?: boolean; onSignedIn: () => void }) {
+  const client = useClient();
   const { t } = useT();
+  const errorText = useErrorText();
+  const [answer, setAnswer] = useState('');
+  const button = useRef<HTMLButtonElement>(null);
+  const box = useRef<HTMLElement>(null);
+  useEffect(() => {
+    button.current?.focus();
+    // an open dialog of the page is beside the page in the document, and keeps its text as well
+    const dialogs = kept ? [...document.body.children].filter((el) => !el.contains(box.current) && !el.hasAttribute('hidden')) : [];
+    for (const el of dialogs) el.toggleAttribute('hidden', true);
+    return () => {
+      for (const el of dialogs) el.removeAttribute('hidden');
+    };
+  }, [kept]);
+  const check = () => {
+    setAnswer('');
+    client.listWorkspaces().then(onSignedIn, (error: unknown) => setAnswer(isApiError(error) && error.isUnauthorized ? t('web.auth.unauthorized.still') : errorText(error)));
+  };
   return (
-    <main className="mx-auto flex min-h-screen max-w-xl flex-col justify-center gap-4 px-6" aria-labelledby="unauth-title">
-      <div className="text-5xl" aria-hidden="true">
-        🍊
-      </div>
-      <h1 id="unauth-title" className="text-2xl">
-        {t('web.auth.unauthorized.title')}
-      </h1>
-      <p>{t('web.auth.unauthorized.body')}</p>
-      <pre className="card px-4 py-3 font-mono text-sm">orange web</pre>
-      <p className="muted text-sm">{t('web.auth.unauthorized.hint')}</p>
-      <div>
-        <button type="button" className="btn" onClick={() => window.location.reload()}>
-          {t('web.auth.unauthorized.reload')}
-        </button>
+    // no key reaches the page below: Escape would close its dialog
+    <main ref={box} tabIndex={-1} className="fixed inset-0 overflow-y-auto bg-paper outline-none dark:bg-stone-950" aria-labelledby="unauth-title" onKeyDown={(e) => e.stopPropagation()}>
+      <div className="mx-auto flex min-h-full max-w-xl flex-col justify-center gap-4 px-6">
+        <div className="text-5xl" aria-hidden="true">
+          🍊
+        </div>
+        <h1 id="unauth-title" className="text-2xl">
+          {t('web.auth.unauthorized.title')}
+        </h1>
+        <p>{t('web.auth.unauthorized.body')}</p>
+        <pre className="card px-4 py-3 font-mono text-sm">orange web</pre>
+        <p className="muted text-sm">{t('web.auth.unauthorized.hint')}</p>
+        {kept && <p className="text-sm">{t('web.auth.unauthorized.kept')}</p>}
+        <div>
+          <button ref={button} type="button" className="btn" onClick={check}>
+            {t('web.auth.unauthorized.go_on')}
+          </button>
+        </div>
+        {answer && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{answer}</p>}
       </div>
     </main>
   );
 }
 
-/** Header control: end the browser session (`DELETE /api/auth/session`), then show the signed-out page. */
+/**
+ * Header control: end the browser session (`DELETE /api/auth/session`), then show the signed-out page. It leaves
+ * the page first, as a link does, so a page with unsaved text saves it or asks.
+ */
 export function SignOutButton() {
   const client = useClient();
+  const navigate = useNavigate();
   const { t } = useT();
-  const [busy, setBusy] = useState(false);
-  const signOut = () => {
-    setBusy(true);
-    client.deleteSession().then(
-      () => authStore.markUnauthorized(),
-      () => authStore.markUnauthorized(),
-    );
-  };
+  const leaving = (useLocation().state as { signOut?: boolean } | null)?.signOut === true;
+  useEffect(() => {
+    if (!leaving) return;
+    const done = () => {
+      void navigate('/', { replace: true });
+      authStore.markUnauthorized('signed_out');
+    };
+    client.deleteSession().then(done, done);
+  }, [leaving, client, navigate]);
   return (
-    <button type="button" className="btn btn-ghost btn-sm" onClick={signOut} disabled={busy} data-testid="sign-out">
+    <button type="button" className="btn btn-ghost btn-sm" onClick={() => void navigate('/', { state: { signOut: true } })} disabled={leaving} data-testid="sign-out">
       {t('web.header.sign_out')}
     </button>
   );

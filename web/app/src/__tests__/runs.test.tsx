@@ -2,6 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
 import { createMockBackend } from '../mocks/backend';
+import { lockPlan } from '../test/plans';
 import { renderApp, requestsTo, wsPath } from '../test/renderApp';
 
 afterEach(() => localStorage.removeItem(LOCALE_STORAGE_KEY));
@@ -142,10 +143,14 @@ describe('Experiments page: import', () => {
     await within(section).findByTestId('run-row-R0002');
     await user.click(screen.getByRole('button', { name: 'Import results…' }));
     const dialog = await screen.findByRole('dialog', { name: 'Import results' });
-    await user.type(within(dialog).getByLabelText(pathLabel), '/home/me/run-new');
+    const path = within(dialog).getByLabelText(pathLabel);
+    expect(document.getElementById(path.getAttribute('aria-describedby')!)!.textContent).toContain('The folder of one run');
+    await user.type(path, '/home/me/run-new');
     await user.click(within(dialog).getByRole('button', { name: 'Import' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Import results' })).toBeNull());
     expect(router.state.location.pathname).toBe(wsPath('/runs/R0004'));
+    // the page of the run says which folder it is
+    expect((await screen.findByText('Imported from')).parentElement!.textContent).toContain('run-new');
   });
 
   it('an import with warnings shows them after success, and Open run goes to the run', async () => {
@@ -162,7 +167,11 @@ describe('Experiments page: import', () => {
     expect(warnings.textContent).toContain('renamed to artifacts/_renamed/notes.txt');
     expect(warnings.textContent).toContain('artifacts/uv.lock was found in the folder and recorded');
     expect(warnings.textContent).toContain('Provenance is partial');
-    expect(within(dialog).getByTestId('import-done').textContent).toContain('Imported as R0004');
+    expect(warnings.textContent).toContain('The start time in run.json has no time zone; Orange reads it as UTC.');
+    expect(warnings.textContent).toContain('The start time in run.json is not given to the minute.');
+    expect(warnings.textContent).toContain('The start or end time in run.json is later than the import.');
+    expect(warnings.textContent).toContain('The start time in run.json is before the year 2000');
+    expect(within(dialog).getByTestId('import-done').textContent).toContain('Imported run-x as R0004');
     await user.click(within(dialog).getByTestId('import-open-run'));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Import results' })).toBeNull());
     expect(router.state.location.pathname).toBe(wsPath('/runs/R0004'));
@@ -191,6 +200,86 @@ describe('Experiments page: import', () => {
     expect(warnings2.textContent).toContain('second copy of R0004');
     const imports = requestsTo(backend, 'POST', /\/runs:import$/);
     expect(imports.at(-1)?.body).toMatchObject({ allow_duplicate: true });
+  });
+});
+
+describe('Experiments page: import for an experiment plan', () => {
+  const pathLabel = 'Folder on the computer where Orange runs (absolute path)';
+
+  it('takes the point from the filter and the experiment from its plan, says what is still to run, and keeps both for the next folder', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    const { user } = renderApp(wsPath('/runs?point=P0006'), { backend });
+    await user.click(await screen.findByRole('button', { name: 'Import results…' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Import results' }));
+    const point = dialog.getByLabelText('Research point') as HTMLSelectElement;
+    // the point comes first, because the rest follows from it
+    expect(point.compareDocumentPosition(dialog.getByLabelText(pathLabel)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await waitFor(() => expect(point.value).toBe('P0006'));
+    await waitFor(() => expect((dialog.getByLabelText('Experiment') as HTMLSelectElement).value).toBe('E0001'));
+    await user.type(dialog.getByLabelText(pathLabel), '/home/me/ours-1');
+    await user.type(dialog.getByLabelText(/^Labels/), 'role=method');
+    await user.click(dialog.getByRole('button', { name: 'Import' }));
+    const result = await dialog.findByTestId('import-plan');
+    const made = backend.state.runs.find((r) => r.point_id === 'P0006')!;
+    expect(dialog.getByTestId('import-done').textContent).toBe(`Imported ours-1 as ${made.id}.`);
+    expect((await screen.findByTestId(`run-row-${made.id}`)).textContent).toContain('ours-1');
+    expect(result.textContent).toContain('In the experiment plan: Our method (Plate A).');
+    expect(result.textContent).toContain('1 of 4 results in. Still missing: Our method, Plate A: 1 (1 of 2 in); CNN, Plate A: 2 (0 of 2 in).');
+    expect(result.textContent).toContain('Which value in the results is the planned metric');
+    expect(within(result).getByRole('link').getAttribute('href')).toBe(wsPath('/points/P0006/plan'));
+
+    await user.click(dialog.getByRole('button', { name: 'Import another' }));
+    const path = dialog.getByLabelText(pathLabel) as HTMLInputElement;
+    expect(path.value).toBe('');
+    expect(document.activeElement).toBe(path);
+    await user.type(path, '/home/me/ours-2');
+    await user.click(dialog.getByRole('button', { name: 'Import' }));
+    await waitFor(() => expect(dialog.getByTestId('import-plan').textContent).toContain('Still missing: CNN, Plate A: 2 (0 of 2 in).'));
+    const sent = requestsTo(backend, 'POST', /\/runs:import$/).map((r) => r.body);
+    expect(sent).toHaveLength(2);
+    for (const body of sent) expect(body).toMatchObject({ point: 'P0006', experiment: 'E0001', labels: { role: 'method' } });
+  });
+
+  it('makes the new experiment that the user asked for, and names it', async () => {
+    const backend = createMockBackend();
+    lockPlan(backend);
+    const { user } = renderApp(wsPath('/runs?point=P0006'), { backend });
+    await user.click(await screen.findByRole('button', { name: 'Import results…' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Import results' }));
+    const experiment = dialog.getByLabelText('Experiment') as HTMLSelectElement;
+    await waitFor(() => expect(experiment.value).toBe('E0001'));
+    await user.selectOptions(experiment, '');
+    await user.type(dialog.getByLabelText(pathLabel), '/home/me/links/extra-run/');
+    await user.type(dialog.getByLabelText(/^Labels/), 'role=method');
+    await user.click(dialog.getByRole('button', { name: 'Import' }));
+    await dialog.findByTestId('import-plan');
+    const made = backend.state.experiments.at(-1)!;
+    expect(made).toMatchObject({ title: 'extra-run', point_id: 'P0006' });
+    expect(backend.state.runs.filter((r) => r.experiment_id === made.id)).toHaveLength(1);
+    expect(dialog.getByText(`Experiment: ${made.id} · extra-run`)).toBeTruthy();
+    // the title that the user writes counts
+    await user.click(dialog.getByRole('button', { name: 'Import another' }));
+    await user.selectOptions(dialog.getByLabelText('Experiment'), '');
+    await user.type(dialog.getByLabelText('Title of the new experiment'), 'Extra runs');
+    await user.type(dialog.getByLabelText(pathLabel), '/home/me/links/b');
+    await user.click(dialog.getByRole('button', { name: 'Import' }));
+    await dialog.findByText(/^Experiment: .*Extra runs$/);
+  });
+
+  it('puts the next folders of a new experiment into that experiment', async () => {
+    const { user, backend } = renderApp(wsPath('/runs'));
+    await user.click(await screen.findByRole('button', { name: 'Import results…' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Import results' }));
+    await user.type(dialog.getByLabelText(pathLabel), '/home/me/links/a');
+    await user.click(dialog.getByRole('button', { name: 'Import' }));
+    await user.click(await dialog.findByRole('button', { name: 'Import another' }));
+    await user.type(dialog.getByLabelText(pathLabel), '/home/me/links/b');
+    await user.click(dialog.getByRole('button', { name: 'Import' }));
+    await waitFor(() => expect(requestsTo(backend, 'POST', /\/runs:import$/)).toHaveLength(2));
+    const [first, second] = requestsTo(backend, 'POST', /\/runs:import$/).map((r) => r.body as { experiment?: string });
+    expect(first!.experiment).toBeUndefined();
+    expect(second!.experiment).toBe(backend.state.experiments.at(-1)!.id);
   });
 });
 

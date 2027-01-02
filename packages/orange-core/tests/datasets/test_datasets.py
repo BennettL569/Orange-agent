@@ -221,7 +221,7 @@ def test_a_data_folder_linked_to_another_disk(workspace: Workspace, tmp_path: Pa
     assert status["exists"] and not status["stale"] and status["files"] == 7
     from orange_core.repro.package import _Builder
 
-    builder = _Builder(workspace, include_code=False)
+    builder = _Builder(workspace, include_code=False, include_plan=False)
     assert builder.data() == 3
     assert "data/MANIFEST.sha256" in builder.files and not builder.excluded
 

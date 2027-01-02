@@ -175,6 +175,19 @@ def test_server_status_incompatible(
     assert "2.0.0" in data["error"]
 
 
+@pytest.mark.parametrize("command", [["server", "status"], ["doctor"]])
+@pytest.mark.parametrize("lang", LOCALES)
+def test_a_server_from_another_version_is_named_with_what_to_do(
+    orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lang: str, command: list[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    with FakeServer(orange_home, version={"api_version": sdk.API_VERSION - 1, "version": "0.9.0"}):
+        result = run_cli([*command, "--lang", lang])
+    text = "".join(result.output.split())
+    assert result.exit_code != 0 and "0.9.0" in text
+    assert "".join(t("cli.hint.cli.server_incompatible", lang).split()) in text
+
+
 def test_server_start_existing_and_spawned(
     orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1,0 +1,193 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/experiments/contract.schema.json",
+  "$comment": "Generated from orange_core.plans.files.Contract by scripts/export_schemas.py (schema_version 1). Do not edit by hand.",
+  "$defs": {
+    "PlannedItem": {
+      "description": "A baseline, a dataset (or test case) or an ablation.",
+      "properties": {
+        "name": {
+          "default": "",
+          "maxLength": 120,
+          "title": "Name",
+          "type": "string"
+        },
+        "note": {
+          "default": "",
+          "maxLength": 500,
+          "title": "Note",
+          "type": "string"
+        }
+      },
+      "title": "PlannedItem",
+      "type": "object"
+    },
+    "PlannedMetric": {
+      "description": "A metric and its direction; unit, data split and the way it is measured go into the note.",
+      "properties": {
+        "name": {
+          "default": "",
+          "maxLength": 120,
+          "title": "Name",
+          "type": "string"
+        },
+        "better": {
+          "anyOf": [
+            {
+              "enum": [
+                "higher",
+                "lower"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Never guessed: ``null`` until the user has said it.",
+          "title": "Better"
+        },
+        "note": {
+          "default": "",
+          "maxLength": 500,
+          "title": "Note",
+          "type": "string"
+        }
+      },
+      "title": "PlannedMetric",
+      "type": "object"
+    }
+  },
+  "description": "``experiments/<E>/contract.yaml``. Fields without content are left out of the file.",
+  "properties": {
+    "schema_version": {
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "point": {
+      "description": "Research point (``P0007``).",
+      "title": "Point",
+      "type": "string"
+    },
+    "title": {
+      "title": "Title",
+      "type": "string"
+    },
+    "version": {
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "locked_at": {
+      "description": "UTC.",
+      "title": "Locked At",
+      "type": "string"
+    },
+    "reason": {
+      "default": "",
+      "description": "Why the plan changed (from version 2).",
+      "title": "Reason",
+      "type": "string"
+    },
+    "hypothesis": {
+      "title": "Hypothesis",
+      "type": "string"
+    },
+    "card_hypothesis": {
+      "default": "",
+      "description": "The card's hypothesis at the lock, when the plan words it differently.",
+      "title": "Card Hypothesis",
+      "type": "string"
+    },
+    "method": {
+      "default": "",
+      "description": "The card's method at the lock.",
+      "title": "Method",
+      "type": "string"
+    },
+    "steps": {
+      "default": "",
+      "description": "What to do.",
+      "title": "Steps",
+      "type": "string"
+    },
+    "metrics": {
+      "items": {
+        "$ref": "#/$defs/PlannedMetric"
+      },
+      "title": "Metrics",
+      "type": "array"
+    },
+    "baselines": {
+      "items": {
+        "$ref": "#/$defs/PlannedItem"
+      },
+      "title": "Baselines",
+      "type": "array"
+    },
+    "datasets": {
+      "description": "Datasets or test cases.",
+      "items": {
+        "$ref": "#/$defs/PlannedItem"
+      },
+      "title": "Datasets",
+      "type": "array"
+    },
+    "seeds": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "const": "none",
+          "type": "string"
+        }
+      ],
+      "description": "Per method and dataset; ``none``: the computation has no randomness.",
+      "title": "Seeds"
+    },
+    "ablations": {
+      "items": {
+        "$ref": "#/$defs/PlannedItem"
+      },
+      "title": "Ablations",
+      "type": "array"
+    },
+    "success": {
+      "title": "Success",
+      "type": "string"
+    },
+    "stop": {
+      "title": "Stop",
+      "type": "string"
+    },
+    "budget": {
+      "default": "",
+      "title": "Budget",
+      "type": "string"
+    },
+    "limits": {
+      "default": "",
+      "description": "What the result will not show.",
+      "title": "Limits",
+      "type": "string"
+    }
+  },
+  "required": [
+    "point",
+    "title",
+    "version",
+    "locked_at",
+    "hypothesis",
+    "metrics",
+    "baselines",
+    "datasets",
+    "seeds",
+    "success",
+    "stop"
+  ],
+  "title": "Orange experiment plan (experiments/<E>/contract.yaml)",
+  "type": "object"
+}

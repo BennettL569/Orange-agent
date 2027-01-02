@@ -50,6 +50,8 @@ function formatReason(tr: Translator, reason: SnapshotReason, hideGit: boolean):
       return tr.t('web.history.reason.dataset', { subject, value: raw });
     case 'venue_profile':
       return tr.t('web.history.reason.venue_profile', { subject, value: raw });
+    case 'plan':
+      return tr.t('web.history.reason.plan', { subject, value: raw });
     case 'venue_targets':
       return tr.t('web.history.reason.venue_targets');
     case 'imported':

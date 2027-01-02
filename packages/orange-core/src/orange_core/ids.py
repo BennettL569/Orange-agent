@@ -11,8 +11,8 @@ Two families of ids exist in Orange:
 * **Display ids** — short, human-facing, per-workspace sequential ids such as ``P0007`` (research
   point), ``Q0001`` (inbox question), ``J0003`` (job), ``X0003`` (MVE), ``E0012`` (experiment).
   They are *allocated* by :meth:`orange_core.workspace.Workspace.allocate_display_id` from the
-  projected ``counters`` slice: any ``*.created`` event whose ``data.display_id`` is a display id
-  bumps ``counters[prefix]`` to that number. The helpers here are pure.
+  projected ``counters`` slice: any ``*.created`` event (and ``run.imported``, ``assumption.recorded``) whose
+  ``data.display_id`` is a display id bumps ``counters[prefix]`` to that number. The helpers here are pure.
 """
 
 from __future__ import annotations

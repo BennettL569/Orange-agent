@@ -8,6 +8,48 @@ All notable changes to Orange are listed here. The format follows
 
 ### Added
 
+- **Experiment plan.** For a research point you can write down, before the runs, what will be measured against what,
+  how often, and what counts as success. Locking the plan records its date and a checksum; a later change is a new
+  version with a reason, and every version stays readable. The locked plan is `contract.yaml` in the folder of the
+  experiment and part of the version history. It can be saved as a sheet (Markdown) for somebody who has no Orange.
+  Orange runs nothing and writes no scripts for it.
+- **Results beside the plan.** Orange shows how many planned results are in and which are missing, what differs from
+  the plan (another dataset, a run older than the plan, a change after the first run), and the numbers next to your
+  own words about success. It asks when only you can know: which value in the files is the planned metric, also when
+  several could be (`accuracy` and `val_accuracy`), separately for each dataset. When some runs call the metric
+  `accuracy` and others `acc`, say so once: the numbers and the evidence then use both. What Orange does not know gives no
+  number and no "passed": results on two data splits are not put together unless you name both, runs that do not say their
+  dataset are asked about, also when they come later, a dataset that left the plan is not counted for the one that remains,
+  and a metric without a number keeps its column and the reason.
+- **Two rigor items answered from dates.** With a locked plan, Orange answers "Metric pre-registered" and "No post-hoc
+  metric swap" for experiment evidence itself: yes when every run used started after a version that names the metric,
+  no when the plan did not name it or came later. When it cannot tell, it says why and your answer counts, as before.
+  Your own "no" always counts. A "no" that rests on a time in `run.json` can be corrected with a note.
+  The evidence also names the runs you left out or set aside, with date and reason, baselines and datasets that came
+  into the plan or left it only after the runs had started, and the other planned metrics. The start time comes from `run.json`, which your
+  own script writes: Orange can show that the times fit, it cannot prove the order.
+- **The experiment plan on the command line:** `orange exp plan`, `edit`, `lock`, `check`, `assign`, `metric`,
+  `verdict`, `export`. `orange exp check` ends with the commands that record the evidence, one for each planned metric,
+  ready to run. A command that replaces an earlier answer of yours says so. When the plan
+  answers "no", `orange point evidence` names the command or the options that correct it if you know better.
+- **The experiment plan in the browser.** A research point has a page for its plan. Orange fills in what the card says;
+  text is saved as a draft while you write, and stays on the page when the plan is locked, changed or archived elsewhere
+  meanwhile. Before you lock a plan you see the whole sheet. The page then shows the
+  results beside the plan, the questions only you can answer, and your verdict; the sheet can be printed or saved as
+  PDF. The dialog for experiment evidence offers the planned comparisons and shows at once what the plan answers; the
+  evidence you recorded then stands on the page in one line. When you set a run aside that it uses, or say something else
+  about it, that line and the page of the research point say so and ask you to record the evidence again (the guide names
+  one rare case without this notice). The
+  import dialog starts with the research point and can take the next folder without closing.
+- `orange run import` takes several folders at once. A folder that cannot be imported does not stop the others; it is
+  listed at the end, and the command then ends with an error code. After an import for a research point with a locked
+  plan, Orange says what each run is in the plan and which results are missing.
+- **The plan in the reproduction package.** A package holds every version of the experiment plan, as you locked it. Its
+  README lists the versions with their dates and says for each run which one was in force when it started, by the time in
+  `run.json`, and whether you left the run out of the plan. The plan contains your hypothesis, notes and budget: leave it
+  out with `--no-plan` or the check box if others should not read it.
+- The user guide has a new section 8.4, "The experiment plan". The function `write_run_json` in section 14.2 takes `plan` and
+  `dataset`, so that Orange knows which row of the plan a run belongs to. If you copied it into a script before, copy it again.
 - **Orange learns what you think of its research points.** Three things belong together; none changes a score, and the
   judges never see what you wrote. Tried in demo mode only: whether it leads to better ideas is not known yet.
   - *Archive with a reason.* **Archive** asks why (one sentence, optional) and has a second button, **Archive, never
@@ -1301,6 +1343,36 @@ All notable changes to Orange are listed here. The format follows
 
 ### Changed
 
+- Recording experiment evidence: a point keeps one record. The dialog and the preview on the command line now name the
+  record that will be replaced (metric, comparison, strength), and the preview says whether the point will count as
+  verified by experiment, and if not, what is missing.
+- When the two sides of a comparison look like a fraction and a percentage (0.93 and 90.2), Orange says so. It is a hint; no
+  number is changed.
+- **After this update, run `orange server stop` once** if Orange is still running; the next command or `orange web` starts the
+  new version. A command line or an open page that meets an Orange server from before this version says so, and how to
+  restart it; `orange doctor` and `orange server status` say it too. The address of the web page changes once after this update,
+  so open the page again with `orange web`.
+- `orange point evidence`: when the point or its plan changed after the preview, nothing is recorded and Orange asks you
+  to look again. A run imported in between does not stop it; the recorded evidence then names that run as not used.
+- Runs imported for a research point with a locked plan, without an experiment or a title, go into the experiment of
+  the plan.
+- Orange takes the same port again when it is restarted, so an open page finds it again. Only when another program has
+  taken the port does the address change; then copy unsaved text into the new page.
+- When the login in the browser has ended (after 12 hours, or because Orange was restarted), what you were writing stays
+  in the page: sign in again with `orange web` and go on where you were. Signing out first saves an unsaved experiment
+  plan, or asks.
+- The import, the lists of runs and the page of a run name the folder that the run was imported from. In the lists this is
+  so for runs imported from now on.
+- The import dialog names the experiment that a run went into.
+- Printed pages are always light, also when the browser shows Orange in dark colours, and leave out the navigation.
+- Deleting a research point for good deletes its experiment plan too; experiments and runs stay. The question before
+  it now says so.
+- Importing results now says when the start time in `run.json` has no time zone (it is read as UTC), has no minutes, is
+  before the year 2000 (Python's `time.perf_counter()` is no date), or when a time is later than the import, which
+  usually means a local time written with a `Z`.
+- **Orange is open source under Apache-2.0, and its repository is public.** The five wheels carry the license, and
+  `packaging/verify_wheels.py` checks it. Installing from git needs no GitHub login (`--source git+https://…`); the
+  installer and the user guides no longer speak of a private repository. No release has been published yet.
 - **Reasoning checks no longer need every reviewer to say yes.** Reviewers of different model families list defects as
   fatal or fixable, and Orange decides from the list. A flaw is fatal only if it cannot be repaired without changing
   the claim, and it needs a proof: a counterexample, a derivation, or a sentence found word for word in a listed work.
@@ -1566,6 +1638,13 @@ All notable changes to Orange are listed here. The format follows
 
 ### Fixed
 
+- A results file that cannot be read (for example, missing permissions) is now named as the cause, instead of "internal
+  error".
+- One damaged line in the results file (`results/ledger.jsonl`) no longer hides all results: it is skipped, as other
+  unusable lines are.
+- `orange run import` says when `run.json` cannot be read. Before, the command line only listed everything as missing.
+- After going back to an earlier state of the project, a new run, or an assumption Orange makes, no longer gets a number that was already
+  used.
 - **A copy of a project never writes into the original.** The ID stays with the folder on Orange's list; a copy is
   refused with a message that names both folders and what to do. `--workspace` never works on another project than the
   one you name. Known limit: while the folder on the list cannot be found (a drive that is not connected), a copy takes

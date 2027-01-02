@@ -62,6 +62,7 @@ from orange_core.experiments.errors import (
     ExperimentPointMismatch,
     ExperimentPointNotFound,
     InvalidRunMark,
+    LedgerUnreadable,
     RunAlreadyImported,
     RunNotCitable,
     RunNotFound,
@@ -80,12 +81,14 @@ from orange_core.experiments.importer import (
     metrics_summary,
     parse_metrics,
     parse_source_record,
+    parse_time,
     scan_source,
     single_seed,
     storage_error,
 )
 from orange_core.experiments.ledger import append_entries, read_ledger
 from orange_core.experiments.model import (
+    EARLIEST_START,
     EXPERIMENT_PREFIX,
     RUN_PREFIX,
     Experiment,
@@ -93,8 +96,9 @@ from orange_core.experiments.model import (
     LedgerSource,
     RunMark,
     RunSummary,
+    check_start,
 )
-from orange_core.ids import DISPLAY_ID_RE, format_display_id, new_id, new_ulid
+from orange_core.ids import format_display_id, new_id, new_ulid
 from orange_core.workspace import ARTIFACTS_GITIGNORE_LINE, ensure_gitignore_line
 
 if TYPE_CHECKING:
@@ -304,16 +308,20 @@ class ExperimentService:
         return sorted(out)
 
     def ledger(self, *, run_id: str | None = None, citable_only: bool = False) -> list[LedgerEntry]:
-        """Ledger entries of committed runs (optionally of one run / only citable runs)."""
+        """Ledger entries of committed runs (optionally of one run / only citable runs). Raises
+        :class:`LedgerUnreadable`."""
         runs = dict(self._state().runs)
         key = normalize_display_id(run_id, RUN_PREFIX) if run_id else None
         out = []
-        for entry in read_ledger(self.ledger_path, runs=runs):
-            if key and entry.run_id != key:
-                continue
-            if citable_only and not runs[entry.run_id].citable:
-                continue
-            out.append(entry)
+        try:
+            for entry in read_ledger(self.ledger_path, runs=runs):
+                if key and entry.run_id != key:
+                    continue
+                if citable_only and not runs[entry.run_id].citable:
+                    continue
+                out.append(entry)
+        except OSError as exc:
+            raise LedgerUnreadable(f"results/ledger.jsonl cannot be read: {exc.strerror or exc}") from exc
         return out
 
     def ledger_view(
@@ -456,11 +464,33 @@ class ExperimentService:
             )
         return key
 
-    def _allocate_run_id(self) -> str:
-        candidate = self.ws.allocate_display_id(RUN_PREFIX)
-        floor = self._state().max_run_number + 1
-        number = int(DISPLAY_ID_RE.match(candidate).group("number"))  # type: ignore[union-attr]
-        return candidate if number >= floor else format_display_id(RUN_PREFIX, floor)
+    def new_experiment(self, title: str, point_id: str | None) -> Experiment:
+        """An experiment that is not in the log yet: call this inside a transaction and commit its
+        :meth:`created_event`."""
+        eid = self.ws.allocate_display_id(EXPERIMENT_PREFIX)
+        slug = _slug(title)
+        return Experiment(
+            id=eid,
+            slug=slug,
+            title=title[:_TITLE_MAX],
+            point_id=point_id,
+            dir=f"experiments/{eid}-{slug}" if slug else f"experiments/{eid}",
+        )
+
+    @staticmethod
+    def created_event(exp: Experiment, actor: Actor) -> NewEvent:
+        return NewEvent(
+            type=xevents.EXPERIMENT_CREATED,
+            actor=actor,
+            subject=exp.id,
+            data={
+                "display_id": exp.id,
+                "slug": exp.slug,
+                "title": exp.title,
+                "point_id": exp.point_id,
+                "dir": exp.dir,
+            },
+        )
 
     def _staging_dir(self) -> Path:
         base = self.ws.paths.cache_dir / "staging"
@@ -567,18 +597,10 @@ class ExperimentService:
                 if experiment_id:
                     exp = self.get_experiment(experiment_id)
                 else:
-                    eid = self.ws.allocate_display_id(EXPERIMENT_PREFIX)
-                    slug = _slug(clean_title or scan.root.name)
-                    exp = Experiment(
-                        id=eid,
-                        slug=slug,
-                        title=clean_title or scan.root.name[:_TITLE_MAX],
-                        point_id=point,
-                        dir=f"experiments/{eid}-{slug}" if slug else f"experiments/{eid}",
-                    )
+                    exp = self.new_experiment(clean_title or scan.root.name, point)
                     created = True
                 run_point = point or exp.point_id
-                rid = self._allocate_run_id()
+                rid = self.ws.allocate_display_id(RUN_PREFIX)
                 run_rel = f"{exp.dir}/runs/{rid}"
                 run_dir = self.ws.paths.resolve_inside(run_rel)
                 if run_dir.exists():
@@ -679,6 +701,13 @@ class ExperimentService:
             warnings.append("provenance_partial")
         if compare_recorded(self.ws.paths, record.provenance.data_manifest_sha256)["status"] == "differs":
             warnings.append("data_manifest_differs")
+        started = record.started_at
+        start, end = (parse_time(fields.get(name))[1] for name in ("started_at", "ended_at"))
+        start_check = check_start(started, record.ended_at, now, start=start, end=end)
+        if started is not None and start != "zoned":
+            warnings.append("time_without_zone" if start == "no_zone" else "start_without_time")
+        if started is not None and start_check == "impossible":
+            warnings.append("start_too_early" if started < EARLIEST_START else "start_after_import")
         _write_json(run_dir / "run.json", record.model_dump(mode="json", exclude_none=True))
 
         entries = [
@@ -711,20 +740,7 @@ class ExperimentService:
 
         batch: list[NewEvent] = []
         if created:
-            batch.append(
-                NewEvent(
-                    type=xevents.EXPERIMENT_CREATED,
-                    actor=actor,
-                    subject=exp.id,
-                    data={
-                        "display_id": exp.id,
-                        "slug": exp.slug,
-                        "title": exp.title,
-                        "point_id": exp.point_id,
-                        "dir": exp.dir,
-                    },
-                )
-            )
+            batch.append(self.created_event(exp, actor))
         seeds = record.provenance.seeds or {}
         cost = record.cost.model_dump(exclude_none=True) if record.cost is not None else {}
         batch.append(
@@ -737,11 +753,13 @@ class ExperimentService:
                     "experiment_id": exp.id,
                     "point_id": run_point,
                     "dir": run_rel,
+                    "folder": original_name[:255],
                     "import_id": import_id,
                     "status": record.status,
                     "exit_code": record.exit_code,
                     "started_at": record.started_at.isoformat() if record.started_at else None,
                     "ended_at": record.ended_at.isoformat() if record.ended_at else None,
+                    **({"start_check": start_check} if start_check else {}),
                     "backend": record.backend.model_dump(exclude_none=True),
                     "provenance": record.provenance_status,
                     "missing_provenance": record.missing_provenance,

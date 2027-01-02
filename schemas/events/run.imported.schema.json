@@ -44,6 +44,12 @@
           "title": "Dir",
           "type": "string"
         },
+        "folder": {
+          "default": "",
+          "description": "Name of the folder it was imported from.",
+          "title": "Folder",
+          "type": "string"
+        },
         "import_id": {
           "anyOf": [
             {
@@ -97,6 +103,25 @@
           ],
           "default": null,
           "title": "Ended At"
+        },
+        "start_check": {
+          "anyOf": [
+            {
+              "enum": [
+                "zoned",
+                "no_zone",
+                "date_only",
+                "impossible"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Absent without a start time. ``no_zone``: it has no time zone and was read as UTC; ``date_only``: it has no\nminutes; ``impossible``: it is before the year 2000, or the start or the end is later than the import.",
+          "title": "Start Check"
         },
         "backend": {
           "$ref": "#/$defs/RunBackendData"
