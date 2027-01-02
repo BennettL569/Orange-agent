@@ -469,7 +469,7 @@ def test_every_style_that_can_marks_the_corresponding_author() -> None:
     ada = PaperAuthor(name="Ada Lovelace", affiliation="Place & Co", email="ada@place.example", corresponding=True)
     alan = PaperAuthor(name="Alan Turing", affiliation="Other Place")
     # IEEE's journals print the sentence without a mark: it says who; the comma stands before the mark, not in it
-    assert "Ada Lovelace$^{1}$,\\thanks{Corresponding author: Ada Lovelace (ada@place.example).}\\enspace Alan Turing$^{2}$" in _authors_tex([ada, alan], "en", "names")
+    assert "Ada Lovelace$^{1}$,\\thanks{Corresponding author: Ada Lovelace (\\mbox{ada@}\\allowbreak \\mbox{place.}\\allowbreak \\mbox{example}).}\\enspace Alan Turing$^{2}$" in _authors_tex([ada, alan], "en", "names")
     assert "\\thanks{通讯作者：Alan Turing。}\\enspace\\\\ " in _authors_tex([alan.model_copy(update={"corresponding": True})], "zh-CN", "names")
     assert "Ada Lovelace$^{1}$,\\thanks{Corresponding author.}\\enspace Alan" in _authors_tex([ada, alan], "en", "rows")
     assert "\\author{Ada Lovelace}\n\\authornote{Corresponding author.}\n" in _authors_tex([ada, alan], "en", "acm")

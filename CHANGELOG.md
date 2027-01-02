@@ -8,6 +8,46 @@ All notable changes to Orange are listed here. The format follows
 
 ### Added
 
+- **What the last build of a paper looks like.** After a build, on the paper's page (box **Format**) and in
+  `orange paper build` / `orange paper show`, Orange now says how many pages the main text has and where it
+  ends, and names what sticks out of the page, figures that are too small to read or too coarse to print,
+  and fonts that are not embedded, each with its place in the section file: `Table 2 “Runtime of all variants”
+  sticks out 14.1 mm past its column or the page`. It works without a target venue.
+  Build a paper once more to see it. Wide things that you centre or move with `\centerline`, `\makebox` or negative
+  space are not found: TeX does not report them.
+- **Page limit, venue and template of a paper.** **Change…** in the box Format, or `orange paper format W1`, sets
+  the venue, the template and a page limit of your own without editing `paper.toml`; your comments there stay. Orange compares
+  your pages with the limit once the paper uses the venue's official template. With the two general templates it says "Not compared" and why. The profiles of ICLR and NeurIPS now say
+  what their limit counts, and your own profiles can too.
+- **Official templates.** Save the `.zip` that a journal or conference offers and add it: **Papers → Paper templates…** or `orange
+  template add FILE.zip`. Orange makes a template of the publisher's sample paper, builds a small trial paper and says what
+  works, what is missing and what to look at, also which made-up words of the sample or the class (ACM's "Conference'17") would be printed in every paper; compare the sample PDF with the publisher's. When there are several sample papers, you choose by their class options and reference styles. New papers for the venue then take
+  it by themselves. Orange downloads no template, and the publisher's files stay on your computer, in no export. Add only files that you saved from
+  the venue's own site. Tried with the
+  classes of TeX Live (IEEE, Elsevier, ACM, LNCS, MNRAS) and the style files of ICLR, ICML, ACL, AAAI and CVPR, not
+  with NeurIPS; biblatex, LuaLaTeX, REVTeX and achemso do not work. Many authors stay readable with the styles of ACL and ICLR: their names
+  stand in rows with numbered affiliations below; when a title block is still too small for them, Orange says so.
+- **A Chinese name or word in an English paper** now also works with classes that load packages late, such as IEEEtran.
+- **Charts at the right width.** A chart that Orange draws from the ledger can now be as wide as its place in the paper: one column
+  (88 mm), two columns (180 mm) or any width from 60 to 200 mm (**Data & figures → Chart from the ledger**, `orange figure chart --width 88`).
+  Its letters then have a readable size there. When a build says that the text in such a chart is too small, **Draw it 88 mm wide** draws it again
+  with the same values, without newer runs (also `orange figure redraw acc.pdf --width 88`); build again afterwards. For this the paper must give the chart
+  a width, as in `[width=\linewidth]`: with `scale=` or `height=` Orange says what to write first. When other papers show the same chart, it names them: the chart changes there, too. New charts have
+  their font in the file, which many submission systems ask for; charts from before get it when they are drawn again. The line that Orange offers for
+  the paper now has `width=\linewidth`, so that a chart does not run out of its column. Without a width, charts look as before, except that long titles and names
+  are broken into lines instead of being cut off.
+- **Short title** of a paper for the page head, where its template has a place for one.
+- **Author names for venues that review blind.** Papers for ICLR and NeurIPS leave the author names, affiliations, e-mail addresses and
+  acknowledgements out of the PDF from the next build on, because the profiles of these venues now say that the reviewers do not see
+  them; "Anonymous Authors" stands there. Each build then lists where the paper still shows who you are (text, AI-use statement, figures and the hidden data they bring along, properties of the PDF),
+  with file, line and the words around it; that keeps it from being ready to submit until you change it or accept it with a reason. A Chinese name that is also an ordinary
+  word (高峰) is asked about once. The reference list is not searched: citing your own work is fine. To print the
+  names all the same: **Change…** in the box Format, or `orange paper format W1 --names print`. To leave them out for another venue or without one: `--names omit`,
+  or say it in your own venue profile. The Word file always prints the names.
+  A paper for ICLR or NeurIPS that was ready to submit keeps that status until its next build; it asks for that build, because its last PDF has the names.
+- **Authors with an address.** `orange paper new "…" -a "Ada Lovelace <ada@example.org> (Example University)"` puts the e-mail address and the affiliation
+  where a journal's template prints them; the dialog of a new paper takes the address the same way.
+- **Corresponding author.** With `corresponding = true` the styles of ACM, LNCS and AAAI now mark the author, too, and IEEE's journals print who it is, with the address. IEEE's conference style has no place for it.
 - **Experiment plan.** For a research point you can write down, before the runs, what will be measured against what,
   how often, and what counts as success. Locking the plan records its date and a checksum; a later change is a new
   version with a reason, and every version stays readable. The locked plan is `contract.yaml` in the folder of the
@@ -1343,6 +1383,29 @@ All notable changes to Orange are listed here. The format follows
 
 ### Changed
 
+- **What the self-check sends.** When the PDF prints the authors, the reviewers now read a copy that Orange builds on your computer without them, so that names, addresses and affiliations
+  cannot reach a model in whatever way a template prints them, also when you wrote them into the template yourself. This takes a few seconds more per round and no money; the reviewers do not see the acknowledgements. In your own
+  text a line with a name from `paper.toml` is left out as before, now also with the mark of a footnote behind the name; other spellings are not found. The writing job sends a section that already has text as it stands.
+- **Small repairs.** The form for a chart or table from the ledger offers metric names that work also for runs with several seeds or splits. When every check of a paper
+  passes and it still cannot be marked ready to submit, the page and the command line say what comes first (confirm the outline, build once more). Every list of venues
+  has a link to your own profiles.
+- An exported project no longer holds the template files in the build folders of its papers; the PDF is still there.
+- **Ready to submit** has a new row, "Format of the venue". Too many pages stop the paper from being marked. "Not
+  compared" does not, and is not shown as passed.
+- **A new template or page limit no longer makes a finished self-check outdated**, when you set it this way, nor does a change in
+  the files of an official template, for the final version say. A new venue still does.
+- **A paper whose template is missing or damaged** says what is wrong, and opens also when it was ready to submit before. A template
+  also counts as damaged when a file that its `template.toml` lists is not there. A writing job or self-check is then refused
+  before it costs anything. Changed files of a template ask for a new build; the next build moves a paper
+  that was ready to submit back to "revising".
+- An older Orange cannot read a `paper.toml` with a page limit, a short title or a choice about the author names, a venue profile that says what its limit counts or
+  whether reviewers see the names, or a template that names its venues.
+- Three small changes in the PDF: a section that ends with a displayed formula no longer has an empty line after it,
+  text that ran on from one section file into the next is now two paragraphs, and the last line of a section, when it is
+  nearly full, has slightly wider word spaces. Papers that were ready to submit stay so.
+- On the page of a paper and in the form of a venue profile, what you typed stays when Orange cannot refresh the page or your login ends
+  meanwhile. When `paper.toml` was changed elsewhere while the dialog of the format was open, saving changes only what you
+  chose in the dialog.
 - Recording experiment evidence: a point keeps one record. The dialog and the preview on the command line now name the
   record that will be replaced (metric, comparison, strength), and the preview says whether the point will count as
   verified by experiment, and if not, what is missing.
@@ -2111,6 +2174,10 @@ All notable changes to Orange are listed here. The format follows
 
 ### Known limitations
 
+- Official templates: archives that somebody changed on purpose were looked at when the import was built and reviewed; a
+  separate check of the finished feature was not done, so add only files from the venue's own site. Small faults that are known: with MNRAS the note on the corresponding author needs keywords, and `[t]`
+  behind `\begin{figure}` is printed; ACM's journals print two commas behind an affiliation in the contact line; Elsevier's
+  `cas` prints an empty "ORCID(s):".
 - No public release or tag exists, so the installer's default source and the default release list answer
   404 until the owner publishes one; `release.yml` and the install test's update step have not run on
   GitHub yet.

@@ -946,7 +946,7 @@
   "web.paper.authors": "{count, plural, =0 {还没有作者（在 paper.toml 里填写）} other {# 位作者}}",
   "web.paper.toml_error": "{dir} 里的 paper.toml 有错误：",
   "web.paper.toml_error_where": "{loc}：{msg}",
-  "web.paper.submittable_note": "可投稿：当前源文件没有未通过的检查。如果再改动源文件，下次编译后论文会回到“修改中”。",
+  "web.paper.submittable_note": "可投稿：标记时没有未通过的检查。如果再改动源文件，下次编译后论文会回到“修改中”。",
   "web.paper.write": "让 Orange 起草",
   "web.paper.write_again": "重新运行写作任务",
   "web.paper.write_hint": "写作任务会先提出大纲（由你确认），再逐章撰写并通过 Orange 的检查，为缺少的引用推荐文献，最后编译 PDF。同一篇论文一次只能运行一个写作或自查任务。",

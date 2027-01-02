@@ -661,10 +661,15 @@ def convert(
     )  # fmt: skip
 
 
+#: What stands beside a name in an author command and names nobody: markers, environments, commands, lengths.
+_FORMATTING = re.compile(r"@@ORANGE_\w+?@@|\\(?:begin|end)\s*\{[^{}]*\}|\\[A-Za-z@]+|\d\s*(?:pt|em|ex|mm|cm|in|bp|pc|sp)\b")
+
+
 def without_authors(main: str) -> str:
     """``main.tex`` of a template without what names an author there. It is for a user who wrote the authors into it by
     hand, because Orange cannot fill in the class; :func:`convert` took the same commands out of the sample, so the
-    template builds without them (an empty ``\\author{}`` would stop AASTeX)."""
+    template builds without them (an empty ``\\author{}`` would stop AASTeX). A command in which Orange's marker stands
+    is kept: whole when only formatting is beside the marker, else with the marker alone."""
     code, out, done, i = view(main), [], 0, 0
     while (m := _WORD.search(code, i)) is not None:
         name, i = m[1], m.end()
@@ -679,8 +684,11 @@ def without_authors(main: str) -> str:
                 close = re.compile(r"\\end\s*\{\s*" + re.escape(name) + r"\s*\}").search(code, end)
                 end = close.end() if close else i
             names = _AUTHOR.fullmatch(name) or name in ("markboth", "markright")
-            if names and re.search(r"\w", re.sub(r"@@ORANGE_\w+?@@", "", code[i:end])):
-                out.append(main[done : m.start()] + ("@@ORANGE_AUTHORS@@" if "@@ORANGE_AUTHORS@@" in code[i:end] else ""))
+            if names and re.search(r"[^\W\d_]{2}", _FORMATTING.sub("", code[i:end])):
+                kept = ""
+                if "@@ORANGE_AUTHORS@@" in code[i:end]:  # the command is the template's own: what Orange writes there needs it
+                    kept = f"\\begin{{{name}}}@@ORANGE_AUTHORS@@\\end{{{name}}}" if m[1] == "begin" else f"\\{name}{{@@ORANGE_AUTHORS@@}}"
+                out.append(main[done : m.start()] + kept)
                 done = i = end
     return "".join(out) + main[done:]
 

@@ -2633,7 +2633,8 @@ orange paper mark W1 submittable                # only when every check passes
   profile does not say what its limit counts, Orange says "over" or "within" only when that is true either way; you can add it in
   your own profile (5.2).
 - **Official templates.** Orange brings no template of a publisher along and downloads none: save the `.zip` from the venue's
-  author page yourself, then add it. You need no target venue for that.
+  author page yourself, then add it. Add only files from the venue's own site: a template is program code that is run on
+  your computer, and a copy that somebody passed on may have been changed. You need no target venue for that.
   ```sh
   orange template add iclr2027.zip --venue venue/iclr       # a folder works too; --name gives it a name of your choice
   orange template list                            # all templates, and whether their sample builds

@@ -372,8 +372,7 @@ def test_lines_with_the_authors_personal_data_are_found() -> None:
 @pytest.mark.parametrize(
     "lines",
     [
-        ["The engine of Jörg Müller1 is older."],  # the mark of a footnote, a figure or a letter
-        ["The engine of Jörg Müllera is older."],
+        ["The engine of Jörg Müller1 is older."],  # the mark of a footnote
         ["1Jörg Müller showed"],
         ["as shown by Jörg12", "13Müller in"],  # a class that numbers the lines for the reviewers
         ["as shown by Jörg Mül-12", "13", "ler in"],
@@ -383,13 +382,33 @@ def test_lines_with_the_authors_personal_data_are_found() -> None:
         ["ORCID0000-0002-1825-00975"],
         ["李雷12", "13明提出"],
         ["by An Li2"],
+        ["writetojoerg@engine.exampleorJörg"],  # a line set so tightly that the PDF has no spaces
+        ["write to joerg@engine.ex-", "ample."],
     ],
 )
 def test_what_stands_between_or_beside_the_letters_of_a_name_hides_no_line(lines: list[str]) -> None:
-    tokens = ["Jörg Müller", "Zarquon Institute, Zephyrtown", "0000-0002-1825-0097", "李雷明", "An Li"]
+    tokens = ["Jörg Müller", "Zarquon Institute, Zephyrtown", "0000-0002-1825-0097", "李雷明", "An Li", "joerg@engine.example"]
     assert rv.personal_lines(["Plain words.", *lines, "Plain words."], tokens) == set(range(1, len(lines) + 1))
     # another word is no name: a short one needs its borders
     assert rv.personal_lines(["the mean linear model", "An Lin showed", "than lime", "Müller (2024)", "Jörg said"], tokens) == set()
+
+
+@pytest.mark.parametrize(
+    ("name", "lines"),
+    [
+        ("Li Na", ["cells with Li, Na and K ions", "The Li/Na ratio", "a Li-Na alloy", "Li 76", "Na 102", "with Li", "0.3", "Na"]),
+        ("He Xiangyu", ["Kaiming He, Xiangyu Zhang, Shaoqing Ren"]),
+        ("Lin Yue", ["Yutong Lin, Yue Cao"]),
+        ("Yang Chen", ["Wei Yang, Chen Liu, Yang Cheng"]),
+        ("Liu Yixuan", ["Ziming Liu,", "Yixuan Wang"]),
+        ("Zhang Xin", ["Zhang Xinyi and Zhang Xinyu"]),
+        ("Max Min", ["the max, min and mean", "max/min"]),
+        ("Andrew Ng", ["the engine of Andrew Ngo"]),
+    ],
+)
+def test_lines_that_only_resemble_a_name_stay_in_the_text(name: str, lines: list[str]) -> None:
+    assert rv.personal_lines(lines, [name]) == set()
+    assert rv.personal_lines([*lines, f"as {name} showed"], [name]) == {len(lines)}
 
 
 def test_external_manuscripts_get_their_own_hidden_text_wording() -> None:

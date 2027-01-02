@@ -61,6 +61,7 @@ The step-by-step tutorial is the [user guide](docs/user-guide/en.md).
 
 **Research points and verification**
 - Adding a point drafts a card first (with papers, PDFs, or ideas imported from notes). Verification starts after you confirm it. Quick, standard and deep all support reasoning checks. Standard and deep can automatically revise an eligible agent point once if a fatal flaw is confirmed or remains unsettled.
+- Submission format: after a build, the pages of the main text, what sticks out, figures too small or too coarse. Add the official LaTeX template of a journal or conference and compare with its page limit; for venues that review blind, the author names are left out and Orange lists what still shows who you are.
 - An experiment plan for a point: metrics, baselines, datasets, seeds, success and stop criteria, locked with a date before the runs. Orange then shows which planned results are missing and what differs from the plan. It only writes the plan; it runs nothing and writes no scripts for it.
 - Experimental evidence comes from runs you import: you choose the metric, the method runs and the baseline runs, code computes the evidence score E by fixed rules (seeds, stability, significance), and you confirm the rigor checklist.
 - The full state machine: work stages after selection, completion, archive, permanent deletion; re-scoring under the current rubric, settling disputed scores, two-way `point.md` sync; a question inbox (optional system notifications).
@@ -280,6 +281,7 @@ Global options: `-w/--workspace PATH|ID`, `--json` (machine-readable output), `-
 | `orange skill add PATH [--scope project\|user]` / `list` / `override` / `diff` / `keep` / `check` / `confirm` | skills: install, override built-ins, diff, confirm scripts |
 | `orange paper new` / `list` / `show` / `values` / `lint-numbers` / `cite-check` / `build` / `mark` | paper projects: ledger values, number check, citation gate, safe build, status |
 | `orange paper write` / `outline` / `refs` / `accept-ref` / `dismiss-ref` / `progress` / `report` | the writing job: outline confirmation, sections, proposed references, progress and report |
+| `orange template add FILE.zip` / `list`; `orange paper format W1` | add an official template; set venue, template, page limit and author names of a paper |
 | `orange paper export-word W1 [--reference-doc template.docx] [--csl style.csl]` | export to Word (.docx) through your own Pandoc (3.1 or newer), with a list of what differs from the PDF |
 | `orange paper cite-support W1 [--estimate \| --show]` | citation support check: see the number of model calls first, then start |
 | `orange paper review [--panel]` / `reviews` / `accept-review` / `review-external` / `pack` | pre-submission self-check, review someone else's manuscript, export a writing package |

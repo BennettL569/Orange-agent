@@ -277,8 +277,11 @@ def _authors_tex(authors: Sequence[PaperAuthor], language: str, style: str = "ar
     def note(author: PaperAuthor) -> str:
         """The mark of the corresponding author and the sentence below the page. For ``names`` with the name, and the address
         that nothing else prints there: IEEE's journals have no mark."""
-        who = author.name + (f" ({author.email})" if author.email else "")
-        text = escape_latex(t("papers.tex.corresponding_who", language, who=who)) if style == "names" else corresponding
+        # an address breaks behind a dot or the @, without a hyphen that would look like a part of it
+        mail = "\\allowbreak ".join("\\mbox{" + escape_latex(x) + "}" for x in re.split(r"(?<=[@.])", author.email or "") if x)
+        before, _, behind = t("papers.tex.corresponding_who", language, who="\0").partition("\0")
+        who = escape_latex(before) + name(author) + (f" ({mail})" if mail else "") + escape_latex(behind)
+        text = who if style == "names" else corresponding
         return "\\thanks{" + text + "}" if author.corresponding else ""
 
     if style in ("names", "rows"):

@@ -50,6 +50,7 @@ M0、M1a 节点 1 和 2，以及 M1b 的写作、引用与审稿，代码都已�
 
 **研究点与验证**
 - 添加研究点先起草卡片（可附论文、PDF，或从笔记批量导入想法），你确认后才验证。快速、标准、深入三档都可以做推理检查。标准和深入档可在致命缺陷成立或无法判定时自动修订符合条件的智能体研究点一次。
+- 投稿格式检查：编译后统计正文页数，指出超出版面的内容、过小或过糊的图；可以添加期刊或会议的官方 LaTeX 模板，与页数上限比较；匿名投稿时不印作者姓名，并列出论文里还有哪些地方会暴露身份。
 - 实验计划书：为研究点写下指标、基线、数据集、随机种子数、成功与止损标准，在运行之前定稿并记录日期。导入结果后，Orange 列出还缺哪些、哪些和计划不同。它只写计划，不运行实验，也不生成脚本。
 - 实验证据来自你导入的运行：选定指标、方法组与基线组后，由代码按固定规则（种子数、是否稳定、显著性）算出证据分 E，严谨性清单由你确认。
 - 完整状态机：选定后进入工作阶段、完成、归档、彻底删除；可重评分、复核分歧分数、`point.md` 双向同步；提问收件箱（可选系统通知）。
@@ -257,6 +258,7 @@ orange venue target add neurips --priority secondary
 | `orange skill add 路径 [--scope project\|user]` / `list` / `override` / `diff` / `keep` / `check` / `confirm` | Skill：安装、覆盖内置 Skill、对比差异、确认脚本 |
 | `orange paper new` / `list` / `show` / `values` / `lint-numbers` / `cite-check` / `build` / `mark` | 论文项目：账本数值、数字检查、引用闸门、安全编译、状态管理 |
 | `orange paper write` / `outline` / `refs` / `accept-ref` / `dismiss-ref` / `progress` / `report` | 写作任务：大纲确认、逐节写作、推荐文献、进度与报告 |
+| `orange template add 文件.zip` / `list`；`orange paper format W1` | 添加官方模板；设定论文的投稿目标、模板、页数上限、是否印作者姓名 |
 | `orange paper export-word W1 [--reference-doc 模板.docx] [--csl 样式.csl]` | 导出 Word（.docx）：用你自己装的 Pandoc（3.1 或更新），列出与 PDF 不同的地方 |
 | `orange paper cite-support W1 [--estimate \| --show]` | 引用支撑检查：先看预计调用次数，再开始 |
 | `orange paper review [--panel]` / `reviews` / `accept-review` / `review-external` / `pack` | 投稿前自查、审阅别人的稿件、导出写作包 |

@@ -323,7 +323,24 @@ def test_authors_whom_the_user_wrote_into_the_template_are_taken_out_of_it() -> 
     assert not re.search(r"Ada|Lovelace|Place|place|Journal|authorlist|author\*", found), found
     assert [line for line in found.splitlines() if line.strip()] == [line for line in text.splitlines() if line.strip()]
     assert without_authors("\\author{@@ORANGE_AUTHORS@@}") == "\\author{@@ORANGE_AUTHORS@@}"
-    assert without_authors("\\author{@@ORANGE_AUTHORS@@ \\and Ada}") == "@@ORANGE_AUTHORS@@"
+
+
+@pytest.mark.parametrize(
+    ("line", "left"),
+    [
+        ("\\author{\\large @@ORANGE_AUTHORS@@}", None),  # formatting names nobody and stays
+        ("\\author{\\fontsize{12pt}{14pt}\\selectfont @@ORANGE_AUTHORS@@\\vspace{-2em}}", None),
+        ("\\author{\\begin{tabular}{c}@@ORANGE_AUTHORS@@\\end{tabular}}", None),
+        ("\\author{\\IEEEauthorblockN{@@ORANGE_AUTHORS@@}}", None),
+        ("\\author{@@ORANGE_AUTHORS@@ \\and Ada}", "\\author{@@ORANGE_AUTHORS@@}"),
+        ("\\author[Ada]{@@ORANGE_AUTHORS@@\\thanks{Supported by the Engine Fund}}", "\\author{@@ORANGE_AUTHORS@@}"),
+        ("\\author{\\large 王伟 @@ORANGE_AUTHORS@@}", "\\author{@@ORANGE_AUTHORS@@}"),
+        ("\\begin{authorlist}\nAda\n@@ORANGE_AUTHORS@@\n\\end{authorlist}", "\\begin{authorlist}@@ORANGE_AUTHORS@@\\end{authorlist}"),
+    ],
+)
+def test_the_author_command_of_a_template_stays_around_the_marker(line: str, left: str | None) -> None:
+    """Without it "Anonymous Authors" stood in the preamble, and neither the paper nor the copy for the self-check was built."""
+    assert without_authors(f"\\title{{A}}\n{line}\n\\begin{{document}}") == f"\\title{{A}}\n{left or line}\n\\begin{{document}}"
 
 
 def test_a_length_of_the_author_block_is_no_author() -> None:

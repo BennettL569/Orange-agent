@@ -2153,7 +2153,7 @@ orange paper mark W1 submittable                # 所有检查都通过时才能
   `page_limit_counts = "main_text"`（第二行只能和第一行一起写）、`short_title = "…"`、`names = "omit"`。
   ICLR 和 NeurIPS 的画像写明了上限包括什么；ICLR 不计正文末尾的伦理声明和可复现性声明两节，只要它们后面没有别的章节，Orange 就不计入。
   如果画像没有说明上限包括什么，只有在怎么算结论都一样时，Orange 才会说超过或没有超过；你可以在自己的画像里补上（5.2 节）。
-- **官方模板。** Orange 不附带、也不下载出版方的模板：请先从期刊或会议的作者页面保存 `.zip` 文件，再添加进来。没有投稿目标也可以添加。
+- **官方模板。** Orange 不附带、也不下载出版方的模板：请先从期刊或会议的作者页面保存 `.zip` 文件，再添加进来。只添加从官方网站下载的文件：模板是会在本机编译的程序代码，别人转发的文件可能被改动过。没有投稿目标也可以添加。
   ```sh
   orange template add iclr2027.zip --venue venue/iclr       # 也可以是文件夹；--name 可以自己取名称
   orange template list                            # 所有模板，以及样稿能不能编译

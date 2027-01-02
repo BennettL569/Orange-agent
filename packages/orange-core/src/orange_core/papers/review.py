@@ -191,24 +191,37 @@ def fold(text: str) -> str:
     return unicodedata.normalize("NFC", "".join(c for c in bare if unicodedata.category(c) != "Mn"))
 
 
+#: A line break, also in a paper whose lines are numbered (the number stands at the end of the line, without a space, or
+#: before the next one): "Jörg12 / 13 Müller", but not the rows "Li 76 / Na 102" of a table.
+_BREAK = r"(?:(?<! )\d{1,4})?\n+(?:\d{1,4}\n* ?)?"
+
+
 def _token_pattern(token: str) -> re.Pattern[str] | None:
-    """Its letters and digits, whatever stands between them in a PDF: spaces, hyphens, and digits, which may be the mark of a
-    footnote or the number of a line; between two words of it punctuation too. Letters beside it make it another word; behind
-    one of eight characters and more they are a mark ("Ada Lovelacea")."""
-    words = re.findall(r"[^\W_]+", fold(token))
+    """Its letters and digits, with what may stand between them in a PDF. In a name: a space, a line break, the punctuation
+    that the token has there and the mark of a footnote; no other punctuation, because "Yutong Lin, Yue Cao" does not name
+    Lin Yue. In what no ordinary text resembles (an address, an ORCID, anything with a digit): any punctuation and digits.
+    Letters beside it make it another word, except beside an e-mail address in a tightly set line."""
+    folded = fold(token)
+    words = re.findall(r"[^\W_]+", folded)
     size = sum(map(len, words))
     if size < 2:
         return None
+    gaps = re.split(r"[^\W_]+", folded)[1:]
+    address = "@" in folded
+    unlike_text = address or any(c.isdigit() for c in folded)
     pattern, last = "", ""
-    for word in words:
+    for word, gap in zip(words, ["", *gaps], strict=False):
         for n, char in enumerate(word):
-            if last:
+            if last and unlike_text:
                 digits = "" if char.isdigit() or last.isdigit() else r"\d"
                 pattern += rf"[\s{digits}-]*" if n else rf"[\W_{digits}]*"
+            elif last:
+                pattern += rf" ?(?:-?{_BREAK})?" if n else rf"[ *∗†‡§¶{re.escape(''.join(gap.split()))}]*(?:{_BREAK})?"
             pattern += re.escape(char)
             last = char
-    head = r"(?<!\d)" if words[0][0].isdigit() else r"(?<![a-z])" if words[0][0].isascii() else ""
-    tail = "" if size >= 8 or not last.isascii() else r"(?!\d)" if last.isdigit() else r"(?![a-z])"
+    head = "" if address or not words[0][0].isascii() else r"(?<!\d)" if words[0][0].isdigit() else r"(?<![a-z])"
+    free = unlike_text and size >= 8
+    tail = "" if free or not last.isascii() else r"(?!\d)" if last.isdigit() else r"(?![a-z])"
     return re.compile(head + pattern + tail)
 
 
@@ -219,7 +232,7 @@ def personal_lines(lines: Sequence[str], tokens: Iterable[str]) -> set[int]:
     patterns = [pattern for token in tokens if (pattern := _token_pattern(str(token or ""))) is not None]
     if not patterns:
         return set()
-    norms = [" ".join(fold(line).split()) + " " for line in lines]
+    norms = [" ".join(fold(line).split()) + "\n" for line in lines]
     owner = [i for i, norm in enumerate(norms) for _ in norm]
     text = "".join(norms)
     return {i for pattern in patterns for m in pattern.finditer(text) for i in owner[m.start() : m.end()]}
