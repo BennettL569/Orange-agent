@@ -477,13 +477,14 @@ def test_dry_run_of_a_git_source_clones_the_ref(sandbox: dict[str, Path]) -> Non
 
 
 def test_a_missing_default_release_explains_the_alternatives(sandbox: dict[str, Path]) -> None:
-    """No release published yet, or a private repository: GitHub answers 404 for the release files."""
+    """No release published yet: GitHub answers 404 for the release files."""
     result = run_installer(sandbox, source="")
     assert result.returncode == 1
     downloads = sandbox["curl_log"].read_text(encoding="utf-8").split()
     assert downloads == [f"https://github.com/BennettL569/Orange-agent/releases/download/v{VERSION}/SHA256SUMS"]
     assert f"Orange {VERSION} could not be downloaded from https://github.com/BennettL569/Orange-agent/releases" in result.stderr
-    assert "the repository is private" in result.stderr
+    assert f"no release v{VERSION} has been published there yet" in result.stderr
+    assert "repository is private" not in result.stderr  # the repository is public
     # run from this checkout: the exact command for it
     assert f'sh "{REPO}/packaging/install.sh" --source "{REPO}"' in result.stderr
     assert "--source <folder>" in result.stderr
@@ -515,9 +516,11 @@ def test_a_missing_release_through_a_pipe_suggests_a_clone(sandbox: dict[str, Pa
     assert "git clone https://github.com/BennettL569/Orange-agent.git orange-src" in result.stderr
     assert "sh orange-src/packaging/install.sh --source orange-src" in result.stderr
     if lang == "zh":
-        assert "代码仓库是私有的" in result.stderr and "gh repo clone" in result.stderr
+        assert f"那里还没有发布 v{VERSION}" in result.stderr and "请改为从源码目录安装：" in result.stderr
+        assert "私有" not in result.stderr
     else:
-        assert "gh repo clone" in result.stderr
+        assert "Install from a source checkout instead:" in result.stderr
+    assert "gh repo clone" not in result.stderr  # a public repository needs no GitHub login
 
 
 def test_another_release_url_that_cannot_be_read_says_so(sandbox: dict[str, Path]) -> None:
