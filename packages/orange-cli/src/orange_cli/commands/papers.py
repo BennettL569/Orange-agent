@@ -113,6 +113,19 @@ class PageCounts(StrEnum):
     all = "all"
 
 
+class AuthorNames(StrEnum):
+    auto = "auto"
+    print = "print"
+    omit = "omit"
+
+
+class NamesGate(StrEnum):
+    """The gates of "ready to submit" that the user can accept with ``accept-format``."""
+
+    names_printed = "names_printed"
+    not_anonymous = "not_anonymous"
+
+
 class PaperMark(StrEnum):
     confirm_outline = "confirm-outline"
     submittable = "submittable"
@@ -212,6 +225,13 @@ def _gate_text(gate: dict[str, Any]) -> str:
     return label(f"papers.gate.{name}", name, count=int(gate.get("count") or 0),
                  items=", ".join(gate.get("items") or []), detail=_gate_detail(gate, name), limit=int(gate.get("limit") or 0),
                  counts=render.s(gate.get("counts") or "main_text"), own=bool(gate.get("own")))
+
+
+def _accept_hints(state: CliState, pid: str, failing: list[dict[str, Any]]) -> None:
+    """How to accept the failing gates that can be accepted one by one."""
+    for gate in failing:
+        if gate.get("gate") in set(NamesGate):
+            state.text(msg("cli.paper.accept_format.hint", id=pid, gate=gate["gate"]), style="dim")
 
 
 @paper_app.command("new", cls=LocalizedCommand)
@@ -359,6 +379,7 @@ def paper_show(ctx: typer.Context, paper: Annotated[str, typer.Argument()]) -> N
             state.text(msg(key, id=render.s(data.get("id"))), style="yellow")
             for gate in failing:
                 state.text("· " + _gate_text(gate), style="yellow")
+            _accept_hints(state, render.s(data.get("id")), failing)
         _print_toml_error(state, data)
 
     state.result(data, show)
@@ -577,6 +598,34 @@ def _format_sentence(view: dict[str, Any]) -> str:
     )
 
 
+def _print_names(state: CliState, names: Any) -> None:
+    """Whether the PDF prints the authors, and why (``author_names`` of the paper)."""
+    if not isinstance(names, dict):  # a server from before the names
+        return
+    case = render.s(names.get("case"))
+    wrong = case == "printed_blind" and not names.get("accepted")
+    line = msg(f"papers.names.{case}", venue=render.s(names.get("venue")))
+    line = msg("papers.names.accepted", text=line) if names.get("accepted") else line
+    state.text(line, style="bold red" if wrong else "yellow" if case in ("hidden", "not_written") else None)
+    if names.get("switches"):
+        state.text(msg("papers.names.switches", items=joined(names["switches"], 0)), style="yellow")
+    if names.get("main"):
+        state.text(render.s(names["main"]), style="dim")
+    if names.get("outdated"):
+        state.text(msg("papers.names.outdated"), style="yellow")
+    if names.get("acknowledgements_left_out"):
+        state.text(msg("papers.names.acknowledgements"), style="dim")
+
+
+def _place_text(place: dict[str, Any]) -> str:
+    """A place of the last build that shows who the authors are, or may do so, and where it is."""
+    args = {"page": render.s(place.get("page") or "none"), "host": render.s(place.get("host") or "none")}
+    figure = "yes" if place.get("file") else "none"
+    text = msg(f"papers.names.place.{place.get('code')}", name=render.s(place.get("name")), figure=figure, **args)
+    text = msg("papers.names.accepted", text=text) if place.get("accepted") else text
+    return text + (f" ({where})" if (where := _where(place)) else "")
+
+
 def _print_format(state: CliState, view: Any) -> None:
     """What the last build looks like (``format`` of the paper): pages, then what to look at."""
     if not isinstance(view, dict):
@@ -594,6 +643,7 @@ def _print_format(state: CliState, view: Any) -> None:
         by_hand = "papers.format.link_by_hand" if view["template_layer"] != "user" else "cli.paper.format.link"
         args = {"venue": render.s(venue.get("name")), "id": render.s(venue.get("id")), "template": render.s(view.get("template"))}
         state.text(msg(by_hand, **args), style="dim")
+    _print_names(state, view.get("author_names"))
     for note in view.get("open_places") or []:
         state.text("· " + note_text(note), style="yellow")
     if "issues" not in view:
@@ -614,6 +664,11 @@ def _print_format(state: CliState, view: Any) -> None:
             ),
             style="dim",
         )
+    for place in view.get("places") or []:
+        serious = place.get("blocking") and not place.get("accepted")
+        state.text("· " + _place_text(place), style="red" if serious else "yellow")
+    if view.get("more_places"):
+        state.text(msg("papers.names.more_places", count=view["more_places"]), style="dim")
     for item in view["issues"]:
         where = _where(item)
         state.text("· " + _format_text(item) + (f" ({where})" if where else ""), style="yellow")
@@ -624,7 +679,12 @@ def _print_format(state: CliState, view: Any) -> None:
         state.text(msg(f"papers.format.unchecked.{name}"), style="yellow")
     if not view["issues"] and not unchecked:
         state.text(msg("papers.format.clean"), style="green")
+    searched = str((view.get("author_names") or {}).get("case")).startswith("omitted")
+    if searched and not view.get("places") and "names" not in unchecked:
+        state.text(msg("papers.names.clean"), style="green")
     state.text(msg("papers.format.not_checked"), style="dim")
+    if searched:
+        state.text(msg("papers.names.not_checked"), style="dim")
 
 
 def _format_text(item: dict[str, Any]) -> str:
@@ -646,6 +706,7 @@ def paper_format(
     page_limit: Annotated[str | None, typer.Option("--page-limit")] = None,
     counts: Annotated[PageCounts | None, typer.Option("--counts")] = None,
     short_title: Annotated[str | None, typer.Option("--short-title")] = None,
+    names: Annotated[AuthorNames | None, typer.Option("--names")] = None,
 ) -> None:
     from orange_cli.state import CliError
 
@@ -667,6 +728,8 @@ def paper_format(
         changes["template"] = given(template)
     if short_title is not None:
         changes["short_title"] = given(short_title)
+    if names is not None:
+        changes["names"] = names.value
     data = state.ws_call(client.get_paper, pid)
     own = isinstance(data.get("page_limit"), dict) and data["page_limit"].get("own")
     if counts is not None and not changes.get("page_limit", own) and not data.get("toml_error"):
@@ -696,11 +759,42 @@ def paper_format(
         )
         if changes:
             saved = data.get("toml_file_sha256") != before
+            if names is not None:
+                _print_names(state, data.get("author_names"))
             state.text(msg(f"cli.paper.format.{'saved' if saved else 'unchanged'}", id=pid), style="green" if saved else None)
         elif view is None:
+            _print_names(state, data.get("author_names"))
             state.text(msg("cli.paper.format.no_build"), style="dim")
         else:
             _print_format(state, view)
+
+    state.result(data, show)
+
+
+@paper_app.command("accept-format", cls=LocalizedCommand)
+@cli_command
+def paper_accept_format(
+    ctx: typer.Context,
+    paper: Annotated[str, typer.Argument()],
+    gate: Annotated[NamesGate, typer.Option("--gate")],
+    reason: Annotated[str, typer.Option("--reason")],
+) -> None:
+    state = get_state(ctx)
+    pid = paper_id(paper)
+    client = state.client()
+    places: list[dict[str, Any]] = []
+    revision = None
+    if gate is NamesGate.not_anonymous:  # say what is accepted, and accept nothing that came after it
+        seen = state.ws_call(client.get_paper, pid)
+        view = seen.get("format") if isinstance(seen.get("format"), dict) else {}
+        places = [p for p in view.get("places") or [] if p.get("blocking") and not p.get("accepted")]
+        revision = seen.get("revision")
+    data = state.ws_call(client.accept_format, pid, gate=gate.value, reason=reason, revision=revision)
+
+    def show() -> None:
+        for place in places:
+            state.text("· " + _place_text(place))
+        state.text(msg("cli.paper.accept_format.done", id=pid), style="green")
 
     state.result(data, show)
 
@@ -848,6 +942,7 @@ def paper_mark(
             for gate in failing:
                 if isinstance(gate, dict):
                     state.text("· " + _gate_text(gate), style="red")
+            _accept_hints(state, pid, [g for g in failing if isinstance(g, dict)])
         raise
 
     def show() -> None:

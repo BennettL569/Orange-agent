@@ -274,6 +274,13 @@
       "event_type": "paper.created"
     },
     {
+      "path": "events/paper.format_accepted.schema.json",
+      "title": "Orange event paper.format_accepted",
+      "model": "orange_core.papers.event_payloads.PaperFormatAcceptedData",
+      "version": "envelope v1",
+      "event_type": "paper.format_accepted"
+    },
+    {
       "path": "events/paper.linted.schema.json",
       "title": "Orange event paper.linted",
       "model": "orange_core.papers.event_payloads.PaperLintedData",

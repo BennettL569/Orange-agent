@@ -1496,9 +1496,14 @@ class OrangeClient:
         return self._get(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}")
 
     def set_paper_format(self, ws: str, pid: str, changes: dict[str, Any]) -> dict[str, Any]:
-        """``PUT …/papers/{pid}/format {venue?, template?, page_limit?, page_limit_counts?, short_title?,
+        """``PUT …/papers/{pid}/format {venue?, template?, page_limit?, page_limit_counts?, short_title?, names?,
         toml_sha256?}`` → the paper (``null`` removes a setting, a missing key keeps it)."""
         return self.request("PUT", f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/format", json_body=dict(changes))
+
+    def accept_format(self, ws: str, pid: str, *, gate: str, reason: str, revision: int | None = None) -> dict[str, Any]:
+        """``POST …/papers/{pid}/format/accept``: an open gate about the author names, as of ``revision``."""
+        body = _drop_none({"gate": gate, "reason": reason, "revision": revision})
+        return self._post(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/format/accept", body)
 
     def paper_values(self, ws: str, pid: str) -> dict[str, Any]:
         return self._post(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/values")

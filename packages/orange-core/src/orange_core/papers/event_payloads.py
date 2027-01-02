@@ -71,6 +71,8 @@ class PaperFormatSettingsData(BaseModel):
     page_limit: int | None = None
     page_limit_counts: str | None = None
     short_title: str | None = None
+    names: str | None = None
+    """``print`` or ``omit``; not set: as the venue asks."""
 
 
 class _PaperMetadata(BaseModel):
@@ -318,6 +320,20 @@ class PaperReviewAcceptedData(BaseModel):
     sources_sha256: str | None = None
 
 
+class PaperFormatAcceptedData(BaseModel):
+    """``data`` of ``paper.format_accepted``: the user accepts a gate about the author names."""
+
+    model_config = _CONFIG
+
+    gate: Literal["names_printed", "not_anonymous"]
+    reason: str
+    venue: str | None = None
+    names: str | None = None
+    """``names_printed``: for this venue and this setting."""
+    places: list[str] | None = None
+    """``not_anonymous``: hashes of the places (``format.places`` of ``paper.built``); a new one asks again."""
+
+
 class PaperAiUseRecordedData(BaseModel):
     """``data`` of ``paper.ai_use_recorded``."""
 
@@ -419,6 +435,7 @@ def register_payloads() -> None:
     register_payload(ev.PAPER_REVIEW_STARTED, PaperReviewStartedData)
     register_payload(ev.PAPER_REVIEWED, PaperReviewedData)
     register_payload(ev.PAPER_REVIEW_ACCEPTED, PaperReviewAcceptedData)
+    register_payload(ev.PAPER_FORMAT_ACCEPTED, PaperFormatAcceptedData)
     register_payload(ev.PAPER_AI_USE_RECORDED, PaperAiUseRecordedData)
     register_payload(ev.PAPER_STATUS_CHANGED, PaperStatusChangedData)
     register_payload(ev.PAPER_REFERENCES_PROPOSED, PaperReferencesProposedData)

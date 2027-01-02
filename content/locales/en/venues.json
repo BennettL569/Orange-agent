@@ -24,6 +24,8 @@
   "venues.page_count.with_references": "main text and references",
   "venues.page_count.all": "everything",
   "venues.page_count.none": "not stated what it counts",
+  "venues.author_names.shown": "yes",
+  "venues.author_names.hidden": "no (double-blind)",
   "venues.priority.secondary": "Secondary",
   "venues.priority.fallback": "Fallback",
   "venues.save.saved": "Kept: reached the threshold on {count, plural, one {# target} other {# targets}}.",

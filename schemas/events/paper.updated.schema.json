@@ -316,6 +316,19 @@
           ],
           "default": null,
           "title": "Short Title"
+        },
+        "names": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "``print`` or ``omit``; not set: as the venue asks.",
+          "title": "Names"
         }
       },
       "title": "PaperFormatSettingsData",

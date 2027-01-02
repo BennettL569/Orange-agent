@@ -84,6 +84,23 @@
           ],
           "default": null,
           "title": "Short Title"
+        },
+        "names": {
+          "anyOf": [
+            {
+              "enum": [
+                "auto",
+                "print",
+                "omit"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Names"
         }
       },
       "title": "FormatSettings",

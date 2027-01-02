@@ -5,6 +5,7 @@ import { useT } from '../i18n/useT';
 import { useReadOnly } from '../api/useReadOnly';
 import { formatIssueText, formatSentence, noteText, where } from '../lib/paperText';
 import { PaperFormatDialog } from './PaperFormatDialog';
+import { NamesLine, PlaceList } from './PaperNames';
 import { AddTemplateDialog } from './PaperTemplates';
 import { Section, TONE_CLASSES } from './ui';
 
@@ -21,7 +22,9 @@ export function PaperFormat({ ws, paper, canChange }: { ws: string; paper: Paper
   const [all, setAll] = useState(false);
   const [dialog, setDialog] = useState<'change' | 'link' | 'add' | null>(null);
   const format = paper.format;
-  const { pages, issues = [], unchecked = [], more = 0 } = format ?? {};
+  const { pages, issues = [], unchecked = [], more = 0, places = [], more_places: morePlaces = 0 } = format ?? {};
+  const names = paper.author_names ?? format?.author_names;
+  const searched = Boolean(names?.case.startsWith('omitted'));
   const shown = all ? issues : issues.slice(0, SHOWN);
   const venue = format?.venue?.name ?? '';
   // without a readable paper.toml there is nothing to change safely
@@ -60,6 +63,7 @@ export function PaperFormat({ ws, paper, canChange }: { ws: string; paper: Paper
             </p>
           </>
         )}
+        {names && <NamesLine names={names} />}
         <div className="flex flex-wrap items-center gap-2">
           {format?.verdict === 'template_not_linked' && format.template_layer === 'user' && open('link', t('web.paper.format.link', { venue }))}
           {format?.verdict === 'no_venue' && open('change', t('web.paper.format.choose_venue'))}
@@ -82,6 +86,7 @@ export function PaperFormat({ ws, paper, canChange }: { ws: string; paper: Paper
         ))}
         {pages && (
           <>
+            <PlaceList places={places} more={morePlaces} />
             {shown.length > 0 && (
               <ul className="grid gap-1 text-xs" aria-label={t('web.paper.format.found')}>
                 {shown.map((i, n) => (
@@ -112,7 +117,9 @@ export function PaperFormat({ ws, paper, canChange }: { ws: string; paper: Paper
               </p>
             ))}
             {issues.length === 0 && unchecked.length === 0 && <p>{t('papers.format.clean')}</p>}
+            {searched && places.length === 0 && !unchecked.includes('names') && <p>{t('papers.names.clean')}</p>}
             <p className="muted text-xs">{t('papers.format.not_checked')}</p>
+            {searched && <p className="muted text-xs">{t('papers.names.not_checked')}</p>}
           </>
         )}
       </div>

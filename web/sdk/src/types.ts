@@ -3039,6 +3039,47 @@ export interface AddPaperTemplateRequest {
   replace?: boolean;
 }
 
+/** `POST …/papers/{pid}/format/accept`: an open gate about the author names, as of `revision` of the paper (stale → 409). */
+export interface AcceptPaperFormatRequest {
+  gate: 'names_printed' | 'not_anonymous';
+  reason: string;
+  revision?: number | null;
+}
+
+/** Whether the PDF prints the authors, and why (`PaperDetail.author_names`): `papers.names.<case>`. */
+export interface PaperAuthorNames {
+  setting: 'auto' | 'print' | 'omit';
+  venue: string | null;
+  /** The profile of the venue says that it reviews blind. */
+  blind: boolean;
+  /** `hidden`: to be printed, but the template leaves them out of the PDF; `not_written`: Orange cannot fill in its author block. */
+  case: 'printed' | 'omitted_venue' | 'omitted_own' | 'printed_blind' | 'hidden' | 'not_written';
+  /** The user accepted that they are printed for a venue that reviews blind. */
+  accepted: boolean;
+  /** The last PDF was built with the other choice. */
+  outdated: boolean;
+  acknowledgements_left_out: boolean;
+  /** `hidden`: the lines of the template's `main` (a path on this computer) that decide. */
+  switches?: string[];
+  main?: string;
+}
+
+/** A place that shows who the authors are (`blocking`), or may do so: `papers.names.place.<code>`. */
+export interface PaperNamePlace {
+  code: string;
+  file?: string;
+  line?: number;
+  /** Found in the PDF only. */
+  page?: number;
+  /** `name_maybe`: the author's name. */
+  name?: string;
+  /** `link_may_identify`: the site. */
+  host?: string;
+  blocking: boolean;
+  accepted: boolean;
+  hash: string;
+}
+
 /** `PUT …/papers/{pid}/format`: `null` removes a setting, a missing key keeps it. */
 export interface PaperFormatRequest {
   venue?: string | null;
@@ -3046,6 +3087,7 @@ export interface PaperFormatRequest {
   page_limit?: number | null;
   page_limit_counts?: PageCount | null;
   short_title?: string | null;
+  names?: 'auto' | 'print' | 'omit' | null;
   /** The `toml_file_sha256` of the paper that was shown (a changed file → 409). */
   toml_sha256?: string | null;
 }
@@ -3108,7 +3150,12 @@ export interface PaperFormatView {
   issues?: PaperFormatIssue[];
   /** Further issues that are not listed. */
   more?: number;
-  unchecked?: ('boxes' | 'figures')[];
+  unchecked?: ('boxes' | 'figures' | 'names')[];
+  author_names?: PaperAuthorNames;
+  /** Only when the names are left out; those that block come first. */
+  places?: PaperNamePlace[];
+  /** Further places that are not listed. */
+  more_places?: number;
 }
 
 /** `Paper.last_word` (`paper.word_exported`): the last one-way Word export. */
@@ -3338,7 +3385,7 @@ export interface PaperDetail extends Paper {
     sections?: string[];
     appendix?: string[];
     keywords?: string[];
-    format?: { short_title?: string };
+    format?: { short_title?: string; names?: 'print' | 'omit' };
     [key: string]: unknown;
   };
   toml_error?: { code: string; message?: string; details?: Record<string, unknown> };
@@ -3354,6 +3401,8 @@ export interface PaperDetail extends Paper {
   failing_gates?: PaperGate[];
   /** What the last build looks like; `null` before the first one. */
   format?: PaperFormatView | null;
+  /** Missing when `paper.toml` is invalid. */
+  author_names?: PaperAuthorNames;
 }
 
 export interface PaperAuthorInput {

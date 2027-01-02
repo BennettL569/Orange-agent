@@ -198,6 +198,7 @@ const CALLS: Record<string, (c: OrangeClient) => Promise<unknown>> = {
   getPaperTemplate: (c) => c.getPaperTemplate('w1', 'conf-2027'),
   tryPaperTemplate: (c) => c.tryPaperTemplate('w1', 'conf-2027'),
   deletePaperTemplate: (c) => c.deletePaperTemplate('w1', 'conf-2027'),
+  acceptPaperFormat: (c) => c.acceptPaperFormat('w1', 'W0001', { gate: 'not_anonymous', reason: 'checked', revision: 7 }),
   setPaperFormat: (c) => c.setPaperFormat('w1', 'W0001', { page_limit: 10, page_limit_counts: 'all', toml_sha256: 'a'.repeat(64) }),
   exportPaperWord: (c) => c.exportPaperWord('w1', 'W0001'),
   getPaperWordReport: (c) => c.getPaperWordReport('w1', 'W0001'),

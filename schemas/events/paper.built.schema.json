@@ -383,12 +383,56 @@
         },
         "unchecked": {
           "default": [],
-          "description": "Checks that could not run: ``boxes``, ``figures``.",
+          "description": "Checks that could not run: ``boxes``, ``figures``, ``names``.",
           "items": {
             "type": "string"
           },
           "title": "Unchecked",
           "type": "array"
+        },
+        "names": {
+          "anyOf": [
+            {
+              "enum": [
+                "print",
+                "omit"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Whether the build was asked to print the authors; ``None``: a build from before that could be chosen (it did).",
+          "title": "Names"
+        },
+        "names_in_pdf": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "One of them stands before the first section of the PDF; ``None``: not known.",
+          "title": "Names In Pdf"
+        },
+        "places": {
+          "default": [],
+          "description": "Only when the names are left out: at most :data:`NAME_PLACES_KEPT`, those that block first.",
+          "items": {
+            "$ref": "#/$defs/NamePlace"
+          },
+          "title": "Places",
+          "type": "array"
+        },
+        "more_places": {
+          "default": 0,
+          "title": "More Places",
+          "type": "integer"
         }
       },
       "title": "LayoutFacts",
@@ -656,6 +700,90 @@
         }
       },
       "title": "LayoutPages",
+      "type": "object"
+    },
+    "NamePlace": {
+      "description": "A place that shows who the authors are, or may do so (:mod:`orange_core.papers.anonymity`): where it is,\nnever what it says. In the log no one can read from it whom it names.",
+      "properties": {
+        "code": {
+          "description": "``name_in_text``, ``email_in_text``, ``orcid_in_text``, ``name_on_page`` (only found in the PDF: from a macro,\na figure or the template), ``name_in_metadata``; to look at only: ``name_maybe``, ``link_may_identify``.",
+          "title": "Code",
+          "type": "string"
+        },
+        "file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Relative to the workspace; ``None``: only found in the PDF. ``name_in_metadata``: the figure that brings it.",
+          "title": "File"
+        },
+        "line": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Line"
+        },
+        "page": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Page"
+        },
+        "author": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "``name_maybe``: which author of ``paper.toml`` (from 1).",
+          "title": "Author"
+        },
+        "host": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "``link_may_identify``: the site, when it is one of the well-known ones.",
+          "title": "Host"
+        },
+        "hash": {
+          "description": "SHA-256 of code, file and the whole sentence: what the user accepts.",
+          "title": "Hash",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "hash"
+      ],
+      "title": "NamePlace",
       "type": "object"
     }
   }

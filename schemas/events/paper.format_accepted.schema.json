@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/paper.format_accepted.schema.json",
+  "$comment": "Generated from orange_core.papers.event_payloads.PaperFormatAcceptedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event paper.format_accepted",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "paper.format_accepted"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``paper.format_accepted``: the user accepts a gate about the author names.",
+      "properties": {
+        "gate": {
+          "enum": [
+            "names_printed",
+            "not_anonymous"
+          ],
+          "title": "Gate",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "venue": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Venue"
+        },
+        "names": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "``names_printed``: for this venue and this setting.",
+          "title": "Names"
+        },
+        "places": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "``not_anonymous``: hashes of the places (``format.places`` of ``paper.built``); a new one asks again.",
+          "title": "Places"
+        }
+      },
+      "required": [
+        "gate",
+        "reason"
+      ],
+      "title": "PaperFormatAcceptedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

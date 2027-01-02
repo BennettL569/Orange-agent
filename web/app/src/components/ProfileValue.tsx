@@ -13,6 +13,7 @@ const CODES: Record<string, string> = {
   disclosure_placement: 'web.venues.placement.',
   default_confidence: 'venues.confidence.',
   counts: 'venues.page_count.',
+  author_names: 'venues.author_names.',
 };
 
 /** Inside a group, names that differ from the form's field names. */

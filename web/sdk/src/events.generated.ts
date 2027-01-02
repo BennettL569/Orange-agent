@@ -287,8 +287,15 @@ export interface LayoutFacts {
   issues?: LayoutIssue[];
   /** Further issues that are not listed. */
   more?: number;
-  /** Checks that could not run: ``boxes``, ``figures``. */
+  /** Checks that could not run: ``boxes``, ``figures``, ``names``. */
   unchecked?: string[];
+  /** Whether the build was asked to print the authors; ``None``: a build from before that could be chosen (it did). */
+  names?: 'print' | 'omit' | null;
+  /** One of them stands before the first section of the PDF; ``None``: not known. */
+  names_in_pdf?: boolean | null;
+  /** Only when the names are left out: at most :data:`NAME_PLACES_KEPT`, those that block first. */
+  places?: NamePlace[];
+  more_places?: number;
   [key: string]: unknown;
 }
 
@@ -337,6 +344,23 @@ export interface LayoutPages {
   [key: string]: unknown;
 }
 
+/** A place that shows who the authors are, or may do so (:mod:`orange_core.papers.anonymity`): where it is, never what it says. In the log no one can read from it whom it names. */
+export interface NamePlace {
+  /** ``name_in_text``, ``email_in_text``, ``orcid_in_text``, ``name_on_page`` (only found in the PDF: from a macro, a figure or the template), ``name_in_metadata``; to look at only: ``name_maybe``, ``link_may_identify``. */
+  code: string;
+  /** Relative to the workspace; ``None``: only found in the PDF. ``name_in_metadata``: the figure that brings it. */
+  file?: string | null;
+  line?: number | null;
+  page?: number | null;
+  /** ``name_maybe``: which author of ``paper.toml`` (from 1). */
+  author?: number | null;
+  /** ``link_may_identify``: the site, when it is one of the well-known ones. */
+  host?: string | null;
+  /** SHA-256 of code, file and the whole sentence: what the user accepts. */
+  hash: string;
+  [key: string]: unknown;
+}
+
 export type Origin = 'agent' | 'user';
 
 /** ``[disclosure]`` settings recorded in ``paper.created`` / ``paper.updated``. */
@@ -353,6 +377,8 @@ export interface PaperFormatSettingsData {
   page_limit?: number | null;
   page_limit_counts?: string | null;
   short_title?: string | null;
+  /** ``print`` or ``omit``; not set: as the venue asks. */
+  names?: string | null;
   [key: string]: unknown;
 }
 
@@ -1356,6 +1382,18 @@ export interface PaperCreatedData {
   [key: string]: unknown;
 }
 
+/** ``data`` of ``paper.format_accepted``: the user accepts a gate about the author names. */
+export interface PaperFormatAcceptedData {
+  gate: 'names_printed' | 'not_anonymous';
+  reason: string;
+  venue?: string | null;
+  /** ``names_printed``: for this venue and this setting. */
+  names?: string | null;
+  /** ``not_anonymous``: hashes of the places (``format.places`` of ``paper.built``); a new one asks again. */
+  places?: string[] | null;
+  [key: string]: unknown;
+}
+
 /** ``data`` of ``paper.linted``. */
 export interface PaperLintedData {
   ok: boolean;
@@ -2157,6 +2195,7 @@ export interface EventDataByType {
   'paper.cite_checked': PaperCiteCheckedData;
   'paper.cite_support_checked': PaperCiteSupportCheckedData;
   'paper.created': PaperCreatedData;
+  'paper.format_accepted': PaperFormatAcceptedData;
   'paper.linted': PaperLintedData;
   'paper.outline_confirmed': PaperOutlineConfirmedData;
   'paper.outline_proposed': PaperOutlineProposedData;
@@ -2258,6 +2297,7 @@ export const EVENT_TYPES = [
   'paper.cite_checked',
   'paper.cite_support_checked',
   'paper.created',
+  'paper.format_accepted',
   'paper.linted',
   'paper.outline_confirmed',
   'paper.outline_proposed',

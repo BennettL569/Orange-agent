@@ -19,7 +19,8 @@ and 3 for ICLR and NeurIPS); an own file is written as version 1 as long as it u
 sections at the end of the main text that do not count (`ethics`, `reproducibility`; each also matches with
 `-statement` and with `_` for `-`), only when `counts` is `main_text` or not stated: the other two count what stands behind
 the main text. How they are compared with a paper: `docs/dev/WRITING.md` §6b.
-`author_names` (`hidden` / `shown` at submission) is read and kept but has no effect and no form field yet.
+`author_names`: whether the reviewers see who the authors are (`shown`) or not (`hidden`, double-blind); absent when no source
+says it. With `hidden` the PDF of a paper for the venue leaves the names out (WRITING.md §6c).
 
 Layers (`orange_core.venues.loader.VenueRegistry`): built-in < user (`~/.orange/venues/`) < project
 (`<workspace>/.orange/venues/`). A later layer replaces a profile with the same id; the entry records

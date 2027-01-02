@@ -39,6 +39,7 @@ import {
   type PointActionRequest,
   type PointStatus,
   type PointSummary,
+  type AcceptPaperFormatRequest,
   type PaperFormatRequest,
   type AddPaperTemplateRequest,
   type PaperTemplate,
@@ -71,7 +72,7 @@ import {
   type VenueLevel,
 } from '@orange/sdk';
 import * as fx from './fixtures';
-import { NO_BUILD_FACTS, PAPER_ACTIONS, createMockPapers, fakeSha, outlineView, roundSummaries, scaffoldOutline, type MockPaper } from './paperFixtures';
+import { AUTHOR_NAMES, NO_BUILD_FACTS, PAPER_ACTIONS, createMockPapers, fakeSha, outlineView, roundSummaries, scaffoldOutline, type MockPaper } from './paperFixtures';
 import { MOCK_FULLTEXTS, createMockReferences, entry as referenceEntry, referenceCounts } from './referenceFixtures';
 import { createChatSkillsMock } from './chatSkillsMock';
 import { createPlansMock, createPlansState } from './plansMock';
@@ -872,6 +873,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     | 'word_exported'
     | 'reference_dismissed'
     | 'reference_accepted'
+    | 'format_accepted'
     | 'review_accepted';
   const paperHistory = <S extends PaperSuffix>(p: MockPaper, type: S, data: EventDataByType[`paper.${S}`], actor: OrangeEvent['actor'] = WEB_USER) => {
     const event = emit(`paper.${type}`, p.detail.id, data, actor);
@@ -1350,8 +1352,32 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       if (b.venue !== undefined) p.detail.venue = b.venue;
       if (b.template !== undefined) p.detail.template = b.template;
       if (b.page_limit !== undefined) p.detail.page_limit = { pages: b.page_limit, counts: b.page_limit ? (b.page_limit_counts ?? 'main_text') : null, own: b.page_limit !== null };
-      if (b.short_title !== undefined) p.detail.toml = { ...p.detail.toml, format: { short_title: b.short_title ?? undefined } };
+      if (b.short_title !== undefined) p.detail.toml = { ...p.detail.toml, format: { ...p.detail.toml?.format, short_title: b.short_title ?? undefined } };
+      if (b.names !== undefined) {
+        const setting = b.names ?? 'auto';
+        p.detail.toml = { ...p.detail.toml, format: { ...p.detail.toml?.format, names: setting === 'auto' ? undefined : setting } };
+        const blind = Boolean(p.detail.author_names?.blind);
+        const names = { ...AUTHOR_NAMES, ...p.detail.author_names, setting, accepted: false, outdated: true };
+        const omitted = setting === 'omit' || (setting === 'auto' && blind);
+        p.detail.author_names = {
+          ...names,
+          case: omitted ? (setting === 'omit' ? 'omitted_own' : 'omitted_venue') : blind ? 'printed_blind' : 'printed',
+          acknowledgements_left_out: omitted,
+        };
+      }
       p.detail.toml_file_sha256 = fakeSha(JSON.stringify(b));
+      return json(p.detail);
+    }
+    if (rest === '/format/accept' && method === 'POST') {
+      const b = body as AcceptPaperFormatRequest;
+      if (b.revision != null && b.revision !== p.detail.revision) return error(409, 'conflict', 'the paper changed', { paper: p.detail.id });
+      if (!p.gates.some((g) => g.gate === b.gate)) return error(409, 'papers.format_nothing_to_accept', 'nothing to accept', { gate: b.gate, reason: 'not_open' });
+      const places = b.gate === 'not_anonymous' ? (p.detail.format?.places ?? []).filter((x) => x.blocking).map((x) => x.hash) : undefined;
+      if (places) p.detail.format = { ...p.detail.format!, places: p.detail.format!.places!.map((x) => ({ ...x, accepted: x.accepted || x.blocking })) };
+      else p.detail.author_names = { ...AUTHOR_NAMES, ...p.detail.author_names, accepted: true };
+      p.gates = p.gates.filter((g) => g.gate !== b.gate);
+      paperHistory(p, 'format_accepted', { gate: b.gate, reason: b.reason, ...(places ? { places } : {}) });
+      if (places) p.detail.history!.at(-1)!.data = { gate: b.gate, reason: b.reason, places: places.length }; // the timeline counts them
       return json(p.detail);
     }
     if (rest === '/build' && method === 'POST') {

@@ -9,7 +9,7 @@ import { Dialog, Field, TONE_CLASSES, useErrorText } from './ui';
 export const PAGE_COUNTS: PageCount[] = ['main_text', 'with_references', 'all'];
 
 /**
- * Venue, template, page limit and short title of a paper (`PUT …/papers/{pid}/format`). Only what was changed here is sent, with
+ * Venue, template, author names, page limit and short title of a paper (`PUT …/papers/{pid}/format`). Only what was changed here is sent, with
  * the hash of the paper.toml that was shown: what was not touched follows the file when that is changed meanwhile.
  * `link`: opened to mark the template as the official one.
  */
@@ -25,13 +25,14 @@ export function PaperFormatDialog({ ws, paper, link = false, onClose }: { ws: st
     template: paper.template ?? '',
     limit: own?.pages ? String(own.pages) : '',
     shortTitle: paper.toml?.format?.short_title ?? '',
+    names: paper.toml?.format?.names ?? 'auto',
   };
-  const [typed, setTyped] = useState<{ venue?: string; limit?: string; shortTitle?: string }>({});
-  const { venue, limit, shortTitle } = { ...saved, ...typed };
+  const [typed, setTyped] = useState<{ venue?: string; limit?: string; shortTitle?: string; names?: string }>({});
+  const { venue, limit, shortTitle, names } = { ...saved, ...typed };
   const [picked, setPicked] = useState<string | null>(null);
   const [official, setOfficial] = useState(link);
   const [counting, setCounting] = useState<PageCount | null>(null);
-  const ids = { venue: useId(), template: useId(), limit: useId(), counts: useId(), shortTitle: useId() };
+  const ids = { venue: useId(), template: useId(), limit: useId(), counts: useId(), shortTitle: useId(), names: useId() };
 
   const templates = usePaperTemplates(ws, venue, paper.paper_language);
   const profile = useVenueProfile(ws, venue || null);
@@ -42,6 +43,7 @@ export function PaperFormatDialog({ ws, paper, link = false, onClose }: { ws: st
   const canLink = Boolean(venue && chosen?.layer === 'user' && !chosen.official);
   const fromProfile = Number(getPath(profile.data?.profile, 'length.pages')) || null;
   const stated = (getPath(profile.data?.profile, 'length.counts') as PageCount | undefined) ?? null;
+  const reviewers = getPath(profile.data?.profile, 'author_names') as string | undefined;
   const pages = limit.trim() ? Number(/^\d+$/.test(limit.trim()) ? limit : NaN) : null;
   const badLimit = pages !== null && !(pages >= 1 && pages <= 1000);
   // the paper's own rule stays, but a new limit for a new venue counts as that venue does (so does the server)
@@ -56,6 +58,7 @@ export function PaperFormatDialog({ ws, paper, link = false, onClose }: { ws: st
     ...(limit.trim() !== saved.limit || (pages !== null && counts !== own?.counts)
       ? { page_limit: pages, ...(pages !== null ? { page_limit_counts: counts } : {}) }
       : {}),
+    ...(names !== saved.names ? { names: names as PaperFormatRequest['names'] } : {}),
     ...(shortTitle.trim() !== saved.shortTitle ? { short_title: shortTitle.trim() || null } : {}),
   };
   const linking = canLink && official;
@@ -134,6 +137,13 @@ export function PaperFormatDialog({ ws, paper, link = false, onClose }: { ws: st
             {t('web.paper.format.link', { venue: venueName })}
           </label>
         )}
+        <Field label={t('web.paper.format.names')} htmlFor={ids.names} hint={t('web.paper.format.names_hint')}>
+          <select id={ids.names} className="input" value={names} onChange={(e) => setTyped({ ...typed, names: e.target.value })}>
+            <option value="auto">{t('web.paper.format.names_auto', { state: venue ? (reviewers ?? 'not_stated') : 'none', venue: venueName })}</option>
+            <option value="print">{t('web.paper.format.names_print')}</option>
+            <option value="omit">{t('web.paper.format.names_omit')}</option>
+          </select>
+        </Field>
         <div className="grid grid-cols-1 gap-x-3 sm:grid-cols-2">
           <Field
             label={t('web.paper.format.limit')}

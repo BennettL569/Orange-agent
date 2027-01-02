@@ -5,6 +5,7 @@ import { ACTIVE_JOB_STATES } from '@orange/sdk';
 import type {
   ProfileLayer,
   EvidenceRequest,
+  AcceptPaperFormatRequest,
   AcceptReviewRequest,
   AddPaperTemplateRequest,
   AddPointRequest,
@@ -637,6 +638,17 @@ export const useSetPaperFormat = (ws: WorkspaceId, pid: string) => {
       if (changes) qc.setQueryData(qk.paper(ws, pid), await client.setPaperFormat(ws, pid, changes));
       if (link) await client.setTemplateVenues(ws, link.template, link.venues);
     },
+    onSettled: () => settled(),
+  });
+};
+
+export const useAcceptPaperFormat = (ws: WorkspaceId, pid: string) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  const settled = usePaperSettled(ws);
+  return useMutation({
+    mutationFn: (body: AcceptPaperFormatRequest) => client.acceptPaperFormat(ws, pid, body),
+    onSuccess: (paper) => qc.setQueryData(qk.paper(ws, pid), paper),
     onSettled: () => settled(),
   });
 };

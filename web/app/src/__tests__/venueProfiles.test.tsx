@@ -117,6 +117,19 @@ describe('own venue profiles', () => {
     expect(shown.textContent).toContain('ethics, reproducibility');
   });
 
+  it('says whether the reviewers see the author names', async () => {
+    const backend = own({});
+    const { user } = renderApp(wsPath('/venues/venue/mine/edit?layer=workspace'), { backend });
+    const names = await screen.findByLabelText<HTMLSelectElement>('Reviewers see the author names');
+    expect([...names.options].map((o) => o.textContent)).toEqual(['Not stated', 'yes', 'no (double-blind)']);
+    await user.selectOptions(names, 'hidden');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const shown = await screen.findByTestId('field-author_names');
+    expect(lastPut(backend).profile.author_names).toBe('hidden');
+    expect(shown.textContent).toContain('Reviewers see the author names');
+    expect(shown.textContent).toContain('no (double-blind)');
+  });
+
   it('leaves a loaded profile as it was when nothing is changed', () => {
     const profile = {
       id: 'tier/x',

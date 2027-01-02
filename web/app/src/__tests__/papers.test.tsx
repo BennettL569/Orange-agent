@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { qk } from '../api/keys';
 import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
 import { createMockBackend } from '../mocks/backend';
-import { NO_BUILD_FACTS } from '../mocks/paperFixtures';
+import { AUTHOR_NAMES, NO_BUILD_FACTS } from '../mocks/paperFixtures';
 import { renderApp, requestsTo, WS_ID, wsPath } from '../test/renderApp';
 
 afterEach(() => localStorage.removeItem(LOCALE_STORAGE_KEY));
@@ -312,7 +312,7 @@ describe('paper page: sections, build, checks', () => {
     backend.state.papers[0]!.detail.format = NO_BUILD_FACTS;
     renderApp(wsPath('/papers/W0001'), { backend, locale: 'zh-CN' });
     const box = await screen.findByRole('region', { name: '版式' });
-    expect(within(box).getByTestId('paper-format').textContent).toBe('请重新编译以检查版式。更改…');
+    expect(within(box).getByTestId('paper-format').textContent).toBe('请重新编译以检查版式。作者署名：印出更改…');
   });
 
   it('says for every state what the pages mean, and offers the next step', async () => {
@@ -421,6 +421,115 @@ describe('paper page: sections, build, checks', () => {
       toml_sha256: 'c'.repeat(64),
     });
     expect(requestsTo(backend, 'PATCH', /papers:templates/)).toEqual([]);
+  });
+
+  it('leaves the author names out on request and says what that means', async () => {
+    const backend = createMockBackend();
+    Object.assign(backend.state.papers[0]!.detail, { venue: null, author_names: AUTHOR_NAMES });
+    const { user } = renderApp(wsPath('/papers/W0001'), { backend });
+    const box = await screen.findByTestId('author-names');
+    expect(box.textContent).toBe('Author names: printed');
+    await user.click(screen.getByRole('button', { name: 'Set a limit for this paper…' }));
+    const dialog = await screen.findByRole('dialog');
+    const names = within(dialog).getByLabelText<HTMLSelectElement>('Author names in the PDF');
+    expect([...names.options].map((o) => o.textContent)).toEqual(['As the venue asks: printed (no venue yet)', 'Print', 'Leave out']);
+    await user.selectOptions(names, 'omit');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await screen.findByText('Saved. Build again to check the format.');
+    expect(requestsTo(backend, 'PUT', /format$/)[0]?.body).toEqual({ names: 'omit', toml_sha256: 'c'.repeat(64) });
+    await waitFor(() => expect(box.textContent).toContain('Author names: left out (your setting)'));
+    expect(box.textContent).toContain('The last PDF was built with another choice: build again.');
+    expect(box.textContent).toContain('The acknowledgements are left out while the names are.');
+    expect(within(screen.getByRole('region', { name: 'Word export' })).getByText(/^The Word file prints the author names\./)).toBeTruthy();
+  });
+
+  it('says what the venue asks for the author names', async () => {
+    const backend = createMockBackend();
+    for (const rule of ['hidden', 'shown', undefined]) {
+      const id = `venue/${rule ?? 'silent'}`;
+      const doc = { id, kind: 'venue', name: { en: 'Venue' }, scope: { summary: { en: 'Things.' } }, author_names: rule };
+      backend.state.ownProfiles.docs.set(id, { layer: 'user', revision: 1, doc });
+      backend.state.venues.profiles.push({ id, name: 'Venue', kind: 'venue', layer: 'user', editable: true });
+    }
+    const { user } = renderApp(wsPath('/papers/W0001'), { backend });
+    await user.click(await screen.findByRole('button', { name: 'Set a limit for this paper…' }));
+    const dialog = await screen.findByRole('dialog');
+    for (const [venue, option] of [
+      ['venue/hidden', 'As the venue asks: left out (Venue)'],
+      ['venue/shown', 'As the venue asks: printed (Venue)'],
+      ['venue/silent', 'As the venue asks: printed (Venue does not say)'],
+    ] as const) {
+      await user.selectOptions(within(dialog).getByLabelText('Venue'), venue);
+      await within(dialog).findByRole('option', { name: option });
+    }
+  });
+
+  it('shows where the paper names its authors and lets each gate be accepted alone', async () => {
+    const backend = createMockBackend();
+    const paper = backend.state.papers[0]!;
+    const at = (line: number) => ({ file: 'papers/W0001/sections/method.tex', line, blocking: true, accepted: false });
+    paper.detail.author_names = { ...AUTHOR_NAMES, venue: 'ICLR', blind: true, case: 'omitted_venue' };
+    paper.detail.format = {
+      ...paper.detail.format!,
+      places: [
+        ...Array.from({ length: 6 }, (_, n) => ({ code: 'name_in_text', ...at(n + 1), hash: `h${n}` })),
+        { code: 'name_maybe', file: 'papers/W0001/sections/method.tex', line: 9, name: '高峰', blocking: false, accepted: false, hash: 'm' },
+        { code: 'link_may_identify', page: 2, host: 'github.com', blocking: false, accepted: false, hash: 'l' },
+      ],
+    };
+    paper.gates = [{ gate: 'not_anonymous', count: 6 }, { gate: 'pages_over_limit', count: 11, limit: 9, counts: 'main_text', own: false, items: ['ICLR'] }];
+    const { user } = renderApp(wsPath('/papers/W0001'), { backend });
+    const box = await screen.findByTestId('paper-format');
+    expect(within(box).getByText('Author names: left out (ICLR reviews blind)')).toBeTruthy();
+    const list = within(box).getByRole('list', { name: 'Places that show who you are' });
+    expect(within(list).getAllByRole('listitem')).toHaveLength(6); // what blocks is never folded away
+    await user.click(within(box).getByRole('button', { name: 'Show 2 more' }));
+    expect(list.textContent).toContain('“高峰” here may be an author’s name or an ordinary word');
+    expect(list.textContent).toContain('A link on page 2 of the PDF may show who you are: github.com');
+    expect(box.textContent).not.toContain('No author’s name, e-mail address or ORCID was found');
+
+    const row = screen.getByTestId('gate-format');
+    await waitFor(() => expect(row.textContent).toContain('6 places in the paper show who you are'));
+    await user.click(within(row).getByRole('button', { name: 'Accept…' })); // one button: the pages cannot be accepted
+    const dialog = await screen.findByRole('dialog', { name: 'Places that show who you are' });
+    expect(within(dialog).getAllByRole('listitem')).toHaveLength(6);
+    const accept = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Accept with this reason' });
+    expect(accept.disabled).toBe(true);
+    await user.type(within(dialog).getByLabelText('Your reason (kept with the paper)'), 'a historical person');
+    await user.click(accept);
+    await screen.findByText('Accepted. Your reason is kept with the paper.');
+    expect(requestsTo(backend, 'POST', /\/format\/accept$/)[0]?.body).toEqual({ gate: 'not_anonymous', reason: 'a historical person', revision: paper.detail.revision - 1 });
+    await waitFor(() => expect(row.textContent).not.toContain('show who you are'));
+    expect(row.textContent).toContain('the main text ends on page 11, ICLR allows 9');
+    await waitFor(() => expect(list.textContent).toContain('An author’s name is in the text (accepted)'));
+    expect((await screen.findByTestId('paper-timeline')).textContent).toContain('Accepted: 6 places that show who the authors are');
+  });
+
+  it('asks about names that are printed for a venue that reviews blind, and names the switch of a template', async () => {
+    const backend = createMockBackend();
+    backend.state.config.locale.ui_locale = 'zh-CN';
+    const paper = backend.state.papers[0]!;
+    paper.detail.author_names = { ...AUTHOR_NAMES, setting: 'print', venue: 'ICLR', blind: true, case: 'printed_blind' };
+    paper.gates = [{ gate: 'names_printed', items: ['ICLR'] }];
+    const { user, queryClient } = renderApp(wsPath('/papers/W0001'), { backend, locale: 'zh-CN' });
+    expect((await screen.findByTestId('author-names')).textContent).toBe('作者署名：已印出，但 ICLR 匿名评审');
+    const row = await screen.findByTestId('gate-format');
+    await waitFor(() => expect(row.textContent).toContain('ICLR 匿名评审，但作者署名设为印出'));
+    await user.click(within(row).getByRole('button', { name: '说明理由并接受…' }));
+    const dialog = await screen.findByRole('dialog', { name: '印出作者署名' });
+    backend.failNext('POST', /\/format\/accept$/, 409, 'papers.format_nothing_to_accept', 'no', { gate: 'names_printed', reason: 'not_open' });
+    await user.type(within(dialog).getByLabelText('你的理由（会和论文一起记录）'), '终稿');
+    await user.click(within(dialog).getByRole('button', { name: '写明理由并接受' }));
+    expect((await within(dialog).findByRole('alert')).textContent).toContain('这里已经没有需要接受的内容');
+    await user.click(within(dialog).getByRole('button', { name: '写明理由并接受' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect((await screen.findByTestId('paper-timeline')).textContent).toContain('接受：印出作者署名');
+    await waitFor(() => expect(screen.getByTestId('author-names').textContent).toBe('作者署名：已印出，但 ICLR 匿名评审（已接受）'));
+
+    paper.detail = { ...paper.detail, author_names: { ...AUTHOR_NAMES, case: 'hidden', switches: ['3: %\\conffinal'], main: '/t/conf/main.tex' } };
+    await act(() => queryClient.invalidateQueries());
+    await waitFor(() => expect(screen.getByTestId('author-names').textContent).toContain('3: %\\conffinal'));
+    expect(screen.getByTestId('author-names').textContent).toContain('/t/conf/main.tex');
   });
 
   it('marks an own template as the official one of the venue from the box', async () => {
@@ -664,7 +773,7 @@ describe('paper page: references, AI use, self-check, checklist, timeline', () =
     renderApp(wsPath('/papers/W0001'), { backend });
     const timeline = await screen.findByTestId('paper-timeline');
     expect(timeline.textContent).toContain('paper.toml changed (format.page_limit = 10, template)');
-    expect(timeline.textContent).toContain('Self-check round 2 still counts: only the template or the page limit changed');
+    expect(timeline.textContent).toContain('Self-check round 2 still counts: only the template, the page limit or the choice about the names changed');
     expect(timeline.textContent).not.toContain('Blockers of round');
     expect(timeline.textContent).not.toContain('format_changed');
   });

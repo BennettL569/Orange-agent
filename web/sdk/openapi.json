@@ -6536,7 +6536,7 @@
           "papers"
         ],
         "summary": "Set Paper Format",
-        "description": "Venue, template and page limit of the paper (see the module docstring).",
+        "description": "Venue, template, page limit and author names of the paper (see the module docstring).",
         "operationId": "set_paper_format_api_workspaces__ws__papers__pid__format_put",
         "parameters": [
           {
@@ -6579,6 +6579,71 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Set Paper Format Api Workspaces  Ws  Papers  Pid  Format Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers/{pid}/format/accept": {
+      "post": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Accept Paper Format",
+        "operationId": "accept_paper_format_api_workspaces__ws__papers__pid__format_accept_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptFormatRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Accept Paper Format Api Workspaces  Ws  Papers  Pid  Format Accept Post"
                 }
               }
             }
@@ -13257,6 +13322,44 @@
   },
   "components": {
     "schemas": {
+      "AcceptFormatRequest": {
+        "properties": {
+          "gate": {
+            "type": "string",
+            "enum": [
+              "names_printed",
+              "not_anonymous"
+            ],
+            "title": "Gate"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Reason",
+            "description": "Why the gate is accepted"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision",
+            "description": "Of the paper the client saw (stale → 409)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "gate",
+          "reason"
+        ],
+        "title": "AcceptFormatRequest"
+      },
       "AcceptRequest": {
         "properties": {
           "candidate": {
@@ -17378,6 +17481,23 @@
             ],
             "title": "Short Title",
             "description": "For the page head, where the template has one"
+          },
+          "names": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "print",
+                  "omit"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Names",
+            "description": "Author names in the PDF; auto and null: left out when the venue reviews blind"
           },
           "toml_sha256": {
             "anyOf": [

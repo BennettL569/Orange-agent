@@ -849,7 +849,8 @@ given the highest confidence is medium, never high: the bar is your own estimate
 
 **Page limit.** In the part "Format" of the form you can also say what the limit counts (main text only, main text and references,
 everything) and which sections at the end do not count (not when the limit counts the references or everything). Leave it at "Not stated" when the venue's page does not say
-it: Orange then does not guess (15.1). A profile with these fields cannot be read by an older Orange.
+it: Orange then does not guess (15.1). Under "Review criteria" you can say whether the reviewers see the author names; with "no
+(double-blind)" the PDFs of your papers for this venue leave them out (15.1). A profile with these fields cannot be read by an older Orange.
 
 **Where the files are.** "This project" stores the profile in `<project>/.orange/venues/` (it travels with
 `orange export` and git). "All my projects" stores it in `~/.orange/venues/` (it does not). You may edit the
@@ -2491,7 +2492,7 @@ orange paper values W1                          # orange-values.tex from the led
 orange paper lint-numbers W1                    # numbers not taken from the ledger (also: orange lint-numbers W1)
 orange paper cite-check W1                      # the citation gate; writes library.bib (re-checks retractions first)
 orange paper build W1                           # checks, then LaTeX → papers/W0001-neurips/build/main.pdf
-orange paper format W1                          # pages against the limit; options change venue, template, limit, short title
+orange paper format W1                          # pages against the limit; options change venue, template, limit, short title, author names
 orange template add iclr2027.zip                # a journal's or conference's official template, from the publisher's zip
 orange paper export-word W1                     # the same checks, then Word → papers/W0001-neurips/export/W0001.docx (one-way)
 orange paper mark W1 confirm-outline            # after you filled in outline.md
@@ -2609,7 +2610,7 @@ orange paper mark W1 submittable                # only when every check passes
   afterwards. A **limit of your own** goes before the one of the profile, and works without a venue too, with any
   template of your own. `--counts` says what it counts: `main_text` (with its figures and tables), `with_references` or
   `all`; without it the limit counts as the venue's profile says, else the main text. In the file: `[format]`,
-  `page_limit = 10`, `page_limit_counts = "main_text"` (the second line only together with the first), `short_title = "…"`.
+  `page_limit = 10`, `page_limit_counts = "main_text"` (the second line only together with the first), `short_title = "…"`, `names = "omit"`.
   The profiles of ICLR and NeurIPS say what their limit counts; ICLR does not count an ethics and a reproducibility
   section at the end of the text, and Orange leaves them out, as long as no other section comes after them. When a
   profile does not say what its limit counts, Orange says "over" or "within" only when that is true either way; you can add it in
@@ -2638,6 +2639,24 @@ orange paper mark W1 submittable                # only when every check passes
 - **Short title.** Some classes print the title in the page head, and "Title Suppressed Due to Excessive Length" when it is too
   long (ICML: "… Excessive Size"): Orange points that out. Give the paper a short title, with **Change…** or `orange paper format W1 --short-title "…"`. It is printed only when the
   publisher's sample shows a place for one.
+- **Author names, for venues that review blind.** When the venue's profile says that its reviewers do not see the author names (ICLR and
+  NeurIPS do), Orange leaves them out of the PDF: "Anonymous Authors" stands in their place, without affiliations and e-mail
+  addresses, and the acknowledgements are not printed. Without a venue, or when its profile does not say, the names are printed. You decide for
+  each paper, with **Change…** or:
+  ```sh
+  orange paper format W1 --names omit             # leave them out, also without a venue; print: print them; auto: as the venue asks
+  orange paper accept-format W1 --gate names_printed --reason "final version"
+  ```
+  When the names are left out, each build also searches the paper for them: full names in the usual forms ("A. Lovelace", "Lovelace, Ada"), e-mail addresses and
+  ORCIDs in the text and the AI-use statement, in the PDF with its figures, and in the properties of the PDF and its figures. Every place is listed with
+  its file and line, or the page. These keep the paper from being ready to submit, until you change them or accept them with a reason;
+  a place that comes later is asked about again. Links to an account (GitHub, for example) and Chinese names that are also ordinary words
+  are only pointed out. Citing your own work is fine. **Not searched for**: a family name alone, other spellings of a name, names inside
+  PNG and JPEG pictures, and sentences such as "our earlier work [3]". Read the paper for these yourself, and remember what you
+  upload next to the PDF: supplementary files, and your LaTeX files with their comments.
+  If you print the names although the venue reviews blind, for the final version say, Orange asks for your reason once.
+  Some official templates hide the names by themselves until a line in the template is changed. Orange then says so and names the line
+  for the final version; it does not change it. **The Word file always prints the names and the acknowledgements.**
 - **What official templates can and cannot do.** Tried with the classes of TeX Live (IEEEtran, elsarticle and cas, acmart, llncs,
   mnras) and with the style files of ICLR, ICML, ACL, AAAI and CVPR; not with NeurIPS, and not yet with the archives exactly as
   publishers offer them. ICML prints an affiliation and the e-mail address of the corresponding author: enter both, else
@@ -2648,7 +2667,7 @@ orange paper mark W1 submittable                # only when every check passes
   puts them into no export and no replication package. On another computer add the same `.zip` under the same name, and papers that
   use it go on as before. Your paper's `main.tex` starts like the publisher's sample, as every submission does. A template written by hand goes into the same
   folder, or for one project into its `.orange/templates/<id>/` (`docs/dev/WRITING.md` §5); that one does travel with the project, and into its exports.
-- **After a new template or page limit** set this way, a finished self-check still counts: the reviewers read the text,
+- **After a new template, page limit or choice about the names** set this way, a finished self-check still counts: the reviewers read the text,
   and the text is the same. After a new venue it does not: they read the paper for the old one. When you
   change these lines in `paper.toml` by hand, the self-check is outdated as after any other change.
 - **A template that is missing or damaged** (on another computer, say, or without a file that its `template.toml` lists
@@ -2687,7 +2706,8 @@ orange paper mark W1 submittable                # only when every check passes
 
 You can export a paper to Word (`.docx`), for example for a journal or a co-author who asks for it.
 **The export goes one way. Your LaTeX files stay the only source: edits made in Word do not come back
-into Orange.**
+into Orange.** The Word file always prints the author names and the acknowledgements, also when the PDF leaves them out: remove them
+before you send it to a venue that reviews blind.
 
 1. Install **pandoc** 3.1 or newer (Orange does not ship or install it): macOS `brew install pandoc`;
    Debian or Ubuntu `sudo apt install pandoc` (check the version: `pandoc --version`, older releases
@@ -3136,7 +3156,7 @@ page show the same paper, and the page updates itself while a job runs.
    downloads the file instead of showing it, use **Download PDF**. Below it, **Format** shows what the last
    build looks like (15.1): the pages of the main text, and everything that sticks out, is too small to read
    or has a font that is not embedded, with its place. After a failed build, or one from an older Orange, it
-   asks you to build again. **Change…** opens venue, template, page limit and short title of this paper: when you choose a venue, its
+   asks you to build again. **Change…** opens venue, template, author names, page limit and short title of this paper: when you choose a venue, its
    official template is proposed, if you have one. Next to it stands the step that helps now, for example
    **Choose a venue…**, **Add the official template of …** or **Set a limit for this paper…**. After adding a template there, one click
    uses it for this paper and builds.
@@ -3178,7 +3198,7 @@ page show the same paper, and the page updates itself while a job runs.
     from the ledger, citations (and open `\todo`), safe sources, the AI-use statement, a current build
     without `[?]` or `??`, the format of the venue, and a self-check of the current text without open blockers.
     The format has a third state, **–** "not compared": nobody has checked your pages against a limit. It does not stop you; the
-    reason stands above the button and in the message after it. **Mark ready to
+    reason stands above the button and in the message after it. For the author names (15.1), **Accept…** next to the line records your reason. **Mark ready to
     submit** works only when no gate fails. If you change the sources afterwards, the next build moves
     the paper back to "revising" and the checklist shows what fails now.
 12. **Timeline.** Every step of the paper — created, outline, sections, builds, checks, self-check
@@ -3189,7 +3209,7 @@ page show the same paper, and the page updates itself while a job runs.
 If `paper.toml` is not valid, the top of the page says so, with each place in the file that is wrong; the
 checklist is not shown as passed and the writing job cannot be started until the file is fixed.
 
-Of `paper.toml` the page changes only venue, template, page limit and short title. It does not edit the rest or the sections (use
+Of `paper.toml` the page changes only venue, template, author names, page limit and short title. It does not edit the rest or the sections (use
 your editor) and does not export LaTeX sources.
 Reviewing someone else's manuscript is on the **Papers** page (15.4). Clicking numbers inside the PDF
 itself is not offered (it would need a PDF text layer and an extra component); the click-through is from the LaTeX source and the

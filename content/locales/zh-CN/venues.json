@@ -24,6 +24,8 @@
   "venues.page_count.with_references": "正文和参考文献",
   "venues.page_count.all": "全部页面",
   "venues.page_count.none": "未说明包括哪些部分",
+  "venues.author_names.shown": "能",
+  "venues.author_names.hidden": "不能（双盲）",
   "venues.priority.secondary": "次目标",
   "venues.priority.fallback": "保底目标",
   "venues.save.saved": "已保存：在 {count, plural, other {# 个目标}}上达到了门槛。",

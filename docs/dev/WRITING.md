@@ -169,6 +169,7 @@ the same paper.
 | `[review] panel` | `true`: self-check rounds use the review panel and area chair (default `false`; `--panel` / `--no-panel` override it per job; part 3 §5a) |
 | `[format] page_limit`, `page_limit_counts` | the page limit of this paper, 1 to 1000, which goes before the one in the venue's profile, and what it counts: `main_text` (default), `with_references`, `all` (§6b). Left out of new papers; a version of Orange before this key refuses a `paper.toml` that has it |
 | `[format] short_title` | the title for the page head, at most 100 characters; printed only where the template has a place for one (§5a) |
+| `[format] names` | the author names in the PDF: `print`, `omit`, or `auto` (the same as no key: left out when the venue's profile says that it reviews blind; §6c) |
 | `[disclosure] statement` | the authors' own AI-use statement (plain text, typeset as written; §7) |
 | `[disclosure] ai_text_rewritten_on` | optional date (`YYYY-MM-DD`) on which the authors confirm they had rewritten all model-written text (clears `ai_text_prohibited` when not in the future and no section entry is dated after it; a date later than today in both local time and UTC fails `ai_text_rewrite_future` without making `paper.toml` invalid; never set by Orange; stripped from `paper.toml` when computing `sources_sha256` so recording it does not make a finished review outdated — including the dotted key, an empty `[disclosure]` table with or without a trailing comment, and the inline table form `disclosure = { ... }` whether empty, date-only, or alongside `statement`, while masking multi-line TOML strings `"""..."""` / `'''...'''` first — skipping comments and single-line strings — so matching lines inside multi-line strings are preserved and the hashed bytes of files without multi-line strings or these forms stay unchanged; §8) |
 
@@ -209,7 +210,7 @@ read of `paper.toml`. Author data stays on this computer: it is typeset into the
 | Event | Data |
 |---|---|
 | `paper.created` | `display_id, dir, title, type, paper_language, venue, template, points, experiments, runs, authors (count), toml_sha256` |
-| `paper.updated` | the same metadata + `changed`, `toml_sha256`; the metadata has `format` (`page_limit`, `page_limit_counts`, `short_title`) only when it is set |
+| `paper.updated` | the same metadata + `changed`, `toml_sha256`; the metadata has `format` (`page_limit`, `page_limit_counts`, `short_title`, `names`) only when it is set |
 | `paper.outline_proposed` / `paper.outline_confirmed` | `sha256` of `outline.md` |
 | `paper.section_written` | `section, sha256`; from the writing job also `job_id`, `needed_references` (`[{description, reason}]`) |
 | `paper.built` | `ok, stage, engine, program, template, bibliography, errors, warnings, pages, pdf, pdf_sha256, sources_sha256, duration_ms, undefined_citations, undefined_references, issues` (the first 20 errors, then the first 20 warnings: `{severity, stage, code, file?, line?, column?, key?, token?, detail?, message?}`, text fields shortened; `errors` / `warnings` stay the full counts; projected as `last_build.issues`); `template_sha256` of the template's files; `format?` of a successful build: facts about its PDF (§6a), without a word of the paper |
@@ -218,6 +219,7 @@ read of `paper.toml`. Author data stays on this computer: it is typeset into the
 | `paper.review_started` | `round, job_id?` (part 3) |
 | `paper.reviewed` | `round, job_id?`, and either `aborted: true` (the job stopped while reviewing) or `blockers, majors, minors, open_blockers, dropped, downgraded, hidden_pieces, sources_sha256, pdf_sha256, path`; a panel round adds `panel` (number of reviewers), `disputed` (blocker ids), `set_aside` (count) |
 | `paper.review_accepted` | `round, items, reason` — the user accepts open blockers of the latest round; round `0` before any round: the self-check is waived; with `cause: "format_changed"` Orange (actor system) says that the round still stands after a new template or page limit (§6b) |
+| `paper.format_accepted` | `gate, reason`, and for `names_printed` the `venue` and the setting `names` it is accepted for, for `not_anonymous` the `places` (hashes) — the user accepts an open gate about the author names (§6c). Projected as `Paper.format_accepted[gate]`; the timeline has the number of places |
 | `paper.ai_use_recorded` | `entry_id, target, ref, action, model` |
 | `paper.status_changed` | `from, to, action, status_before?, status_before_cancel?, sources_sha256?, reason?` |
 
@@ -1042,7 +1044,7 @@ row that fits:
 
 | Verdict | When | `state` |
 |---|---|---|
-| `outdated` | no facts (a failed build, one from before them), or they were counted with another template or other uncounted sections than now | not compared |
+| `outdated` | no facts (a failed build, one from before them), or they were counted with another template, other uncounted sections or the other choice about the author names (§6c) than now | not compared |
 | `not_counted` | the end of the main text is not known | not compared |
 | `no_venue` / `no_limit` | neither venue nor own limit / no number anywhere (also: the profile cannot be read) | not compared |
 | `general_template` | the template is `article-en` or `article-zh-cn` | not compared |
@@ -1060,7 +1062,7 @@ long as no counted section stands behind them; `render_main` puts them behind th
 `pages.uncounted`. They stand before the references, so a profile can name them only when its limit counts the main
 text or does not say what it counts (`venues.profile.error.uncounted_sections`).
 
-**Changing them** (`set_format`; `PUT …/format`): `venue`, `template`, `page_limit`, `page_limit_counts`, `short_title`, only the keys
+**Changing them** (`set_format`; `PUT …/format`): `venue`, `template`, `page_limit`, `page_limit_counts`, `short_title`, `names`, only the keys
 given; `null` removes one. `toml_sha256` of the file the client saw (`toml_file_sha256`) makes a later edit by hand
 a conflict (409). The venue must have a profile, the template must be there, fit the language and be `ready` (§5a). A limit is
 always written with what it counts: as given, else the rule the paper's own limit had, when the venue stays, else the
@@ -1085,6 +1087,48 @@ passed. `format` is then there before the first build too, with the gate's name 
 `problem` or `detail`, next to the pages of the last build. A folder that cannot be read is broken only for the papers that use it. The writing and the review job are refused before they exist (`check_writable`, `check_reviewable`): they would
 pay for text and then fail to build it. An error of TeX in `main.tex` or in a file of the template is not
 given to the compile fixer, which can only change sections.
+
+## 6c. Author names (`anonymity.py`)
+
+**The choice** (`anonymity.Names`): `[format] names`, else the venue (`author_names: hidden` in its profile). ICLR and NeurIPS
+say `hidden`. Without a venue, or when the profile does not say, the names are printed.
+
+**Left out** (`prepare(omit_names=…)`, `render_main`): TeX is never given a name, so no file it writes and no property of the PDF can
+hold one. `papers.tex.anonymous` ("Anonymous Authors", 匿名作者) stands in the author block of every style (§5a), without
+affiliation, e-mail, ORCID or `\thanks`; the page head has no short authors (the cas classes get an empty `\shortauthors{}`, else they print "First
+Author et al."). `acknowledgements` is not read by TeX (its file is still copied to `build/`); the AI-use statement stays and is searched like
+the text. The gate `authors` still wants the real authors, and the Word export always prints them, with the acknowledgements.
+
+**The search** (`anonymity.check`, called by `layout.examine` after a successful build) returns places, each once:
+
+| Code | | What |
+|---|---|---|
+| `name_in_text`, `email_in_text`, `orcid_in_text` | blocks | in a section, or in the title, short title, keywords or statement of `paper.toml`: `file` and `line`. Only in the PDF (an e-mail address or an ORCID): `page` |
+| `name_on_page` | blocks | in the PDF, and no place in the sources explains it: a macro, a figure, the template. `page` |
+| `name_in_metadata` | blocks | in the properties or the XMP of the PDF; with `file`: in those of a PDF figure, which pdfTeX copies, or in the head of a JPEG |
+| `name_maybe` | hint | two Chinese characters inside other words (高峰), or a name of one word; `author`: which one of `paper.toml` |
+| `link_may_identify` | hint | a link to GitHub, GitLab, Bitbucket, Hugging Face, ORCID or Google Scholar (`host`), to a page `/~name`, or with the full name in it |
+
+A name is found in the usual orders (`Ada Lovelace`, `Lovelace, Ada`, `A. Lovelace`, `Lovelace, A.`), with accents, particles,
+suffixes and initials, also across a line end and through `\textbf{…}`. The sources come first, because they give a line; the PDF is the net
+below. A name in the PDF is explained when the letters next to it are those next to one in the sources, and in
+the reference list when its owner wrote a cited work: citing your own work is allowed. Not found, and said on the page: a
+family name alone, another spelling (李伟 as Wei Li), names in pixel pictures, "our earlier work [3]".
+
+**What is recorded** (`LayoutFacts`): `names` (`print` / `omit`), `names_in_pdf` and at most 50 `places` (`NAME_PLACES_KEPT`, those that
+block first; `more_places`). A place has no word of the paper and no name: `hash` is the SHA-256 of its code, file and sentence. When
+the search fails, `names` is in `unchecked`. `names_in_pdf` is false when the names are to be printed and the first two pages do not have
+them before the first heading: the template hides them (ICML, ACL); `null` when not even the title can be read there.
+
+**The gates** (§8). `names_printed` looks only at the setting and the venue, not at the build. `not_anonymous` counts the blocking places that were not
+accepted. Both are accepted with a reason (`accept_format`, `POST …/format/accept`): the first for this venue and this setting,
+the second for exactly the places of the last build, by hash. A place that moves to another line stays accepted; a new sentence does
+not. More blocking places than are recorded cannot be accepted (409 `papers.format_nothing_to_accept`, `reason: too_many`). `revision` makes the
+acceptance one of what the client showed.
+
+**The view** (`author_names` of the paper and of `format`): `setting`, `venue`, `blind`, `case`, `accepted`, `outdated` (the last PDF has the
+other choice), `acknowledgements_left_out`; for `hidden`, `switches` and `main`: the lines of the template that decide, and its
+file on this computer. Orange never changes them. `format.places` adds `blocking`, `accepted` and, for `name_maybe`, the `name`, read from `paper.toml`.
 
 ## 7. AI-use ledger, disclosure, figures
 
@@ -1190,7 +1234,9 @@ profiles (same source and review status as `ai_policy`).
 | `review_blockers` | the latest finished self-check round has blockers the user did not accept (`items`, `round`) |
 | `review_outdated` | the sources changed since the latest finished self-check round reviewed them, and the user did not accept that round for the current sources (`round`) |
 | `pages_over_limit` | the verdict of §6b is `over` (`count`, `limit`, `counts`, `own`, `items`: the venue's name) |
-| `format_unchecked` | the pages could be compared with a limit, but the last build does not say them for the rules of now (not listed next to `build_outdated`, which asks for the same) |
+| `format_unchecked` | the pages could be compared with a limit, or the author names are left out, but the last build does not say it for the rules of now (not listed next to `build_outdated`, which asks for the same); with `detail: names`: the PDF could not be searched for the names |
+| `names_printed` | the venue reviews blind and `[format] names = "print"`, and the user did not accept that (§6c; `items`: the venue's name) |
+| `not_anonymous` | the names are left out, and the last build found places that show who the authors are and that the user did not accept (§6c; `count`) |
 | `template_missing` / `template_invalid` / `template_language` / `template_not_ready` | the paper's template is not on this computer / cannot be used / is not for the paper's language / was added, and its trial paper does not build or its files changed since (§5a; `problem`: `failed`, `changed`) (`items`: the template id; `problem`; `detail`: the language). Citations, `\todo`, sources, disclosure and whether build and self-check are current are not checked then |
 
 What was not compared with a limit does not block: the checklist, the message after marking and the CLI say so
@@ -1211,8 +1257,9 @@ moves it back to `revising`, `show` lists the gates it fails now).
 | POST `/workspaces/{ws}/papers:templates/{id}/trial` | `orange template update ID --try` | try again |
 | DELETE `/workspaces/{ws}/papers:templates/{id}` | `orange template remove ID [--yes]` | remove one of the user's own; papers that use it keep their last build |
 | PATCH `/workspaces/{ws}/papers:templates/{id}` `{venues}` | `orange template update ID --venue V…\|--no-venue` | of which venues a template of the user's own folder is the official one (404 for a project's or built-in one, and for an added venue without a profile) |
-| PUT `…/papers/{pid}/format` `{venue?, template?, page_limit?, page_limit_counts?, short_title?, toml_sha256?}` | `orange paper format W1 [--venue V] [--template ID] [--page-limit N\|none] [--counts main_text\|with_references\|all] [--short-title TEXT\|none]` | §6b → detail; the CLI shows the format and the limit without options, says when nothing changed, and takes a venue's official template along when `--template` is not given |
-| GET `/workspaces/{ws}/papers/{pid}` | `orange paper show W1` | paper, `toml` (or `toml_error`), `files`, `actions`; `toml_file_sha256`, `page_limit {pages, counts, own}`; `format` (what the last build looks like, §6a and §6b; `null` before the first build, unless the template cannot be used); `failing_gates` for a submittable paper (and failing venue-policy gates for active non-submittable papers; omitted for `cancelled` and `archived`); `ai_use_error` (`papers.file_link`, `ai_use_entries: 0`) when `ai-use.jsonl` is a link |
+| PUT `…/papers/{pid}/format` `{venue?, template?, page_limit?, page_limit_counts?, short_title?, names?, toml_sha256?}` | `orange paper format W1 [--venue V] [--template ID] [--page-limit N\|none] [--counts main_text\|with_references\|all] [--short-title TEXT\|none] [--names auto\|print\|omit]` | §6b, §6c → detail; the CLI shows the format and the limit without options, says when nothing changed, and takes a venue's official template along when `--template` is not given |
+| POST `…/papers/{pid}/format/accept` `{gate, reason, revision?}` | `orange paper accept-format W1 --gate names_printed\|not_anonymous --reason "…"` | §6c → detail; 409 `papers.format_nothing_to_accept` when the gate is not open |
+| GET `/workspaces/{ws}/papers/{pid}` | `orange paper show W1` | paper, `toml` (or `toml_error`), `files`, `actions`; `toml_file_sha256`, `page_limit {pages, counts, own}`; `format` (what the last build looks like, §6a and §6b; `null` before the first build, unless the template cannot be used); `author_names` (§6c); `failing_gates` for a submittable paper (and failing venue-policy gates for active non-submittable papers; omitted for `cancelled` and `archived`); `ai_use_error` (`papers.file_link`, `ai_use_entries: 0`) when `ai-use.jsonl` is a link |
 | POST `…/papers/{pid}/values` | `orange paper values W1` | regenerate; `{values, runs, excluded, unused_formats, file}` |
 | POST `…/papers/{pid}/lint-numbers` | `orange paper lint-numbers W1`, `orange lint-numbers W1` | `{ok, files, findings, raw, keys_used}`; CLI exit 1 on findings |
 | POST `…/papers/{pid}/cite-check` `{recheck_retractions?: true}` | `orange paper cite-check W1 [--no-retraction-check]` | `{ok, submittable, cited, bib_keys, findings, errors, warnings, todos, bib, retractions, retractions_error?}` (the retraction re-check made first; `null` when nothing needed it; a re-check that could not run never fails the call); CLI exit 1 on errors |
@@ -1238,7 +1285,7 @@ travel as codes with arguments.
 ## 10. Tests
 
 `packages/orange-core/tests/papers/`: `test_paper_states.py` (every status × action),
-`test_paper_project.py` (creation, refusals, AI authors, paper.toml sync and validation, rebuild,
+`test_anonymity.py` (names left out and the search for them, §6c), `test_paper_project.py` (creation, refusals, AI authors, paper.toml sync and validation, rebuild,
 marks and gates, writing hooks, AI-use), `test_values.py`, `test_lint_numbers.py`,
 `test_cite_gate.py` (also locators, every cite command, verbatim), `test_sanitize.py` (malicious
 inputs including `\tracinglostchars=0`, environment tricks, name builders, links, verbatim / comment
@@ -2759,10 +2806,11 @@ own (the server refuses what is not allowed, and the page shows the refusal with
   download link and a hint to use Download PDF if the browser downloads instead of showing it;
   **Format** (`PaperFormat.tsx`, the `format` of the paper): the sentence of the
   verdict, where the text ends, what was counted, the issues with file and line, a reference with a link to the
-  library (five, the rest on request), what was not checked (§6a of part 1), and the button that fits the verdict
+  library (five, the rest on request), whether the author names are printed and the places that show them
+  (`PaperNames.tsx`; those that block are never folded away; part 1 §6c), what was not checked (§6a of part 1), and the button that fits the verdict
   ("Choose a venue…", "Set a limit for this paper…", "This is the official template of …") next to "Change…", which is
   always there. They open
-  `PaperFormatDialog.tsx` (venue, template, page limit and what it counts; part 1 §6b): a chosen venue
+  `PaperFormatDialog.tsx` (venue, template, author names, page limit and what it counts; part 1 §6b): a chosen venue
   proposes its official template; only what was changed is sent, with `toml_file_sha256`; the tick box "This is the
   official template of …" is a `PATCH` of the template, after the paper was saved. Disabled while a job of the
   paper runs;
@@ -2790,7 +2838,7 @@ own (the server refuses what is not allowed, and the page shows the refusal with
   tick box (all ticked by default, its id and the first ~160 characters of its issue text from the latest
   round) and sends the ticked ids as `items` — at least one must be ticked — so it never also accepts an
   older round for the current text (that is a separate, explicit step offered when no blocker is open and
-  `review_outdated` fails), or waive before any round, always with a reason); **Ready to submit?** (the gates of part 1 §8 grouped into eight rows, each failing gate
+  `review_outdated` fails), or waive before any round, always with a reason); **Ready to submit?** (the gates of part 1 §8 grouped into nine rows, with **Accept…** next to the two about the author names, each failing gate
   as `papers.gate.<gate>`; the row "Format of the venue" is passed, failed or "not compared", which is said again
   above the button and in the message after it; without a usable template the rows that need it are "not checked"; "Mark ready to submit" only when none fails); **Proposed references** (accept a
   candidate / dismiss; "Add the works this paper's points name" → `POST …/references:from-points` and a

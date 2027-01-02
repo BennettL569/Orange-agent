@@ -160,6 +160,10 @@ def test_venue_show_by_slug_with_profile_details(server: FakeServer, lang: str) 
     assert t("cli.venue.show.criteria", lang) in out and t("cli.venue.show.evidence_bar", lang) in out
     # the profile's own disclaimer, in the interface language
     assert ("not an official standard" if lang == "en" else "非官方标准") in out
+    blind = t("cli.venue.show.author_names", lang)
+    assert blind not in out  # its profile does not say
+    shown = run_cli(["venue", "show", "venue/neurips", "--lang", lang]).output
+    assert blind in shown and t("venues.author_names.hidden", lang) in shown
     data = json.loads(run_cli(["--json", "venue", "show", "ccf-b-ai-ml-conf"]).stdout)
     assert data["id"] == "tier/ccf-b-ai-ml-conf" and data["target"]["priority"] == "primary"
     assert data["profile"]["review_criteria"]

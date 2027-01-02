@@ -1,4 +1,4 @@
-import type { BuildIssue, CiteFinding, LintFinding, PaperFormatIssue, PaperFormatView, PaperGate, PaperHistoryEntry, PaperTemplateNote, ReviewItem } from '@orange/sdk';
+import type { BuildIssue, CiteFinding, LintFinding, PaperFormatIssue, PaperFormatView, PaperGate, PaperHistoryEntry, PaperNamePlace, PaperTemplateNote, ReviewItem } from '@orange/sdk';
 import { humanizeKey, useT, type MessageValues, type Translator } from '../i18n/useT';
 
 /**
@@ -85,6 +85,12 @@ export function formatIssueText(tr: Pick<Translator, 't'>, i: PaperFormatIssue):
   });
   const form = i.inner ? '_inside' : i.orange ? '_orange' : '';
   return tr.t(`papers.format.issue.${i.code}${form}`, { what, mm: i.mm ?? 0, pt: i.pt ?? 0, dpi: i.dpi ?? 0, width: i.width_mm ?? 0, font: i.font ?? '?' });
+}
+
+/** A place of the last build that shows who the authors are, or may do so: `papers.names.place.<code>`. */
+export function placeText(tr: Pick<Translator, 't'>, p: PaperNamePlace): string {
+  const text = tr.t(`papers.names.place.${p.code}`, { page: p.page ?? 'none', name: p.name ?? '', host: p.host ?? 'none', figure: p.file ? 'yes' : 'none' });
+  return p.accepted ? tr.t('papers.names.accepted', { text }) : text;
 }
 
 /** A finding of lint-numbers (with the suggestion, as the CLI prints it). */
@@ -200,6 +206,9 @@ export function historyText(tr: Translator, h: PaperHistoryEntry, sectionLabel: 
       if (d.cause === 'format_changed') return tr.t('web.paper.history.review_kept', { round: Number(d.round ?? 0) });
       values.round = Number(d.round ?? 0);
       values.items = Number(d.items ?? 0);
+      break;
+    case 'format_accepted':
+      values.places = Number(d.places ?? 0);
       break;
     default:
       break;

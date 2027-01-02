@@ -16,6 +16,7 @@ __all__ = [
     "ExternalReviewInWorkspace",
     "ExternalReviewRemote",
     "FigureInputsInvalid",
+    "FormatNothingToAccept",
     "GeneratedFigureForbidden",
     "OutlineNotPending",
     "PackDestinationExists",
@@ -389,6 +390,13 @@ class ReviewNothingToAccept(ConflictError):
     """The latest review round has no open blocker to accept (``details.round``)."""
 
     code = "papers.review_nothing_to_accept"
+
+
+class FormatNothingToAccept(ConflictError):
+    """A gate about the author names that is not open now, or cannot be accepted (``details``: ``gate``, ``reason``:
+    ``not_open``, or ``too_many``: more places than a build records)."""
+
+    code = "papers.format_nothing_to_accept"
 
 
 class ExternalReviewRemote(ConflictError):

@@ -26,7 +26,7 @@ import re
 import unicodedata
 from datetime import date, datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -389,6 +389,13 @@ class FormatSettings(BaseModel):
     """What it counts (default: as the profile says, else the main text)."""
     short_title: str | None = Field(default=None, max_length=100)
     """For the page head, where the template has a place for it."""
+    names: Literal["auto", "print", "omit"] | None = None
+    """The author names in the PDF; ``auto`` (the same as no key): left out when the venue reviews blind."""
+
+    @field_validator("names")
+    @classmethod
+    def _names(cls, value: str | None) -> str | None:
+        return None if value == "auto" else value
 
     @field_validator("short_title")
     @classmethod
@@ -599,6 +606,27 @@ class LayoutIssue(BaseModel):
     """A chart that Orange drew."""
 
 
+class NamePlace(BaseModel):
+    """A place that shows who the authors are, or may do so (:mod:`orange_core.papers.anonymity`): where it is,
+    never what it says. In the log no one can read from it whom it names."""
+
+    model_config = _LAYOUT
+
+    code: str
+    """``name_in_text``, ``email_in_text``, ``orcid_in_text``, ``name_on_page`` (only found in the PDF: from a macro,
+    a figure or the template), ``name_in_metadata``; to look at only: ``name_maybe``, ``link_may_identify``."""
+    file: str | None = None
+    """Relative to the workspace; ``None``: only found in the PDF. ``name_in_metadata``: the figure that brings it."""
+    line: int | None = None
+    page: int | None = None
+    author: int | None = None
+    """``name_maybe``: which author of ``paper.toml`` (from 1)."""
+    host: str | None = None
+    """``link_may_identify``: the site, when it is one of the well-known ones."""
+    hash: str
+    """SHA-256 of code, file and the whole sentence: what the user accepts."""
+
+
 class LayoutFacts(BaseModel):
     """``format`` of ``paper.built``: facts about the PDF, never a verdict (that depends on the venue)."""
 
@@ -611,7 +639,14 @@ class LayoutFacts(BaseModel):
     more: int = 0
     """Further issues that are not listed."""
     unchecked: tuple[str, ...] = ()
-    """Checks that could not run: ``boxes``, ``figures``."""
+    """Checks that could not run: ``boxes``, ``figures``, ``names``."""
+    names: Literal["print", "omit"] | None = None
+    """Whether the build was asked to print the authors; ``None``: a build from before that could be chosen (it did)."""
+    names_in_pdf: bool | None = None
+    """One of them stands before the first section of the PDF; ``None``: not known."""
+    places: tuple[NamePlace, ...] = ()
+    """Only when the names are left out: at most :data:`NAME_PLACES_KEPT`, those that block first."""
+    more_places: int = 0
 
 
 class BuildRecord(BaseModel):
@@ -685,6 +720,8 @@ class WordRecord(BaseModel):
 BUILD_ISSUES_KEPT = 20
 #: Issues of :class:`LayoutFacts` kept in ``paper.built``.
 LAYOUT_ISSUES_KEPT = 30
+#: Places of one build that show who the authors are.
+NAME_PLACES_KEPT = 50
 #: Entries of :attr:`Paper.history` kept (the oldest are dropped first; the event log keeps all).
 HISTORY_KEPT = 300
 
@@ -716,6 +753,9 @@ class Paper(BaseModel):
     disclosure: dict[str, Any] | None = Field(default=None, exclude=True)
     format: dict[str, Any] | None = Field(default=None, exclude=True)
     """The keys of ``[format]`` that are set."""
+    format_accepted: dict[str, dict[str, Any]] | None = None
+    """Gates about the author names that the user accepted (``paper.format_accepted``): for each the latest
+    ``{reason, at, venue?, names?, places?}``; it holds as long as what was accepted is all there is."""
     status: str = "draft"
     status_before: str | None = None
     """Status before ``cancelled`` / ``archived`` (what ``resume`` / ``restore`` return to)."""

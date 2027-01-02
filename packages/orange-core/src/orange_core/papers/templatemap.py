@@ -599,6 +599,8 @@ def convert(
         f.short_title = f"\\{command}{{" if command else None
         if f.short_title is not None and "@@ORANGE_RUNNING@@" not in both:
             preamble, front = (x.replace("{@@ORANGE_TITLE@@}", "{@@ORANGE_TITLE@@}\n@@ORANGE_RUNNING@@") for x in (preamble, front))
+    if style == "cas" and f.short_authors is None:
+        f.short_authors = "\\shortauthors{"  # the class prints “First Author et al.” without it
     marker = "\\author{@@ORANGE_AUTHORS@@}" if style == "article" else "@@ORANGE_AUTHORS@@"
     if f.authors:
         preamble, front = (x.replace("@@ORANGE_AUTHORS@@", marker) for x in (preamble, front))

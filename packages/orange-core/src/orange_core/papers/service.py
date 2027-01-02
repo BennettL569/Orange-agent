@@ -50,7 +50,7 @@ from orange_core.experiments.model import RunMark
 from orange_core.experiments.service import ExperimentService
 from orange_core.ids import new_id
 from orange_core.literature.library import Library
-from orange_core.papers import aiuse, layout, templatestore
+from orange_core.papers import aiuse, anonymity, layout, templatestore
 from orange_core.papers import events as pevents
 from orange_core.papers import files as paper_files
 from orange_core.papers.build import (
@@ -70,6 +70,7 @@ from orange_core.papers.errors import (
     AiAuthorForbidden,
     AiUseInvalid,
     BuildRunning,
+    FormatNothingToAccept,
     GeneratedFigureForbidden,
     PaperConfigInvalid,
     PaperFileLink,
@@ -415,10 +416,11 @@ class PaperService:
         toml_sha256: str | None = None,
         actor: Actor | None = None,
     ) -> Paper:
-        """Change ``venue``, ``template``, ``page_limit``, ``page_limit_counts`` and ``short_title`` in ``paper.toml``
-        (those in ``changes``; ``None`` removes one), every other byte stays. ``toml_sha256``: the file the client saw;
-        a changed one is a conflict. The paper's text is not touched, so a self-check that stood before stands after a
-        new template, limit or short title too; not after a new venue: the reviewers read the paper for the old one."""
+        """Change ``venue``, ``template``, ``page_limit``, ``page_limit_counts``, ``short_title`` and ``names`` in
+        ``paper.toml`` (those in ``changes``; ``None`` removes one), every other byte stays. ``toml_sha256``: the file the
+        client saw; a changed one is a conflict. The paper's text is not touched, so a self-check that stood before stands
+        after a new template, limit, short title or choice about the names too; not after a new venue: the reviewers read
+        the paper for the old one."""
         from orange_core.errors import ConflictError, ValidationFailed
 
         paper = self.get(paper_id)
@@ -440,6 +442,8 @@ class PaperService:
                 get_template(self.ws, str(changes["template"]), language=before.paper_language).check_ready()
             if "short_title" in changes:
                 changes["short_title"] = " ".join(str(changes["short_title"] or "").split()) or None
+            if changes.get("names") == "auto":  # as without the key
+                changes["names"] = None
             if {"page_limit", "page_limit_counts"} & set(changes):
                 # the two are written and removed together: a limit says what it counts
                 changes.setdefault("page_limit", before.format.page_limit)
@@ -922,6 +926,11 @@ class PaperService:
         names = profile.length.uncounted_sections if profile is not None and profile.length is not None else None
         return uncounted_sections(toml, names) if names and self.page_limit(toml).counts in (None, "main_text") else ()
 
+    def _names(self, toml: PaperToml) -> anonymity.Names:
+        """Whether the PDF prints the authors: what ``[format] names`` says, else what the venue asks for."""
+        profile = self._profile(toml.venue)
+        return anonymity.Names(toml.format.names or "auto", profile is not None and profile.author_names == "hidden")
+
     def _ideation_models(self, toml: PaperToml) -> list[str]:
         models: list[str] = []
         state = self.ws.state.points
@@ -997,6 +1006,7 @@ class PaperService:
             engine=engine,
             source_date_epoch=_source_date_epoch(paper),
             uncounted=self._uncounted(toml),
+            omit_names=self._names(toml).omit,
         )
 
     def build(
@@ -1321,6 +1331,7 @@ class PaperService:
             if prepared.disclosure.needs_statement:
                 failing.append({"gate": "disclosure_missing"})
         fresh = self.get(paper.id)
+        failing += self._names_printed(fresh, toml)
         review = fresh.last_review
         if review is None:
             if fresh.review_waived is None:
@@ -1346,7 +1357,7 @@ class PaperService:
             if outdated:
                 failing.append({"gate": "build_outdated"})
             if prepared is not None:
-                failing += self._format_gates(toml, last, outdated=outdated)
+                failing += self._format_gates(fresh, toml, last, outdated=outdated)
             if last.undefined_citations:
                 failing.append({"gate": "undefined_citations", "count": last.undefined_citations})
             if last.undefined_references:
@@ -1355,21 +1366,138 @@ class PaperService:
 
     def _verdict(self, toml: PaperToml, build: BuildRecord, limit: layout.PageLimit) -> str:
         facts = build.format
-        current = facts is not None and (facts.pages.uncounted, build.template) == (self._uncounted(toml), self._template_id(toml))
+        current = facts is not None and (facts.pages.uncounted, build.template, facts.names == "omit") == (
+            self._uncounted(toml), self._template_id(toml), self._names(toml).omit
+        )  # fmt: skip
         return layout.verdict(facts, limit, current=current)
 
-    def _format_gates(self, toml: PaperToml, last: BuildRecord, *, outdated: bool) -> list[dict[str, Any]]:
-        """Whether the pages of the last build keep to the limit: a gate only where the two can be compared.
-        ``outdated``: the user is told to build again already."""
-        limit = self.page_limit(toml)
+    def _format_gates(self, paper: Paper, toml: PaperToml, last: BuildRecord, *, outdated: bool) -> list[dict[str, Any]]:
+        """Whether the pages of the last build keep to the limit: a gate only where the two can be compared; and
+        whether a PDF without author names still shows them. ``outdated``: the user is told to build again already."""
+        limit, omit = self.page_limit(toml), self._names(toml).omit
         verdict = self._verdict(toml, last, limit)
-        if verdict == "over" and last.format is not None:
+        if verdict == "outdated" or last.format is None:
+            return [{"gate": "format_unchecked"}] if (omit or limit.obstacle is None) and not outdated else []
+        gates: list[dict[str, Any]] = []
+        if verdict == "over":
             venue = [self._venue_name(toml.venue)] if toml.venue else []
-            return [
+            gates.append(
                 {"gate": "pages_over_limit", "count": limit.counted(last.format.pages), "limit": limit.pages,
                  "counts": limit.counts or "main_text", "own": limit.own, "items": venue}
-            ]  # fmt: skip
-        return [{"gate": "format_unchecked"}] if verdict == "outdated" and limit.obstacle is None and not outdated else []
+            )  # fmt: skip
+        if omit and "names" in last.format.unchecked and not outdated:
+            gates.append({"gate": "format_unchecked", "detail": "names"})
+        return gates + (self._not_anonymous(paper, last.format) if omit else [])
+
+    # --- author names (docs/dev/WRITING.md §6c) ---
+    def _names_printed(self, paper: Paper, toml: PaperToml) -> list[dict[str, Any]]:
+        """The gate when the names are set to be printed for a venue that reviews blind, unless the user accepted that
+        for this venue."""
+        names = self._names(toml)
+        accepted = (paper.format_accepted or {}).get("names_printed") or {}
+        if not names.blind or names.omit or (accepted.get("venue"), accepted.get("names")) == (toml.venue, names.setting):
+            return []
+        return [{"gate": "names_printed", "items": [self._venue_name(toml.venue or "")]}]
+
+    @staticmethod
+    def _accepted_places(paper: Paper) -> set[str]:
+        return set(((paper.format_accepted or {}).get("not_anonymous") or {}).get("places") or [])
+
+    @staticmethod
+    def _blocking(facts: LayoutFacts) -> tuple[list[str], int]:
+        """The hashes of the places that show who the authors are, and how many more there are than a build records."""
+        hashes = [place.hash for place in facts.places if place.code in anonymity.BLOCKING]
+        return hashes, facts.more_places if len(hashes) == len(facts.places) else 0
+
+    def _not_anonymous(self, paper: Paper, facts: LayoutFacts) -> list[dict[str, Any]]:
+        """The gate for the places that show who the authors are and that the user has not accepted."""
+        hashes, more = self._blocking(facts)
+        still = len(set(hashes) - self._accepted_places(paper)) + more
+        return [{"gate": "not_anonymous", "count": still}] if still else []
+
+    def accept_format(
+        self, paper_id: str, gate: str, *, reason: str, expected_revision: int | None = None, actor: Actor | None = None
+    ) -> Paper:
+        """The user accepts an open gate about the author names, with a reason (``paper.format_accepted``):
+        ``names_printed`` for the venue and the setting of now, ``not_anonymous`` for every place the last build
+        found. ``expected_revision``: of the paper whose places the user saw."""
+        from orange_core.errors import ConflictError, ValidationFailed
+
+        text = " ".join((reason or "").split())[:2000]
+        if not text:
+            raise ValidationFailed("give the reason for accepting", details={"field": "reason"})
+        plan_transition(self.get(paper_id).status, PaperAction.BUILD)  # the same cancelled / archived refusal as a build
+        toml = self.read_toml(paper_id, sync=False)
+        with self.ws.transaction():
+            paper = self.get(paper_id)
+            if expected_revision is not None and expected_revision != paper.revision:
+                raise ConflictError(
+                    "the paper changed since it was read",
+                    details={"paper": paper.id, "revision": paper.revision, "expected_revision": expected_revision},
+                )
+            names, build = self._names(toml), paper.last_build
+            facts = build.format if build is not None and build.ok else None
+            data: dict[str, Any] | None = None
+            if gate == "names_printed" and self._names_printed(paper, toml):
+                data = {"venue": toml.venue, "names": names.setting}
+            elif (
+                gate == "not_anonymous" and build is not None and facts is not None and names.omit
+                and self._verdict(toml, build, self.page_limit(toml)) != "outdated" and self._not_anonymous(paper, facts)
+            ):  # fmt: skip
+                hashes, more = self._blocking(facts)
+                if more:
+                    raise FormatNothingToAccept(
+                        "more places than a build records", details={"gate": gate, "reason": "too_many", "count": len(hashes)}
+                    )
+                data = {"places": hashes}
+            if data is None:
+                raise FormatNothingToAccept(f"{gate} is not open", details={"gate": gate, "reason": "not_open"})
+            self.ws.commit(
+                NewEvent(
+                    type=pevents.PAPER_FORMAT_ACCEPTED, actor=actor or Actor.user(), subject=paper.id,
+                    data={"gate": gate, "reason": text, **data},
+                )
+            )  # fmt: skip
+        return self.get(paper_id)
+
+    def _names_view(self, paper: Paper, toml: PaperToml) -> dict[str, Any]:
+        """What the clients say about the author names. ``case``: ``printed``, ``omitted_venue`` (it reviews blind),
+        ``omitted_own`` (the user's setting), ``printed_blind`` (printed although it reviews blind), ``hidden`` (to be
+        printed, but not in the last PDF: the template leaves them out; ``switches``: the lines of its ``main`` that
+        decide), ``not_written`` (Orange cannot fill in the author block of the template)."""
+        names, build = self._names(toml), paper.last_build
+        facts = build.format if build is not None and build.ok else None
+        view: dict[str, Any] = {
+            "setting": names.setting,
+            "venue": self._venue_name(toml.venue) if toml.venue else None,
+            "blind": names.blind,
+            "accepted": names.blind and not names.omit and not self._names_printed(paper, toml),
+            # the last PDF is from before the setting or the venue's rule changed
+            "outdated": build is not None and build.ok and ((facts.names if facts else None) == "omit") != names.omit,
+            "acknowledgements_left_out": names.omit and "acknowledgements" in toml.sections,
+        }
+        if names.omit:
+            return view | {"case": "omitted_own" if names.setting == "omit" else "omitted_venue"}
+        if facts is not None and facts.names == "print" and facts.names_in_pdf is False:
+            template = next((t for t in list_templates(self.ws) if t.id == self._template_id(toml)), None)
+            if template is not None and template.layer != "builtin" and build is not None and build.template == template.id:
+                front, notes = template.spec.front, (template.report or {}).get("notes") or []
+                switches = [str(i) for n in notes if isinstance(n, dict) and n.get("code") == "switches" for i in n.get("items") or []]
+                return view | {
+                    "case": "not_written" if front is not None and front.authors == "none" else "hidden",
+                    "switches": switches, "main": str(template.root / template.spec.main),
+                }  # fmt: skip
+        return view | {"case": "printed_blind" if names.blind else "printed"}
+
+    def _places_view(self, paper: Paper, toml: PaperToml, facts: LayoutFacts) -> list[dict[str, Any]]:
+        """The places with what the clients show: the name instead of its number, and whether the user accepted it."""
+        accepted, authors = self._accepted_places(paper), toml.authors
+        return [
+            place.model_dump(mode="json", exclude_none=True)
+            | {"blocking": place.code in anonymity.BLOCKING, "accepted": place.hash in accepted}
+            | ({"name": authors[place.author - 1].name} if place.author and place.author <= len(authors) else {})
+            for place in facts.places
+        ]
 
     def _venue_name(self, venue: str) -> str:
         profile = self._profile(venue)
@@ -2205,6 +2333,8 @@ class PaperService:
             )
         }
         out["format"] = self._format_view(paper, toml)
+        if toml is not None:
+            out["author_names"] = self._names_view(paper, toml)
         try:
             out["ai_use_entries"] = len(self.ai_use(paper.id))
         except PaperFileLink as exc:  # a linked ai-use.jsonl is not read; the paper is still shown
@@ -2274,9 +2404,11 @@ class PaperService:
             "template_layer": template.layer if template is not None else None,
             "open_places": template.open_places if template is not None else [],
             "short_title": toml.format.short_title,
+            "author_names": self._names_view(paper, toml),
         }
         if facts is not None and verdict != "outdated":  # those of another template or other rules mislead
-            view |= facts.model_dump(mode="json")
+            view |= facts.model_dump(mode="json", exclude={"names", "names_in_pdf", "places"})
+            view["places"] = self._places_view(paper, toml, facts)
             if limit.counts is None and verdict in ("within", "over"):  # so by every rule
                 view["counts"] = "all" if verdict == "within" else "main_text"
             view["counted"] = replace(limit, counts=view["counts"]).counted(facts.pages)

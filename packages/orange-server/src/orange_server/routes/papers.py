@@ -37,10 +37,17 @@ Paper projects (``orange_core.papers.PaperService``):
   first build; without ``pages``, ``issues``, ``counted`` … when the last build has no such facts; when no build can
   use the template, also before the first one, ``verdict`` is ``template_missing | template_invalid |
   template_language | template_not_ready``, and ``problem`` (``{reason, file?, line?, …}``) or ``detail`` (the language) says why);
-* ``PUT …/papers/{pid}/format`` ``{venue?, template?, page_limit?, page_limit_counts?, short_title?,
-  toml_sha256?}`` → the paper: changes only these lines of paper.toml (``null`` removes one, a missing key stays as it is).
+  ``author_names`` (also in ``format``): ``{setting: auto | print | omit, venue, blind, case: printed | omitted_venue |
+  omitted_own | printed_blind | hidden | not_written, accepted, outdated, acknowledgements_left_out, switches?, main?}``;
+  when they are left out, ``format.places`` (``[{code, file?, line?, page?, name?, host?, blocking, accepted, hash}]``, and
+  ``more_places``) says where the paper still shows who the authors are;
+* ``PUT …/papers/{pid}/format`` ``{venue?, template?, page_limit?, page_limit_counts?, short_title?, names?: auto | print |
+  omit, toml_sha256?}`` → the paper: changes only these lines of paper.toml (``null`` removes one, a missing key stays as it is).
   ``toml_sha256`` is the file the client saw (a changed one → 409 ``conflict``); a file that Orange cannot
   change safely → 422 ``papers.toml_not_editable`` with the line to write by hand;
+* ``POST …/papers/{pid}/format/accept`` ``{gate: names_printed | not_anonymous, reason, revision?}`` → the paper: the user
+  accepts this open gate (``not_anonymous``: every place of ``format.places`` that blocks); not open → 409
+  ``papers.format_nothing_to_accept``; ``revision``: of the paper the client saw (a changed one → 409 ``conflict``);
 * ``POST …/papers/{pid}/values`` → regenerates ``orange-values.tex`` → ``{values, runs, excluded}``;
 * ``GET …/papers/{pid}/values`` → the same shape read-only (nothing written, no event) plus
   ``keys_used`` (sorted ``\\ov`` / ``\\ovn`` keys the body uses), ``unknown_keys`` (used but no value of
@@ -466,6 +473,9 @@ class PaperFormatRequest(BaseModel):
     page_limit: int | None = Field(default=None, ge=1, le=1000, description="null: as the venue's profile says")
     page_limit_counts: PageCount | None = None
     short_title: str | None = Field(default=None, max_length=100, description="For the page head, where the template has one")
+    names: Literal["auto", "print", "omit"] | None = Field(
+        default=None, description="Author names in the PDF; auto and null: left out when the venue reviews blind"
+    )
     toml_sha256: str | None = Field(
         default=None, min_length=64, max_length=64, description="Of the paper.toml the client saw (stale → 409)"
     )
@@ -475,9 +485,23 @@ class PaperFormatRequest(BaseModel):
 def set_paper_format(
     ow: WorkspaceDep, actor: ActorDep, pid: str, body: Annotated[PaperFormatRequest, Body()]
 ) -> dict[str, Any]:
-    """Venue, template and page limit of the paper (see the module docstring)."""
+    """Venue, template, page limit and author names of the paper (see the module docstring)."""
     changes = body.model_dump(include=body.model_fields_set - {"toml_sha256"})
     ow.papers.set_format(pid, changes, toml_sha256=body.toml_sha256, actor=actor)
+    return ow.papers.detail(pid)
+
+
+class AcceptFormatRequest(BaseModel):
+    gate: Literal["names_printed", "not_anonymous"]
+    reason: str = Field(min_length=1, max_length=2_000, description="Why the gate is accepted")
+    revision: int | None = Field(default=None, ge=0, description="Of the paper the client saw (stale → 409)")
+
+
+@router.post("/workspaces/{ws}/papers/{pid}/format/accept")
+def accept_paper_format(
+    ow: WorkspaceDep, actor: ActorDep, pid: str, body: Annotated[AcceptFormatRequest, Body()]
+) -> dict[str, Any]:
+    ow.papers.accept_format(pid, body.gate, reason=body.reason, expected_revision=body.revision, actor=actor)
     return ow.papers.detail(pid)
 
 

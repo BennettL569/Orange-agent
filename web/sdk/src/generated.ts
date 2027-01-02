@@ -1630,10 +1630,27 @@ export interface paths {
         get?: never;
         /**
          * Set Paper Format
-         * @description Venue, template and page limit of the paper (see the module docstring).
+         * @description Venue, template, page limit and author names of the paper (see the module docstring).
          */
         put: operations["set_paper_format_api_workspaces__ws__papers__pid__format_put"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/papers/{pid}/format/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Accept Paper Format */
+        post: operations["accept_paper_format_api_workspaces__ws__papers__pid__format_accept_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3532,6 +3549,24 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AcceptFormatRequest */
+        AcceptFormatRequest: {
+            /**
+             * Gate
+             * @enum {string}
+             */
+            gate: "names_printed" | "not_anonymous";
+            /**
+             * Reason
+             * @description Why the gate is accepted
+             */
+            reason: string;
+            /**
+             * Revision
+             * @description Of the paper the client saw (stale → 409)
+             */
+            revision?: number | null;
+        };
         /** AcceptRequest */
         AcceptRequest: {
             /**
@@ -5145,6 +5180,11 @@ export interface components {
              * @description For the page head, where the template has one
              */
             short_title?: string | null;
+            /**
+             * Names
+             * @description Author names in the PDF; auto and null: left out when the venue reviews blind
+             */
+            names?: ("auto" | "print" | "omit") | null;
             /**
              * Toml Sha256
              * @description Of the paper.toml the client saw (stale → 409)
@@ -10286,6 +10326,45 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["PaperFormatRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    accept_paper_format_api_workspaces__ws__papers__pid__format_accept_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AcceptFormatRequest"];
             };
         };
         responses: {

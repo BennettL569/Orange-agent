@@ -10,6 +10,7 @@ import type {
   LintReport,
   OutlineView,
   PaperDetail,
+  PaperAuthorNames,
   PaperFormatView,
   PaperGate,
   PaperSection,
@@ -71,6 +72,17 @@ const outlineW1 = `# Physics-consistent neural operators for fatigue crack growt
 - **C1** (quantitative): the operator lowers the prediction error against the FNO baseline — support: \`\\ov{R0003.mae.test.s1}\`
 - **C2** (comparative, weakened): it generalises to unseen loading spectra.
 `;
+
+/** `PaperDetail.author_names` of a paper whose venue says nothing about them. */
+export const AUTHOR_NAMES: PaperAuthorNames = {
+  setting: 'auto',
+  venue: null,
+  blind: false,
+  case: 'printed',
+  accepted: false,
+  outdated: false,
+  acknowledgements_left_out: false,
+};
 
 /** `PaperDetail.format` of a build without facts: what the other views start from. */
 export const NO_BUILD_FACTS: PaperFormatView = {
@@ -168,6 +180,7 @@ export function createMockPapers(): MockPaper[] {
         more: 0,
         unchecked: [],
       },
+      author_names: { ...AUTHOR_NAMES, venue: 'CCF-B AI / ML conferences' },
       last_word: {
         ok: true,
         stage: 'done',

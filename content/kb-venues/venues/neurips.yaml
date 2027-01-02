@@ -114,6 +114,7 @@ acceptance_rate:
   accepted: 5290
 review_cycle: '2026 cycle: abstract deadline 2026-05-04 AoE, full-paper deadline 2026-05-06 AoE, rebuttal deadline
   2026-08-03 AoE (2026-08-04 11:59 UTC, from ccf-deadlines), author notification 2026-09-24 AoE (about 4.5 months).'
+author_names: hidden
 apc: null
 ai_policy:
   summary: Use of LLMs or agents must be described (e.g. in the experimental setup) when it is an important, original
@@ -162,6 +163,11 @@ field_provenance:
     verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
     expires_at: null
   length:
+    source_url: https://neurips.cc/Conferences/2026/MainTrackHandbook
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  author_names:
     source_url: https://neurips.cc/Conferences/2026/MainTrackHandbook
     retrieved_at: '2026-11-27'
     verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)

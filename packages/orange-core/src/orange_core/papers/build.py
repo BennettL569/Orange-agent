@@ -187,6 +187,8 @@ class Prepared:
     missing_sections: list[str] = field(default_factory=list)
     uncounted: tuple[str, ...] = ()
     """Sections at the end of the main text that the venue does not count (:func:`uncounted_sections`)."""
+    omit_names: bool = False
+    """The PDF is for reviewers who must not know the authors: TeX is not given their names."""
     source_date_epoch: int = DEFAULT_SOURCE_DATE_EPOCH
     """The fixed time TeX and pandoc use (``SOURCE_DATE_EPOCH``): reproducible PDF and DOCX output."""
 
@@ -277,8 +279,8 @@ def _authors_tex(authors: Sequence[PaperAuthor], language: str, style: str = "ar
     if style == "acm":
         # the class stops without a country, and paper.toml has none: one that prints nothing
         return "\n".join(
-            "\\author{" + name(a) + "}\n\\affiliation[obeypunctuation=true]{\\institution{"
-            + escape_latex(a.affiliation or "") + "}\\country{\\relax}}"
+            "\\author{" + name(a) + "}"
+            + ("\n\\affiliation[obeypunctuation=true]{\\institution{" + escape_latex(a.affiliation) + "}\\country{\\relax}}" if a.affiliation else "")
             + ("\n\\email{" + escape_latex(a.email) + "}" if a.email else "")
             for a in authors
         )  # fmt: skip
@@ -319,6 +321,11 @@ def _authors_tex(authors: Sequence[PaperAuthor], language: str, style: str = "ar
     return f" \\{separator} ".join(blocks)
 
 
+def _anonymous(language: str) -> list[PaperAuthor]:
+    """Who stands in the place of the authors when their names are left out."""
+    return [PaperAuthor(name=t("papers.tex.anonymous", language))]
+
+
 def _short_authors(authors: Sequence[PaperAuthor], language: str) -> str:
     """The authors for the page head: ``A. Lovelace and C. Babbage``, from three on ``A. Lovelace et al.``"""
 
@@ -337,14 +344,14 @@ def _short_authors(authors: Sequence[PaperAuthor], language: str) -> str:
     return t("papers.tex.authors_many", language, first=names[0])
 
 
-def _running_tex(toml: PaperToml, front: Front) -> str:
+def _running_tex(toml: PaperToml, front: Front, authors: Sequence[PaperAuthor]) -> str:
     """Short title (when ``paper.toml`` has one) and short authors, where the class has a command for them."""
     lines = []
     if front.short_title and (toml.format.short_title or front.authors == "cas"):
         # without the command Elsevier's cas classes print “Short Title of the Article”
         lines.append(front.short_title + escape_latex(toml.format.short_title or "") + "}")
-    if front.short_authors and toml.authors:
-        lines.append(front.short_authors + _short_authors(toml.authors, toml.paper_language) + "}")
+    if front.short_authors and (authors or front.authors == "cas"):  # which else prints “First Author et al.”
+        lines.append(front.short_authors + _short_authors(authors, toml.paper_language) + "}")
     return "\n".join(lines)
 
 
@@ -401,6 +408,10 @@ def pdf_id_tex(pdf_id: str) -> str:
     )
 
 
+#: Left out of a PDF that does not name the authors.
+_ACKNOWLEDGEMENTS = "sections/acknowledgements.tex"
+
+
 def render_main(
     template_text: str,
     *,
@@ -416,6 +427,7 @@ def render_main(
     marks: bool = False,
     uncounted: Iterable[str] = (),
     front: Front | None = None,
+    omit_names: bool = False,
 ) -> str:
     """``main.tex`` from the template's marker text (pure).
 
@@ -429,8 +441,10 @@ def render_main(
     (:data:`~orange_core.papers.layout.PAGE_MARKS`), and load what a class that brings its own citations lacks
     (:data:`CLASS_PREAMBLE`; neither for the Word export); the last sections, ``uncounted``,
     stand behind the end of the main text. ``front``: how an official class writes the title block (not for the Word
-    export either, which has its own)."""
+    export either, which has its own). ``omit_names``: "Anonymous Authors" in the place of the authors, and no
+    acknowledgements; the statement on the use of AI stays (the Word export always has the names)."""
     lang = toml.paper_language
+    authors = _anonymous(lang) if omit_names else toml.authors
     have = set(present)
 
     def inp(name: str) -> str:
@@ -481,10 +495,10 @@ def render_main(
     after = set(uncounted)
     body = "".join(inp(name) for name in toml.sections if name not in SPECIAL_SECTIONS and name not in after)
     if not toml.sections:
-        body = "".join(f"\\input{{{rel.removesuffix('.tex')}}}\n" for rel in sorted(have))
+        body = "".join(f"\\input{{{rel.removesuffix('.tex')}}}\n" for rel in sorted(have) if not (omit_names and rel == _ACKNOWLEDGEMENTS))
     body += part("back") + "".join(inp(name) for name in toml.sections if name in after)
     back: list[str] = []
-    ack_listed = "acknowledgements" in toml.sections and "sections/acknowledgements.tex" in have
+    ack_listed = "acknowledgements" in toml.sections and _ACKNOWLEDGEMENTS in have and not omit_names
     ack_disclosure = disclosure.include and "acknowledgements" in disclosure.in_paper
     if ack_listed or ack_disclosure:
         back.append("\\section*{" + escape_latex(t("papers.tex.acknowledgements", lang)) + "}\n")
@@ -504,8 +518,8 @@ def render_main(
         "@@ORANGE_HEADER@@": MAIN_HEADER.format(template=template_id, pid=paper_id).rstrip("\n"),
         "@@ORANGE_PREAMBLE@@": preamble.rstrip("\n"),
         "@@ORANGE_TITLE@@": escape_latex(toml.title),
-        "@@ORANGE_AUTHORS@@": _authors_tex(toml.authors, lang, front.authors, front.author_separator) if front else _authors_tex(toml.authors, lang),
-        "@@ORANGE_RUNNING@@": _running_tex(toml, front) if front is not None else "",
+        "@@ORANGE_AUTHORS@@": _authors_tex(authors, lang, front.authors, front.author_separator) if front else _authors_tex(authors, lang),
+        "@@ORANGE_RUNNING@@": _running_tex(toml, front, () if omit_names else authors) if front is not None else "",
         "@@ORANGE_TITLE_OPTION@@": "[{" + escape_latex(toml.format.short_title) + "}]" if toml.format.short_title else "",
         "@@ORANGE_ABSTRACT@@": abstract.rstrip("\n"),
         "@@ORANGE_KEYWORDS@@": keywords.rstrip("\n"),
@@ -594,7 +608,7 @@ def _printed_texts(prepared: Prepared) -> list[tuple[str, str]]:
     toml = prepared.toml
     gen = prepared.generated
     out: list[tuple[str, str]] = [("paper.toml", toml.title)]
-    for author in toml.authors:
+    for author in _anonymous(toml.paper_language) if prepared.omit_names else toml.authors:
         for value in (author.name, author.affiliation, author.email):
             if value is not None:
                 out.append(("paper.toml", value))
@@ -672,10 +686,11 @@ def prepare(
     engine: TexEngine | None = None,
     source_date_epoch: int | None = None,
     uncounted: tuple[str, ...] = (),
+    omit_names: bool = False,
 ) -> Prepared:
     """Everything a build needs, in memory (see the module docstring). ``source_date_epoch``: the
     fixed time of the build (``SOURCE_DATE_EPOCH``; default :data:`DEFAULT_SOURCE_DATE_EPOCH`);
-    ``uncounted``: sections the venue does not count."""
+    ``uncounted``: sections the venue does not count; ``omit_names``: the PDF does not name the authors."""
     lang = toml.paper_language
 
     def ws_rel(rel: str | None) -> str | None:
@@ -717,6 +732,7 @@ def prepare(
         sources=sources,
         missing_sections=missing,
         uncounted=uncounted,
+        omit_names=omit_names,
         source_date_epoch=DEFAULT_SOURCE_DATE_EPOCH if source_date_epoch is None else source_date_epoch,
     )
     issues = prepared.issues
@@ -916,6 +932,7 @@ def prepare(
             marks=True,
             uncounted=uncounted,
             front=template.spec.front,
+            omit_names=omit_names,
         )
     return prepared
 

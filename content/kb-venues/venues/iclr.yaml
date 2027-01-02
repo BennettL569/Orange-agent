@@ -106,6 +106,7 @@ acceptance_rate:
   accepted: 5355
 review_cycle: 'ICLR 2027: abstract 2026-09-18, paper 2026-09-25, reviews released 2026-11-05, author-reviewer discussion
   until 2026-11-18, final decisions 2026-12-16 (AoE); about 12 weeks from paper deadline to decisions.'
+author_names: hidden
 apc: null
 ai_policy:
   summary: Authors must explicitly state how they used LLMs, in a mandatory paper section (not counted toward the
@@ -145,6 +146,11 @@ field_provenance:
     verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
     expires_at: null
   length:
+    source_url: https://iclr.cc/Conferences/2027/AuthorGuidelines
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  author_names:
     source_url: https://iclr.cc/Conferences/2027/AuthorGuidelines
     retrieved_at: '2026-11-27'
     verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)

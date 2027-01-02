@@ -25,7 +25,7 @@ from orange_core.papers.errors import (
     TemplateNotFound,
     TomlNotEditable,
 )
-from orange_core.papers.model import LayoutFacts, LayoutPages
+from orange_core.papers.model import LayoutFacts, LayoutPages, NamePlace
 from orange_core.papers.states import InvalidPaperTransition
 from orange_core.papers.templates import (
     default_template_id,
@@ -98,14 +98,16 @@ class Draft:
     def commit(self, type_: str, data: dict[str, Any]) -> None:
         self.ws.commit([NewEvent(type=type_, actor=Actor.system("test"), subject=self.id, data=data)])
 
-    def built(self, main: int | None = 7, *, facts: bool = True, **extra: Any) -> None:
-        """Record a successful build of the current sources: ``main`` pages of main text, 12 with references, 14."""
+    def built(self, main: int | None = 7, *, facts: bool = True, places: tuple[NamePlace, ...] = (), **extra: Any) -> None:
+        """Record a successful build of the current sources: ``main`` pages of main text, 12 with references, 14; and
+        the ``places`` where it shows who the authors are."""
         prepared = self.svc._prepare(self.svc.get(self.id), self.svc.read_toml(self.id))
         pages = LayoutPages(total=14, main=main, with_references=12, text_end=main, used=0.4, uncounted=prepared.uncounted)
         data = {"ok": True, "stage": "done", "template": prepared.template.id, "pages": 14,
                 "sources_sha256": prepared.sources_sha256, "template_sha256": prepared.template.sha256}  # fmt: skip
         if facts:
-            data["format"] = LayoutFacts(pages=pages).model_dump(mode="json")
+            names = "omit" if prepared.omit_names else "print"
+            data["format"] = LayoutFacts(pages=pages, names=names, places=places).model_dump(mode="json")
         self.commit("paper.built", data | extra)
         self.status("built")
 
@@ -258,10 +260,10 @@ def test_over_the_limit_of_a_linked_template_is_not_ready_to_submit(draft: Calla
     view = d.view()
     assert (view["verdict"], view["state"], view["counted"], view["limit"]) == ("over", "failed", 10, 9)
     assert view["text_within"] is False
-    d.built(11, format=LayoutFacts(pages=LayoutPages(total=14, main=11, with_references=12, text_end=10)).model_dump())
+    d.built(11, format=LayoutFacts(pages=LayoutPages(total=14, main=11, with_references=12, text_end=10), names="omit").model_dump())
     assert d.view()["text_within"] is False  # a figure stands later still, but the text is too long too
     # only a figure that stands later than the text
-    d.built(10, format=LayoutFacts(pages=LayoutPages(total=14, main=10, with_references=12, text_end=9)).model_dump())
+    d.built(10, format=LayoutFacts(pages=LayoutPages(total=14, main=10, with_references=12, text_end=9), names="omit").model_dump())
     assert d.view()["text_within"] is True
     # an own limit for this paper, then within; the change of the limit alone asks for another build
     d.svc.set_format(d.id, {"page_limit": 10})
@@ -329,15 +331,19 @@ def test_an_own_template_that_is_not_marked_is_not_compared_until_it_is(draft: C
     assert d.view()["verdict"] == "over" and d.gates() == ["pages_over_limit"]
 
 
-def test_a_build_from_before_the_check_blocks_only_where_a_limit_can_be_compared(draft: Callable[..., Draft]) -> None:
+def test_a_build_from_before_the_check_blocks_only_where_something_depends_on_it(draft: Callable[..., Draft]) -> None:
     _user_template("conf", venues=[ICLR])
-    linked, general = draft(venue=ICLR), draft(venue=ICLR, template="article-en")
-    for d in (linked, general):
+    linked, general, blind = draft(venue=ICLR), draft(venue=ICLR), draft(venue=ICLR)
+    linked.svc.set_format(linked.id, {"names": "print"})  # a limit can be compared
+    general.svc.set_format(general.id, {"names": "print", "template": "article-en"})
+    blind.svc.set_format(blind.id, {"template": "article-en"})  # nobody looked whether it shows the names
+    for d in (linked, general, blind):
         d.built(facts=False, template_sha256=None)
         d.svc.accept_review(d.id, reason="read by a colleague")
         assert d.view()["verdict"] == "outdated"
-    assert linked.gates() == ["format_unchecked"]
-    assert general.gates() == []
+    for d in (linked, general):
+        d.svc.accept_format(d.id, "names_printed", reason="the final version")
+    assert (linked.gates(), general.gates(), blind.gates()) == (["format_unchecked"], [], ["format_unchecked"])
 
 
 def test_sections_that_do_not_count(draft: Callable[..., Draft]) -> None:
@@ -416,6 +422,151 @@ def test_a_hand_edit_is_not_hidden_behind_a_change_of_the_format(draft: Callable
     d.toml.write_text(d.toml.read_text("utf-8").replace("On limits", "On other things"), encoding="utf-8")
     d.svc.set_format(d.id, {"page_limit": 8})
     assert "review_outdated" in d.gates() and not d.events("paper.review_accepted")
+
+
+# --- author names (§6c) ---------------------------------------------------------------------------------
+
+
+def _place(code: str, number: int) -> NamePlace:
+    return NamePlace(code=code, file="papers/W0001/sections/introduction.tex", line=number, hash=f"{number:064x}")
+
+
+def test_names_follow_the_venue_until_the_paper_says_otherwise(draft: Callable[..., Draft]) -> None:
+    d = draft(venue=ICLR)
+
+    def names() -> tuple[str, str, bool]:
+        view = d.svc.detail(d.id)["author_names"]
+        return view["setting"], view["case"], d.svc._prepare(d.svc.get(d.id), d.svc.read_toml(d.id)).omit_names
+
+    plain = d.toml.read_bytes()
+    assert names() == ("auto", "omitted_venue", True)
+    d.svc.set_format(d.id, {"names": "print"})
+    assert names() == ("print", "printed_blind", False) and 'names = "print"' in d.toml.read_text("utf-8")
+    assert d.events("paper.updated")[-1]["format"] == {"names": "print"}
+    d.svc.set_format(d.id, {"names": "auto"})  # the same as nothing: the line goes away again
+    assert names() == ("auto", "omitted_venue", True) and d.toml.read_bytes() == plain
+    d.svc.set_format(d.id, {"venue": "venue/jcp"})  # its profile does not say
+    assert names() == ("auto", "printed", False)
+    d.svc.set_format(d.id, {"venue": None, "names": "omit"})
+    assert names() == ("omit", "omitted_own", True)
+    with pytest.raises(ValidationFailed):
+        d.svc.set_format(d.id, {"names": "hide"})
+    d.toml.write_text(d.toml.read_text("utf-8").replace('"omit"', '"auto"'), encoding="utf-8")
+    assert d.svc.read_toml(d.id).format.names is None
+
+
+def test_a_paper_without_authors_still_needs_them_when_they_are_left_out(draft: Callable[..., Draft]) -> None:
+    assert "authors" in draft(venue=ICLR, authors=[]).gates()
+
+
+def test_printing_the_names_for_a_venue_that_reviews_blind_is_asked_about(draft: Callable[..., Draft]) -> None:
+    d = draft(venue=ICLR)
+    d.reviewed()
+    d.svc.set_format(d.id, {"names": "print"})
+    assert d.gates() == ["names_printed", "build"]  # it does not wait for a build
+    assert d.gate("names_printed")["items"] == ["International Conference on Learning Representations (ICLR)"]
+    d.built(places=(_place("name_in_text", 1),))
+    assert d.gates() == ["names_printed"]
+    with pytest.raises(ValidationFailed):
+        d.svc.accept_format(d.id, "names_printed", reason="  ")
+    d.svc.accept_format(d.id, "names_printed", reason="the final\nversion")
+    event = d.events("paper.format_accepted")[-1]
+    assert event == {"gate": "names_printed", "reason": "the final version", "venue": ICLR, "names": "print"}
+    assert d.gates() == [] and d.svc.detail(d.id)["author_names"]["accepted"]
+    assert d.svc.get(d.id).history[-1]["data"] == {"gate": "names_printed", "reason": "the final version"}
+    # for this venue: the next one is asked about again
+    d.svc.set_format(d.id, {"venue": "venue/neurips"})
+    assert "names_printed" in d.gates() and not d.svc.detail(d.id)["author_names"]["accepted"]
+
+
+def test_places_that_show_who_the_authors_are_are_accepted_one_by_one(draft: Callable[..., Draft]) -> None:
+    _user_template("conf", venues=[ICLR])
+    d = draft(venue=ICLR)
+    d.reviewed()
+    one, two, hint = _place("name_in_text", 1), _place("name_in_metadata", 2), _place("link_may_identify", 3)
+    with pytest.raises(ConflictError) as caught:
+        d.svc.accept_format(d.id, "not_anonymous", reason="no build yet")
+    assert caught.value.details == {"gate": "not_anonymous", "reason": "not_open"}
+    d.built(11, places=(one, two, hint))
+    assert d.gates() == ["pages_over_limit", "not_anonymous"] and d.gate("not_anonymous")["count"] == 2
+    seen = d.svc.get(d.id).revision
+    d.built(11, places=(one, two, hint))
+    with pytest.raises(ConflictError, match="changed"):
+        d.svc.accept_format(d.id, "not_anonymous", reason="both are fine", expected_revision=seen)
+    d.svc.accept_format(d.id, "not_anonymous", reason="both are fine", expected_revision=d.svc.get(d.id).revision)
+    # the other gate stays, and so does a refusal of what is not open
+    assert d.gates() == ["pages_over_limit"]
+    assert [(p["blocking"], p["accepted"]) for p in d.view()["places"]] == [(True, True), (True, True), (False, False)]
+    for gate in ("not_anonymous", "names_printed"):
+        with pytest.raises(ConflictError):
+            d.svc.accept_format(d.id, gate, reason="again")
+    assert d.events("paper.format_accepted")[-1]["places"] == [one.hash, two.hash]
+    assert d.svc.get(d.id).history[-1]["data"]["places"] == 2  # a number, not the hashes
+    # fewer places are still accepted, another one is not
+    d.built(7, places=(one,))
+    assert d.gates() == []
+    d.built(7, places=(one, _place("name_on_page", 4)))
+    assert d.gate("not_anonymous")["count"] == 1
+    # a place that is no longer current blocks nothing by itself, and cannot be accepted
+    d.svc.set_format(d.id, {"names": "print"})
+    assert "not_anonymous" not in d.gates() and "places" not in d.view()
+
+
+def test_a_paper_that_was_ready_before_this_keeps_its_status_until_its_next_build(draft: Callable[..., Draft]) -> None:
+    """ICLR's profile did not say that it reviews blind when the paper was built: its PDF has the names."""
+    d = draft(venue=ICLR)
+    d.reviewed()
+    pages = LayoutPages(total=14, main=7, with_references=12, text_end=7)
+    d.built(format=LayoutFacts(pages=pages).model_dump(mode="json", exclude={"names", "names_in_pdf", "places", "more_places"}))
+    d.status("submittable")
+    detail = d.svc.detail(d.id)
+    assert detail["status"] == "submittable" and [g["gate"] for g in detail["failing_gates"]] == ["format_unchecked"]
+    assert detail["author_names"]["outdated"] and detail["format"]["verdict"] == "outdated"
+
+
+def test_more_places_than_a_build_records_cannot_be_accepted_unseen(draft: Callable[..., Draft]) -> None:
+    d = draft(venue=ICLR)
+    d.reviewed()
+    one = _place("name_in_text", 1)
+    facts = LayoutFacts(pages=LayoutPages(total=14, main=7, with_references=12, text_end=7), names="omit", places=(one,), more_places=3)
+    d.built(format=facts.model_dump(mode="json"))
+    assert d.gate("not_anonymous")["count"] == 4
+    with pytest.raises(ConflictError) as caught:
+        d.svc.accept_format(d.id, "not_anonymous", reason="all of them")
+    assert caught.value.details["reason"] == "too_many"
+    # those that are not listed are hints only: the ones that block come first
+    hint = _place("name_maybe", 2)
+    d.built(format=facts.model_copy(update={"places": (one, hint)}).model_dump(mode="json"))
+    assert d.gate("not_anonymous")["count"] == 1
+
+
+def test_a_change_of_the_names_alone_keeps_the_self_check(draft: Callable[..., Draft]) -> None:
+    d = draft()
+    d.built()
+    d.reviewed()
+    d.svc.set_format(d.id, {"names": "omit"})
+    assert d.gates() == ["build_outdated"]
+    assert d.svc.detail(d.id)["author_names"]["outdated"]
+    d.built()
+    assert d.gates() == [] and not d.svc.detail(d.id)["author_names"]["outdated"]
+
+
+def test_a_template_that_hides_the_names_is_named_with_its_switch(draft: Callable[..., Draft]) -> None:
+    folder = _user_template("conf")
+    note = {"code": "switches", "items": ["3: %\\conffinal"]}
+    trial = {"ok": True, "template_sha256": get_template(None, "conf").sha256}
+    (folder / "import.json").write_text(json.dumps({"notes": [note], "trial": trial}), encoding="utf-8")
+    d = draft(template="conf")
+    pages = LayoutPages(total=14, main=7, with_references=12, text_end=7)
+    d.built(format=LayoutFacts(pages=pages, names="print", names_in_pdf=False).model_dump(mode="json"))
+    view = d.svc.detail(d.id)["author_names"]
+    assert (view["case"], view["switches"], view["main"]) == ("hidden", note["items"], str(folder / "main.tex"))
+    assert "not_anonymous" not in d.gates() and "names_printed" not in d.gates()
+    d.built(format=LayoutFacts(pages=pages, names="print").model_dump(mode="json"))  # the PDF cannot be read
+    assert d.svc.detail(d.id)["author_names"]["case"] == "printed"
+    general = draft()  # the two general templates print them: what was not found there is a fault of the search
+    general.built(format=LayoutFacts(pages=pages, names="print", names_in_pdf=False).model_dump(mode="json"))
+    assert general.svc.detail(general.id)["author_names"]["case"] == "printed"
 
 
 # --- a template that is gone, damaged or changed ------------------------------------------------------

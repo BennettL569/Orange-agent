@@ -394,6 +394,9 @@ def test_a_short_title_goes_where_the_class_prints_it(workspace: Workspace) -> N
         return service._prepare(service.get(paper.id), service.read_toml(paper.id)).generated["main.tex"]
 
     assert "\\titlerunning" not in main() and "\\authorrunning{A. Lovelace et al.}" in main()
+    service.set_format(paper.id, {"names": "omit"})
+    assert "\\authorrunning" not in main()
+    service.set_format(paper.id, {"names": None})
     service.set_format(paper.id, {"short_title": "  On   limits & more "})
     assert service.read_toml(paper.id).format.short_title == "On limits & more"
     assert "\\titlerunning{On limits \\& more}" in main()
@@ -421,3 +424,19 @@ def test_the_author_block_as_cas_icml_and_acl_want_it() -> None:
     assert "\\icmlauthor{Kurt Goedel}{place1}" in alone and "\\icmlaffiliation{place1}{}" in alone and "\\icmlcorrespondingauthor{Kurt Goedel}{}" in alone
     assert "\\icmlcorrespondingauthor{Ada Lovelace}{ada@place.example}" in _authors_tex([kurt, ada], "en", "icml")
     assert " \\And " in _authors_tex([ada, alan], "en", "article", "And") and "\\and" not in _authors_tex([ada, alan], "en", "article", "AND")
+
+
+@pytest.mark.parametrize("style", ["article", "names", "ieee", "elsarticle", "cas", "acm", "llncs", "aaai", "icml"])
+def test_no_author_style_is_given_a_name_that_is_left_out(style: str) -> None:
+    from orange_core.papers.build import _anonymous, _authors_tex, _running_tex
+    from orange_core.papers.model import FormatSettings, PaperToml
+    from orange_core.papers.templates import Front
+
+    block = _authors_tex(_anonymous("en"), "en", style)
+    assert block.count("Anonymous Authors") == (2 if style == "icml" else 1)  # its corresponding author is one too
+    assert not any(mark in block for mark in ("@", "\\thanks", "\\email", "\\ead", "orcid", "\\cortext", "\\cormark", ",,"))
+    people = [PaperAuthor(name="Ada Lovelace", email="ada@place.example"), PaperAuthor(name="Kurt Goedel")]
+    toml = PaperToml(id="W0001", title="On limits", authors=people, format=FormatSettings(names="omit"))
+    front = Front(authors=style, short_authors="\\shortauthors{")  # type: ignore[arg-type]
+    assert "Lovelace" in _running_tex(toml, front, people)
+    assert _running_tex(toml, front, ()) == ("\\shortauthors{}" if style == "cas" else "")

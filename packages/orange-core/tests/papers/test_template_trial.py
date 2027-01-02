@@ -96,11 +96,23 @@ def test_an_own_class_becomes_a_template_that_a_paper_can_use(workspace: Workspa
     assert service.detail(paper.id)["format"]["verdict"] == "within"
 
 
-def test_a_class_that_hides_the_names_is_ready_and_says_so() -> None:
+def test_a_class_that_hides_the_names_is_ready_and_says_so(workspace: Workspace) -> None:
     hides = CLASS + "\\AtBeginDocument{\\ifconffinal\\else\\renewcommand{\\author}[1]{\\gdef\\@author{Anonymous}}\\fi}\n"
     template, trial = added(kit(conf_cls=hides))
     assert trial["ok"] and {"authors", "email"} <= set(trial["missing"])
     assert templatestore.describe(template)["notes"][0]["code"] == "names_hidden"
+    # a paper whose names are to be printed: the PDF does not have them, and the line that decides is named
+    service = PaperService(workspace)
+    paper = service.create(title="On limits", template=template.id, authors=["Ada Lovelace"])
+    words = "\\section{One}\nAda Lovelace is named in the text.\n"  # that is not the title page
+    (workspace.root / paper.dir / "sections/introduction.tex").write_text(words, encoding="utf-8")
+    assert service.build(paper.id).ok
+    view = service.detail(paper.id)["author_names"]
+    assert view["case"] == "hidden" and view["main"] == str(template.root / "main.tex") and view["switches"][0].endswith("%\\conffinal")
+    main = (template.root / "main.tex").read_text("utf-8")
+    (template.root / "main.tex").write_text(main.replace("%\\conffinal", "\\conffinal"), encoding="utf-8")
+    assert service.try_template(template.id).state == "ready"
+    assert service.build(paper.id).ok and service.detail(paper.id)["author_names"]["case"] == "printed"
 
 
 def test_a_style_file_that_sets_the_reference_style_keeps_it() -> None:
@@ -235,7 +247,7 @@ TEX_LIVE = {
 \section{One}\bibliographystyle{ACM-Reference-Format}\bibliography{refs}\end{document}""",
     "llncs": r"""\documentclass[runningheads]{llncs}
 \begin{document}\title{A Made Up Study}\titlerunning{Made Up}
-\author{Janet Roebling\inst{1}}\institute{Institute of Nowhere \email{j@nowhere.example}}
+\author{Janet Roebling\inst{1}}\authorrunning{J. Roebling}\institute{Institute of Nowhere \email{j@nowhere.example}}
 \maketitle\begin{abstract}Words.\keywords{First \and Second}\end{abstract}
 \section{One}\bibliographystyle{splncs04}\bibliography{refs}\end{document}""",
     # its abstract goes through a file of its own, which drops the first command of the text
@@ -270,6 +282,31 @@ def paper_with(service: PaperService, template: Template, people: list[PaperAuth
     result = service.build(paper.id)
     assert result.ok, result.errors
     return pdf_text(service.pdf_path(paper.id))
+
+
+@pytest.mark.parametrize("name", ["conf", *TEX_LIVE])
+def test_no_official_class_prints_the_names_that_are_left_out(workspace: Workspace, name: str) -> None:
+    if name != "conf" and not on_computer(f"{name}.cls"):
+        pytest.skip(f"{name}.cls is not installed")
+    service = PaperService(workspace)
+    source = kit() if name == "conf" else read_files([("sample.tex", TEX_LIVE[name].encode())], f"{name} sample")
+    template = service.add_template(source)
+    people = [
+        PaperAuthor(name="Ada Lovelace", affiliation="Analytical Society", email="ada@x.org", corresponding=True),
+        PaperAuthor(name="Charles Babbage", affiliation="Engine Works", orcid="0000-0002-1825-0097"),
+    ]
+    paper = service.create(title="On limits", template=template.id, authors=people)
+    words = "\n\n".join(["Plain words that fill the page. " * 30] * 12)  # a second page, with its head
+    (workspace.root / paper.dir / "sections/introduction.tex").write_text(f"\\section{{One}}\n{words}\n", encoding="utf-8")
+    service.set_format(paper.id, {"names": "omit"})
+    result = service.build(paper.id)
+    assert result.ok and result.format is not None, result.errors
+    assert (result.format.names_in_pdf, result.format.places, result.format.unchecked) == (False, (), ())
+    text = pdf_text(service.pdf_path(paper.id))
+    assert "anonymous authors" in text.casefold() and not re.search(r"Lovelace|Babbage|Analytical|Engine Works|ada@|First Author", text)
+    service.set_format(paper.id, {"names": "print"})
+    printed = service.build(paper.id)
+    assert printed.format is not None and printed.format.names_in_pdf and "Lovelace" in pdf_text(service.pdf_path(paper.id))
 
 
 @pytest.mark.parametrize("marked", [0, 1, 2])

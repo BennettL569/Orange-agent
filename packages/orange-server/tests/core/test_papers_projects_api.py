@@ -98,6 +98,23 @@ def test_format_settings(api: Any, err: Any, ws_id: str, ow: Any) -> None:
         k for k, v in body["toml"].items() if v
     }
 
+    # the author names: as the venue asks, then printed all the same, which the user has to accept
+    assert (body["author_names"]["setting"], body["author_names"]["case"]) == ("auto", "omitted_venue")
+    err(api.put(url, {"names": "hide"}), 422, "validation_failed")
+    body = api.put(url, {"names": "print"}).json()
+    assert body["toml"]["format"] == {"names": "print"} and body["author_names"]["case"] == "printed_blind"
+    gates = [g["gate"] for g in api.get(f"{base}/papers/W0001/gates").json()["items"]]
+    assert "names_printed" in gates
+    accept = {"gate": "names_printed", "reason": "the final version"}
+    err(api.post(f"{url}/accept", accept | {"revision": body["revision"] - 1}), 409, "conflict")
+    for bad in ({"gate": "authors"}, {"reason": ""}):
+        err(api.post(f"{url}/accept", accept | bad), 422, "validation_failed")
+    accepted = api.post(f"{url}/accept", accept | {"revision": body["revision"]}).json()
+    assert accepted["author_names"]["accepted"] and accepted["format_accepted"]["names_printed"]["reason"] == "the final version"
+    assert err(api.post(f"{url}/accept", accept), 409, "papers.format_nothing_to_accept")["details"]["reason"] == "not_open"
+    body = api.put(url, {"names": None}).json()
+    assert body["author_names"]["case"] == "omitted_venue" and not body["toml"].get("format")
+
     # whose official template it is
     plain = api.get(f"{base}/papers:templates").json()["items"]
     assert all("official" not in t and t["venues"] == [] for t in plain)

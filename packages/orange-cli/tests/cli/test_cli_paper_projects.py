@@ -440,6 +440,87 @@ def test_the_pages_and_the_limit_in_words(server: FakeServer, lang: str) -> None
     assert ("Main text: 11 pages, 14 with everything; the limit is 9." if en else "正文 11 页，全部共 14 页，上限 9 页。") in text
 
 
+NAMES = {"setting": "auto", "venue": "ICLR", "blind": True, "case": "omitted_venue", "accepted": False, "outdated": False,
+         "acknowledgements_left_out": True}  # fmt: skip
+PLACES = [
+    {"code": "name_in_text", "file": "papers/W0001/sections/a.tex", "line": 4, "blocking": True, "accepted": False, "hash": "1"},
+    {"code": "email_in_text", "page": 2, "blocking": True, "accepted": True, "hash": "2"},
+    {"code": "name_in_metadata", "blocking": True, "accepted": False, "hash": "3"},
+    {"code": "name_in_metadata", "file": "papers/W0001/figures/a.pdf", "blocking": True, "accepted": False, "hash": "4"},
+    {"code": "name_maybe", "file": "papers/W0001/sections/b.tex", "line": 9, "name": "高峰", "blocking": False, "accepted": False, "hash": "5"},
+    {"code": "link_may_identify", "page": 3, "host": "github.com", "blocking": False, "accepted": False, "hash": "6"},
+]
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_author_names_and_where_the_paper_shows_them(server: FakeServer, lang: str) -> None:
+    def output(names: dict[str, Any], command: str = "show", **view: Any) -> str:
+        names = NAMES | names
+        shown = None if view.get("no_build") else FORMAT | {"issues": [], "more": 0, "places": [], "author_names": names} | view
+        gates = [{"gate": "names_printed", "items": ["ICLR"]}, {"gate": "not_anonymous", "count": 3}]
+        paper = {**PAPER, "files": {}, "actions": [], "author_names": names, "format": shown, "failing_gates": gates}
+        server.json("GET", server.wpath("/papers/W0001"), paper)
+        result = run_cli(["paper", command, "W0001", "--lang", lang], env={"COLUMNS": "400"})
+        assert result.exit_code == 0 and "papers.names." not in result.output and "papers.gate." not in result.output, result.output
+        return result.output
+
+    en = lang == "en"
+    clean, unsearched = t("papers.names.clean", lang), t("papers.names.not_checked", lang)
+    text = output({})
+    assert ("Author names: left out (ICLR reviews blind)" if en else "作者署名：未印出（ICLR 匿名评审）") in text
+    assert ("The acknowledgements are left out" if en else "致谢也不印出") in text and clean in text and unsearched in text
+    assert ("ICLR reviews blind, but the author names are set to be printed" if en else "ICLR 匿名评审，但作者署名设为印出") in text
+    assert ("3 places in the paper show who you are" if en else "论文中有 3 处会暴露作者身份") in text
+    assert "orange paper accept-format W0001 --gate not_anonymous" in text and "--gate names_printed" in text
+    text = output({}, places=PLACES, more_places=2)
+    for line in (
+        "An author’s name is in the text (papers/W0001/sections/a.tex:4)" if en else "正文里出现了作者姓名 (papers/W0001/sections/a.tex:4)",
+        "An author’s e-mail address is on page 2 of the PDF (accepted)" if en else "PDF 第 2 页出现了作者的邮箱（已接受）",
+        "in the properties of the PDF" if en else "PDF 的属性里有作者姓名",
+        "in the properties of this figure file (papers/W0001/figures/a.pdf)" if en else "这个图片文件的属性里有作者姓名",
+        "“高峰” here may be" if en else "这里的“高峰”可能是",
+        "A link on page 3 of the PDF may show who you are: github.com" if en else "PDF 第 3 页的链接可能暴露作者身份：github.com",
+        t("papers.names.more_places", lang, count=2),
+    ):
+        assert line in text, line
+    assert clean not in text
+    assert clean not in output({}, unchecked=["names"])
+    text = output({"case": "printed", "blind": False, "acknowledgements_left_out": False})
+    assert ("Author names: printed\n" if en else "作者署名：印出\n") in text and clean not in text and unsearched not in text
+    text = output({"case": "hidden", "switches": ["3: %\\conffinal"], "main": "/home/me/t/main.tex", "outdated": True})
+    assert "%\\conffinal" in text and "/home/me/t/main.tex" in text and t("papers.names.outdated", lang) in text
+    printed = t("papers.names.printed_blind", lang, venue="ICLR")
+    assert printed + "\n" in output({"case": "printed_blind"}, "format", no_build=True)
+    assert printed + (" (accepted)" if en else "（已接受）") in output({"case": "printed_blind", "accepted": True})
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_names_are_set_and_a_gate_is_accepted(server: FakeServer, lang: str) -> None:
+    paper = {**PAPER, "toml_file_sha256": "a" * 64, "revision": 12, "author_names": NAMES,
+             "format": FORMAT | {"issues": [], "places": PLACES, "author_names": NAMES}}  # fmt: skip
+    server.json("GET", server.wpath("/papers/W0001"), paper)
+    put = server.json("PUT", server.wpath("/papers/W0001/format"), paper)
+    post = server.json("POST", server.wpath("/papers/W0001/format/accept"), paper)
+    for value in ("auto", "print", "omit"):
+        result = run_cli(["paper", "format", "W0001", "--names", value, "--lang", lang], env={"COLUMNS": "400"})
+        assert result.exit_code == 0 and t("papers.names.omitted_venue", lang, venue="ICLR") in result.output
+        assert body(put) == {"names": value, "toml_sha256": "a" * 64}
+    assert run_cli(["paper", "format", "W0001", "--names", "hide"]).exit_code == 2
+
+    result = run_cli(
+        ["paper", "accept-format", "1", "--gate", "not_anonymous", "--reason", "cited as a person", "--lang", lang], env={"COLUMNS": "400"}
+    )
+    assert result.exit_code == 0, result.output
+    assert body(post) == {"gate": "not_anonymous", "reason": "cited as a person", "revision": 12}
+    # what was accepted: those that block and were open
+    assert "sections/a.tex:4" in result.output and "figures/a.pdf" in result.output and "sections/b.tex" not in result.output
+    assert t("cli.paper.accept_format.done", lang, id="W0001") in result.output
+    data = json.loads(run_cli(["--json", "paper", "accept-format", "W0001", "--gate", "names_printed", "--reason", "final"]).stdout)
+    assert data["id"] == "W0001" and body(post) == {"gate": "names_printed", "reason": "final"}
+    for wrong in (["--gate", "names_printed"], ["--gate", "authors", "--reason", "x"]):
+        assert run_cli(["paper", "accept-format", "W0001", *wrong]).exit_code == 2
+
+
 @pytest.mark.parametrize("lang", LOCALES)
 def test_format_shows_and_changes_the_settings(server: FakeServer, lang: str) -> None:
     paper = {**PAPER, "toml_file_sha256": "a" * 64, "page_limit": {"pages": 9, "counts": None, "own": False}, "format": None}
@@ -563,7 +644,7 @@ def test_the_gates_of_the_format_and_what_was_not_compared(server: FakeServer, l
     over = {"gate": "pages_over_limit", "count": 12, "limit": 9, "items": ["ICLR"]}
     failing = [
         over | {"counts": "main_text", "own": False}, over | {"counts": "with_references", "own": True},
-        {"gate": "format_unchecked"}, {"gate": "template_missing", "items": ["iclr-2027"]},
+        {"gate": "format_unchecked"}, {"gate": "format_unchecked", "detail": "names"}, {"gate": "template_missing", "items": ["iclr-2027"]},
         {"gate": "template_invalid", "items": ["iclr-2027"], "detail": "template.toml: unknown key"},
         {"gate": "template_language", "items": ["iclr-2027"], "detail": "zh-CN"},
     ]  # fmt: skip
@@ -576,7 +657,8 @@ def test_the_gates_of_the_format_and_what_was_not_compared(server: FakeServer, l
     for line in (
         "the main text ends on page 12, ICLR allows 9" if en else "正文结束在第 12 页，ICLR 最多 9 页",
         "the main text and the references end on page 12, your limit is 9" if en else "正文和参考文献结束在第 12 页，你设定的上限是 9 页",
-        t("papers.gate.format_unchecked", lang),
+        "the last build is from before the format check" if en else "上次编译时还没有检查版式",
+        "the last PDF could not be searched for the author names" if en else "未能在上次的 PDF 中查找作者姓名",
         "the template iclr-2027 is not on this computer" if en else "本机没有模板 iclr-2027",
         "the template iclr-2027 cannot be used: template.toml: unknown key" if en else "模板 iclr-2027 无法使用：template.toml: unknown key",
         "the template iclr-2027 is not made for papers in Simplified Chinese" if en else "模板 iclr-2027 不支持简体中文论文",

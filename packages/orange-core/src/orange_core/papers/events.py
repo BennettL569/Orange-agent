@@ -12,7 +12,8 @@ Event types owned here (``subject`` is the paper id)::
                             pdf, pdf_sha256, sources_sha256, template_sha256?, duration_ms, undefined_citations?,
                             undefined_references?, issues?: [{severity, stage, code, file?, line?,
                             column?, key?, token?, detail?, message?}], format?: {v, pages, issues, more,
-                            unchecked}}   format: facts about the PDF, without a word of the paper
+                            unchecked, names, names_in_pdf?, places, more_places}}   format: facts about
+                            the PDF, without a word of the paper and without a name
     paper.word_exported    {ok, stage, file, sha256, bytes, pandoc_version, csl, reference_doc,
                             figure_converter, sources_sha256, equations, figures, tables, cited,
                             layout_ignored, timed_out, duration_ms, errors, warnings, issues}
@@ -26,6 +27,8 @@ Event types owned here (``subject`` is the paper id)::
                            (hidden_pieces: pieces of the hidden_text blocker, clipped_figure not counted)
     paper.review_accepted  {round, items, reason, cause?, sources_sha256?}   round 0: no self-check at all (a waiver)
                            (cause format_changed: only the format was changed, the round stands for the new paper.toml)
+    paper.format_accepted  {gate, reason, venue?, names?, places?: [hash]}   by the user: names_printed for this venue
+                           and setting, not_anonymous for these places
     paper.ai_use_recorded  {entry_id, target, ref, action, model}
     paper.status_changed   {from, to, action, status_before?, status_before_cancel?, sources_sha256?,
                             reason?}
@@ -92,6 +95,7 @@ __all__ = [
     "PAPER_CITE_CHECKED",
     "PAPER_CITE_SUPPORT_CHECKED",
     "PAPER_CREATED",
+    "PAPER_FORMAT_ACCEPTED",
     "PAPER_LINTED",
     "PAPER_OUTLINE_CONFIRMED",
     "PAPER_OUTLINE_PROPOSED",
@@ -127,6 +131,7 @@ PAPER_CITE_SUPPORT_CHECKED = "paper.cite_support_checked"
 PAPER_REVIEW_STARTED = "paper.review_started"
 PAPER_REVIEWED = "paper.reviewed"
 PAPER_REVIEW_ACCEPTED = "paper.review_accepted"
+PAPER_FORMAT_ACCEPTED = "paper.format_accepted"
 PAPER_AI_USE_RECORDED = "paper.ai_use_recorded"
 PAPER_STATUS_CHANGED = "paper.status_changed"
 PAPER_REFERENCES_PROPOSED = "paper.references_proposed"
@@ -151,6 +156,7 @@ EVENT_TYPES = (
     PAPER_REFERENCE_ACCEPTED,
     PAPER_REFERENCE_DISMISSED,
     PAPER_REVIEW_ACCEPTED,
+    PAPER_FORMAT_ACCEPTED,
 )
 _STATUSES = frozenset(
     {
@@ -304,6 +310,7 @@ _HISTORY_KEYS: dict[str, tuple[str, ...]] = {
     "paper.review_started": ("round", "job_id"),
     "paper.reviewed": ("round", "job_id", "aborted", "blockers", "majors", "minors"),
     "paper.review_accepted": ("round", "reason", "cause"),
+    "paper.format_accepted": ("gate", "reason"),
     "paper.status_changed": ("from", "to", "action", "reason"),
     "paper.references_proposed": ("job_id",),
     "paper.reference_accepted": ("proposal_id", "citekey"),
@@ -331,8 +338,9 @@ def _history_entry(event: Event) -> dict[str, Any] | None:
         data["count"] = len(event.data["proposals"])
     if event.type == "paper.updated" and isinstance(event.data.get("format"), dict):
         data["page_limit"] = _int(event.data["format"].get("page_limit"))
-    if event.type == "paper.review_accepted" and isinstance(event.data.get("items"), list):
-        data["items"] = len(event.data["items"])
+    for name, key in (("paper.review_accepted", "items"), ("paper.format_accepted", "places")):
+        if event.type == name and isinstance(event.data.get(key), list):
+            data[key] = len(event.data[key])
     return {
         "seq": event.seq,
         "ts": event.ts.isoformat(),
@@ -613,6 +621,20 @@ def _on_review_accepted(state: PapersState, event: Event) -> None:
     _touch(state, event, {"last_review": update})
 
 
+def _on_format_accepted(state: PapersState, event: Event) -> None:
+    paper, gate = state.get(event.subject or ""), _str(event.data.get("gate"))
+    if paper is None or gate is None:
+        return
+    accepted = {
+        "reason": _str(event.data.get("reason")),
+        "venue": _str(event.data.get("venue")),
+        "names": _str(event.data.get("names")),
+        "places": _strs(event.data.get("places")),
+        "at": event.ts.isoformat(),
+    }
+    _touch(state, event, {"format_accepted": {**(paper.format_accepted or {}), gate: accepted}})
+
+
 def _on_ai_use(state: PapersState, event: Event) -> None:
     paper = state.get(event.subject or "")
     if paper is not None:
@@ -719,6 +741,7 @@ register_slice(
         PAPER_REVIEW_STARTED: _on_review_started,
         PAPER_REVIEWED: _on_reviewed,
         PAPER_REVIEW_ACCEPTED: _on_review_accepted,
+        PAPER_FORMAT_ACCEPTED: _on_format_accepted,
         PAPER_AI_USE_RECORDED: _on_ai_use,
         PAPER_STATUS_CHANGED: _on_status_changed,
         PAPER_REFERENCES_PROPOSED: _on_references_proposed,

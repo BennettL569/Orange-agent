@@ -19,6 +19,7 @@ import { JobStateBadge, PaperStatusBadge } from '../components/domain';
 import { ModelOverridesField, parseModelOverrides } from '../components/ModelOverridesField';
 import { AiUsePanel, BuildPanel, ChecksPanel, OutlinePanel, ReferencesPanel, SectionsPanel } from '../components/PaperPanels';
 import { PaperFormat } from '../components/PaperFormat';
+import { AcceptFormatDialog } from '../components/PaperNames';
 import { ValuesPanel } from '../components/PaperValues';
 import { WordPanel } from '../components/PaperWord';
 import { ReviewsPanel } from '../components/PaperReviews';
@@ -204,7 +205,7 @@ function PaperHeader({ ws, paper: p, job, jobActive }: { ws: WorkspaceId; paper:
         <PaperStatusBadge status={p.status} />
         <Badge tone="accent">{t(`web.paper.type.${p.type}`)}</Badge>
         <Badge>{label(`papers.language.${p.paper_language}`)}</Badge>
-        {p.venue && <Badge tone="info">{venueName(p.venue)}</Badge>}
+        {p.venue && <Badge tone="info" className="whitespace-normal">{venueName(p.venue)}</Badge>}
         {job && ACTIVE_JOB_STATES.includes(job.state) && <JobStateBadge state={job.state} />}
       </div>
       <h1 id="paper-title" className="text-2xl leading-tight sm:text-3xl">
@@ -436,9 +437,11 @@ const CHECKLIST: { id: string; gates: string[] }[] = [
   { id: 'policy', gates: ['venue_profile_missing', 'ai_text_prohibited', 'ai_text_rewrite_future'] },
   { id: 'disclosure', gates: ['disclosure_not_placed', 'disclosure_missing'] },
   { id: 'build', gates: ['build', 'build_outdated', 'undefined_citations', 'undefined_references'] },
-  { id: 'format', gates: ['pages_over_limit', 'format_unchecked', 'template_missing', 'template_invalid', 'template_language', 'template_not_ready'] },
+  { id: 'format', gates: ['pages_over_limit', 'format_unchecked', 'template_missing', 'template_invalid', 'template_language', 'template_not_ready', 'names_printed', 'not_anonymous'] },
   { id: 'review', gates: ['review_missing', 'review_blockers', 'review_outdated'] },
 ];
+/** Gates that the user can accept one by one, with a reason. */
+const ACCEPTABLE = ['names_printed', 'not_anonymous'] as const;
 const KNOWN_GATES = new Set(CHECKLIST.flatMap((c) => c.gates));
 /** Rows that cannot be checked while the template cannot be used. */
 const NEED_TEMPLATE = new Set(['citations', 'sources', 'disclosure', 'build', 'review']);
@@ -466,6 +469,7 @@ function Checklist({
   const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
+  const [accepting, setAccepting] = useState<(typeof ACCEPTABLE)[number] | null>(null);
   // a submittable paper: the gates it fails now (detail); otherwise the live check (never when paper.toml is invalid)
   const known = p.toml_error ? undefined : p.status === 'submittable' && p.failing_gates ? p.failing_gates : gates;
   const failing = known ?? [];
@@ -522,9 +526,25 @@ function Checklist({
                     <p className="muted text-xs">{note}</p>
                   ) : (
                     <ul className="text-xs text-red-700 dark:text-red-300">
-                      {fails.map((g) => (
-                        <li key={g.gate}>{gateText(tr, g)}</li>
-                      ))}
+                      {fails.map((g) => {
+                        const own = ACCEPTABLE.find((a) => a === g.gate);
+                        return (
+                          <li key={g.gate}>
+                            {gateText(tr, g)}
+                            {own && (
+                              <button
+                                type="button"
+                                className="btn btn-sm ml-2"
+                                disabled={readOnly}
+                                title={readOnly ? hint : undefined}
+                                onClick={() => setAccepting(own)}
+                              >
+                                {t('web.paper.gates.accept')}
+                              </button>
+                            )}
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
                 </div>
@@ -565,6 +585,7 @@ function Checklist({
         </button>
       )}
       <p className="muted mt-2 text-xs">{t('web.paper.gates.note')}</p>
+      {accepting && <AcceptFormatDialog ws={ws} paper={p} gate={accepting} onClose={() => setAccepting(null)} />}
     </Section>
   );
 }

@@ -470,6 +470,8 @@ def _detail_rows(detail: Any, locale: str) -> list[tuple[str, Any]]:
         if length.notes:
             bits.append(length.notes)
         rows.append((msg("cli.venue.show.length"), Text("; ".join(bits))))
+    if detail.author_names:
+        rows.append((msg("cli.venue.show.author_names"), Text(msg(f"venues.author_names.{detail.author_names}"))))
     if detail.review_cycle:
         rows.append((msg("cli.venue.show.review_cycle"), Text(detail.review_cycle)))
     if detail.acceptance_rate is not None:

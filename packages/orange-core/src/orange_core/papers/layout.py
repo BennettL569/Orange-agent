@@ -9,7 +9,8 @@
 * *what sticks out* from TeX's log: every box that is at least :data:`MIN_BOX_MM` too wide, and every float
   or page that is too tall, with the table, figure, formula, paragraph or reference it belongs to;
 * *figures and fonts* from the PDF: the size of the text in a figure as it is printed, the resolution of
-  a picture, fonts that are not embedded.
+  a picture, fonts that are not embedded;
+* *names*: where a paper without author names still shows them (:mod:`~orange_core.papers.anonymity`).
 
 Whether the facts are good enough depends on the page limit and is never stored: :func:`verdict` says it on
 reading. :func:`words_of` reads a caption or the first words of a paragraph for the clients.
@@ -31,8 +32,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from orange_core.literature.bibtex import unescape_latex
+from orange_core.papers import anonymity
 from orange_core.papers.cjk import CJK_RE
-from orange_core.papers.model import LAYOUT_ISSUES_KEPT, LayoutFacts, LayoutIssue, LayoutPages
+from orange_core.papers.model import (
+    LAYOUT_ISSUES_KEPT,
+    NAME_PLACES_KEPT,
+    LayoutFacts,
+    LayoutIssue,
+    LayoutPages,
+)
 from orange_core.papers.texlog import LogIssue, LogReport
 from orange_core.papers.texscan import (
     Environment,
@@ -153,6 +161,12 @@ def page_facts(aux: str, total: int | None) -> LayoutPages:
         total=total, main=main, with_references=max(main, *rest), text_end=text_end,
         used=None if used is None else round(used, 3), columns=columns,
     )  # fmt: skip
+
+
+def _reference_pages(aux: str, total: int | None) -> range:
+    """The pages on which references stand, those included on which they begin and end."""
+    pages = {name: int(page) for kind, name, page, _ in _MARK_RE.findall(aux) if kind != "float"}
+    return range(pages["back"], pages.get("refs", total or pages["back"]) + 1) if "back" in pages else range(0)
 
 
 @dataclass(frozen=True)
@@ -653,6 +667,7 @@ def examine(prepared: Prepared, build: Path, report: LogReport) -> tuple[LayoutF
     except Exception as exc:
         _log.warning("the boxes of %s were not checked: %s", prepared.paper_id, type(exc).__name__, exc_info=exc)
         unchecked.append("boxes")
+    pdf = b""
     try:
         pdf = (build / "main.pdf").read_bytes()
         issues += _page_head(pdf)
@@ -663,10 +678,19 @@ def examine(prepared: Prepared, build: Path, report: LogReport) -> tuple[LayoutF
     except Exception as exc:  # pypdf raises many kinds
         _log.warning("the figures of %s were not checked: %s", prepared.paper_id, type(exc).__name__, exc_info=exc)
         unchecked.append("figures")
+    shown, places = None, []
+    try:
+        shown, places = anonymity.check(prepared, pdf, _reference_pages(aux, report.pages))
+    except Exception as exc:
+        _log.warning("the author names in %s were not checked: %s", prepared.paper_id, type(exc).__name__)
+        if prepared.omit_names:
+            unchecked.append("names")
     issues = _once(issues)
     facts = LayoutFacts(
         pages=page_facts(aux, report.pages).model_copy(update={"uncounted": prepared.uncounted}), issues=tuple(issues[:LAYOUT_ISSUES_KEPT]),
         more=max(0, len(issues) - LAYOUT_ISSUES_KEPT), unchecked=tuple(unchecked),
+        names="omit" if prepared.omit_names else "print", names_in_pdf=shown,
+        places=tuple(places[:NAME_PLACES_KEPT]), more_places=max(0, len(places) - NAME_PLACES_KEPT),
     )  # fmt: skip
     return facts, taken
 

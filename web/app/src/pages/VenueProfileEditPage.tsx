@@ -406,6 +406,15 @@ function Fields({ editing }: { editing: boolean }) {
           )}
         </Rows>
         <Source field="review_criteria" />
+        <div className={`${grid} mt-4`}>
+          <Choose
+            path="author_names"
+            label={field('author_names')}
+            empty={t('web.venues.not_stated')}
+            options={(['shown', 'hidden'] as const).map((v) => [v, t(`venues.author_names.${v}`)])}
+          />
+        </div>
+        <Source field="author_names" />
       </Section>
       <Section title={t('web.venues.field.evidence_bar')}>
         <p className="muted mb-3 text-sm">{t('web.venues.hint.bar')}</p>

@@ -945,6 +945,9 @@ Ada Lovelace wrote {WIDE} herself.
     (event,) = [e for e in s.ws.events.iter_events() if e.type == "paper.built"]
     facts = event.data["format"]
     assert sorted(i["kind"] for i in facts["issues"]) == ["paragraph", "table"]
+    assert [(p["code"], p["line"], sorted(k for k, v in p.items() if v is not None)) for p in facts["places"]] == [
+        ("name_in_text", 2, ["code", "file", "hash", "line"])
+    ]
     assert not re.search(r"Ada|Lovelace|wrote|runs|incomprehens", json.dumps(event.data))
     view = s.view()
     assert {i["what"] for i in view["issues"]} == {"Lovelace's runs", "Ada Lovelace wrote incomprehensibilitiesincomprehensibiliti…"}
@@ -974,8 +977,8 @@ def test_builds_from_before_this_check_and_damaged_facts(sheet: Callable[..., Sh
     for damaged in ("x", {"pages": 3}, {"issues": [{"kind": "table"}]}):
         built = pevents.build_record(old | {"format": damaged})
         assert built is not None and built.format is None and built.ok
-    later = pevents.build_record(old | {"format": {"v": 2, "pages": {"total": 3, "main": 2, "new": 1}, "names": "omit"}})
-    assert later is not None and later.format == LayoutFacts(v=2, pages=LayoutPages(total=3, main=2))
+    later = pevents.build_record(old | {"format": {"v": 2, "pages": {"total": 3, "main": 2, "new": 1}, "names": "omit", "other": 1}})
+    assert later is not None and later.format == LayoutFacts(v=2, pages=LayoutPages(total=3, main=2), names="omit")
 
 
 def test_a_venue_without_a_limit_or_without_a_profile_has_no_limit(sheet: Callable[..., Sheet]) -> None:

@@ -11,6 +11,7 @@
  */
 
 import type {
+  AcceptPaperFormatRequest,
   AcceptReviewRequest,
   AddPaperTemplateRequest,
   AddPointRequest,
@@ -714,6 +715,9 @@ export function createClient(options: ClientOptions = {}) {
     /** Venue, template and page limit of a paper; only these lines of paper.toml change. */
     setPaperFormat: (id: WorkspaceId, pid: string, body: PaperFormatRequest) =>
       request<PaperDetail>('PUT', `${ws(id)}/papers/${seg(pid)}/format`, { body }),
+    /** The user accepts an open gate about the author names, with a reason. */
+    acceptPaperFormat: (id: WorkspaceId, pid: string, body: AcceptPaperFormatRequest) =>
+      request<PaperDetail>('POST', `${ws(id)}/papers/${seg(pid)}/format/accept`, { body }),
     /** A user status action (confirm the outline, mark ready to submit, reopen, cancel, resume, archive, restore). */
     markPaper: (id: WorkspaceId, pid: string, body: MarkPaperRequest) =>
       request<PaperDetail>('POST', `${ws(id)}/papers/${seg(pid)}/mark`, { body }),
