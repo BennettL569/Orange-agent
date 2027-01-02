@@ -45,6 +45,7 @@ from orange_cli.commands import (
     results,
     selfcmd,
     settings,
+    templates,
     venues,
     workspace,
 )
@@ -246,6 +247,7 @@ app.command("answer", cls=LocalizedCommand)(research.answer_cmd)
 app.add_typer(chat.chat_app, name="chat")
 app.add_typer(venues.venue_app, name="venue")
 app.add_typer(papers.paper_app, name="paper")
+app.add_typer(templates.template_app, name="template")
 app.add_typer(references.ref_app, name="ref")
 app.command("lint-numbers", cls=LocalizedCommand)(papers.lint_numbers_cmd)
 # --- settings ----------------------------------------------------------------------------------

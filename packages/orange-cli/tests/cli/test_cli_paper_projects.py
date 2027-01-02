@@ -428,9 +428,14 @@ def test_the_pages_and_the_limit_in_words(server: FakeServer, lang: str) -> None
     text = output(verdict="within", state="passed", own_limit=True, limit=12, profile_limit=9, counts="with_references", counted=12)
     assert ("Main text and references: 12 pages. Your limit: 12." if en else "正文和参考文献共 12 页，你设定的上限是 12 页。") in text
     assert ("set by you for this paper; the ICLR profile says 9." if en else "你为这篇论文设定；ICLR 画像为 9 页。") in text
-    text = output(verdict="template_not_linked", template_name="Ours", template_layer="user")
+    text = output(verdict="template_not_linked", template="ours", template_name="Ours", template_layer="user")
     assert ("the template “Ours” is not marked as the format of ICLR" if en else "模板“Ours”还没有标为 ICLR 的格式") in text
-    assert 'venues = ["venue/iclr"]' in text
+    assert "orange template update ours --venue venue/iclr" in text
+    assert 'venues = ["venue/iclr"]' in output(verdict="template_not_linked", template="ours", template_name="Ours", template_layer="project")
+    # what the template asks for and Orange leaves empty, and a page head without room for the title
+    text = output(open_places=[{"code": "after_first_heading", "items": ["checklist.tex"]}], issues=[{"code": "title_suppressed", "kind": "page", "page": 2}])
+    assert ("The sample also has: checklist.tex." if en else "样稿里还有：checklist.tex") in text
+    assert "“Title Suppressed Due to Excessive Length”" in text
     text = output(verdict="counts_unknown", counts=None)
     assert ("Main text: 11 pages, 14 with everything; the limit is 9." if en else "正文 11 页，全部共 14 页，上限 9 页。") in text
 
@@ -455,6 +460,13 @@ def test_format_shows_and_changes_the_settings(server: FakeServer, lang: str) ->
     assert t("cli.paper.format.saved", lang, id="W0001") in result.output
     run_cli(["paper", "format", "W0001", "--page-limit", "none", "--template", "none"])
     assert body(put) == {"page_limit": None, "template": None, "toml_sha256": "a" * 64}
+    server.json("GET", server.wpath("/papers/W0001"), {**paper, "toml": {"format": {"short_title": "Graphs"}}})
+    assert "Graphs" in run_cli(["paper", "format", "W0001", "--lang", lang], env={"COLUMNS": "200"}).output
+    run_cli(["paper", "format", "W0001", "--short-title", "On graphs"])
+    assert body(put) == {"short_title": "On graphs", "toml_sha256": "a" * 64}
+    run_cli(["paper", "format", "W0001", "--short-title", "none"])
+    assert body(put) == {"short_title": None, "toml_sha256": "a" * 64}
+    server.json("GET", server.wpath("/papers/W0001"), paper)
     alone = run_cli(["paper", "format", "W0001", "--counts", "all", "--lang", lang], env={"COLUMNS": "200"})
     assert alone.exit_code == 2 and t("errors.cli.paper.format.counts_alone", lang) in alone.output
     for bad in ("0", "1001", "ten", "-3"):

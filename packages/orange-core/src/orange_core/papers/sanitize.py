@@ -63,7 +63,9 @@ checked file: the build uses those texts, never a second read (no time-of-check 
 **Template mode** (template ``main.tex``, ``.sty``, ``.cls``) is a lint, not a barrier: templates are
 code the user installs. It refuses shell escape (``\\write18``), Lua, ``\\openin`` / ``\\read``, PDF file
 inclusion primitives and unsafe paths in ``\\input`` / ``\\include`` / ``\\includegraphics`` /
-``\\InputIfFileExists`` / ``\\IfFileExists`` / ``\\graphicspath``.
+``\\InputIfFileExists`` / ``\\IfFileExists`` / ``\\graphicspath``. ``\\special`` is allowed there (the official
+IEEE class has it): pdfTeX reads no file for one, and for XeTeX :func:`~orange_core.papers.recorder.check_xdv`
+refuses every special that does.
 """
 
 from __future__ import annotations
@@ -243,7 +245,6 @@ TEMPLATE_FORBIDDEN: frozenset[str] = frozenset(
     {
         "ShellEscape", "DelayedShellEscape", "directlua", "latelua", "luaexec", "luadirect", "openin",
         "read", "readline", "pdffiledump", "pdfmdfivesum", "XeTeXpicfile", "XeTeXpdffile", "pdfximage",
-        "special",
     }
 )  # fmt: skip
 _TEMPLATE_PATH_COMMANDS = frozenset(

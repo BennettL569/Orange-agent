@@ -1536,7 +1536,11 @@ export interface paths {
         /** Paper Templates */
         get: operations["paper_templates_api_workspaces__ws__papers_templates_get"];
         put?: never;
-        post?: never;
+        /**
+         * Add Paper Template
+         * @description Add an official template and try it (see the module docstring).
+         */
+        post: operations["add_paper_template_api_workspaces__ws__papers_templates_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1550,14 +1554,53 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** Paper Template */
+        get: operations["paper_template_api_workspaces__ws__papers_templates__tid__get"];
+        put?: never;
+        post?: never;
+        /** Remove Paper Template */
+        delete: operations["remove_paper_template_api_workspaces__ws__papers_templates__tid__delete"];
+        options?: never;
+        head?: never;
+        /** Paper Template Venues */
+        patch: operations["paper_template_venues_api_workspaces__ws__papers_templates__tid__patch"];
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/papers:templates/{tid}/trial": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
         get?: never;
+        put?: never;
+        /** Try Paper Template */
+        post: operations["try_paper_template_api_workspaces__ws__papers_templates__tid__trial_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/papers:templates/{tid}/sample": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Paper Template Sample
+         * @description The PDF of the last trial that TeX finished.
+         */
+        get: operations["paper_template_sample_api_workspaces__ws__papers_templates__tid__sample_get"];
         put?: never;
         post?: never;
         delete?: never;
         options?: never;
         head?: never;
-        /** Paper Template Venues */
-        patch: operations["paper_template_venues_api_workspaces__ws__papers_templates__tid__patch"];
+        patch?: never;
         trace?: never;
     };
     "/api/workspaces/{ws}/papers/{pid}": {
@@ -3692,6 +3735,44 @@ export interface components {
              */
             overwrite?: boolean;
         };
+        /** AddTemplateRequest */
+        AddTemplateRequest: {
+            /**
+             * Name
+             * @description Of the zip file or the folder
+             */
+            name: string;
+            /**
+             * Content Base64
+             * @description The zip (at most 10 MB)
+             */
+            content_base64?: string | null;
+            /**
+             * Files
+             * @description The files of a folder
+             */
+            files?: components["schemas"]["TemplateFile"][] | null;
+            /**
+             * Venue
+             * @description Whose official template it is
+             */
+            venue?: string | null;
+            /**
+             * Title
+             * @description Name of the template, with the year
+             */
+            title?: string | null;
+            /**
+             * Sample
+             * @description Path of the sample paper to use
+             */
+            sample?: string | null;
+            /**
+             * Replace
+             * @default false
+             */
+            replace?: boolean;
+        };
         /** AnswerRequest */
         AnswerRequest: {
             /**
@@ -5060,6 +5141,11 @@ export interface components {
             /** Page Limit Counts */
             page_limit_counts?: ("main_text" | "with_references" | "all") | null;
             /**
+             * Short Title
+             * @description For the page head, where the template has one
+             */
+            short_title?: string | null;
+            /**
              * Toml Sha256
              * @description Of the paper.toml the client saw (stale → 409)
              */
@@ -6266,6 +6352,19 @@ export interface components {
              * @default 0
              */
             unsure?: number;
+        };
+        /** TemplateFile */
+        TemplateFile: {
+            /**
+             * Path
+             * @description From the chosen folder, with /
+             */
+            path: string;
+            /**
+             * Content Base64
+             * @description null: a file that is only named
+             */
+            content_base64: string | null;
         };
         /** TemplateVenuesRequest */
         TemplateVenuesRequest: {
@@ -9923,6 +10022,114 @@ export interface operations {
             };
         };
     };
+    add_paper_template_api_workspaces__ws__papers_templates_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddTemplateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    paper_template_api_workspaces__ws__papers_templates__tid__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_paper_template_api_workspaces__ws__papers_templates__tid__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     paper_template_venues_api_workspaces__ws__papers_templates__tid__patch: {
         parameters: {
             query?: never;
@@ -9949,6 +10156,74 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    try_paper_template_api_workspaces__ws__papers_templates__tid__trial_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    paper_template_sample_api_workspaces__ws__papers_templates__tid__sample_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

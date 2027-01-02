@@ -316,6 +316,18 @@
           ],
           "default": null,
           "title": "Page Limit Counts"
+        },
+        "short_title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Short Title"
         }
       },
       "title": "PaperFormatSettingsData",

@@ -12,6 +12,7 @@
 
 import type {
   AcceptReviewRequest,
+  AddPaperTemplateRequest,
   AddPointRequest,
   AddReferenceRequest,
   AddReferenceResult,
@@ -129,6 +130,7 @@ import type {
   PaperSection,
   PaperSectionSource,
   PaperTemplate,
+  PaperTemplateDetail,
   PaperValuesView,
   PaperWordResult,
   PlanPage,
@@ -695,6 +697,20 @@ export function createClient(options: ClientOptions = {}) {
     /** Say of which venues a template of the user's own folder is the official one. */
     setTemplateVenues: (id: WorkspaceId, template: string, venues: string[]) =>
       request<PaperTemplate>('PATCH', `${ws(id)}/papers:templates/${seg(template)}`, { body: { venues } }),
+    /** Add a template as its publisher offers it, and build its sample (takes some seconds). */
+    addPaperTemplate: (id: WorkspaceId, body: AddPaperTemplateRequest) =>
+      request<PaperTemplateDetail>('POST', `${ws(id)}/papers:templates`, { body }),
+    /** A template and what Orange found in it. */
+    getPaperTemplate: (id: WorkspaceId, template: string) =>
+      request<PaperTemplateDetail>('GET', `${ws(id)}/papers:templates/${seg(template)}`),
+    /** Build the sample of one of the user's own templates again. */
+    tryPaperTemplate: (id: WorkspaceId, template: string) =>
+      request<PaperTemplateDetail>('POST', `${ws(id)}/papers:templates/${seg(template)}/trial`),
+    /** Delete one of the user's own templates; the papers of this project that used it. */
+    deletePaperTemplate: (id: WorkspaceId, template: string) =>
+      request<{ papers: string[] }>('DELETE', `${ws(id)}/papers:templates/${seg(template)}`),
+    /** URL of the sample PDF (same origin, inline). */
+    paperTemplateSampleUrl: (id: WorkspaceId, template: string) => buildUrl(baseUrl, `${ws(id)}/papers:templates/${seg(template)}/sample`, {}),
     /** Venue, template and page limit of a paper; only these lines of paper.toml change. */
     setPaperFormat: (id: WorkspaceId, pid: string, body: PaperFormatRequest) =>
       request<PaperDetail>('PUT', `${ws(id)}/papers/${seg(pid)}/format`, { body }),

@@ -194,6 +194,10 @@ const CALLS: Record<string, (c: OrangeClient) => Promise<unknown>> = {
   buildPaper: (c) => c.buildPaper('w1', 'W0001'),
   listPaperTemplates: (c) => c.listPaperTemplates('w1', { venue: 'venue/iclr', language: 'en' }),
   setTemplateVenues: (c) => c.setTemplateVenues('w1', 'my-conf', ['venue/iclr']),
+  addPaperTemplate: (c) => c.addPaperTemplate('w1', { name: 'conf-2027.zip', content_base64: 'UEsDBA==', venue: 'venue/iclr' }),
+  getPaperTemplate: (c) => c.getPaperTemplate('w1', 'conf-2027'),
+  tryPaperTemplate: (c) => c.tryPaperTemplate('w1', 'conf-2027'),
+  deletePaperTemplate: (c) => c.deletePaperTemplate('w1', 'conf-2027'),
   setPaperFormat: (c) => c.setPaperFormat('w1', 'W0001', { page_limit: 10, page_limit_counts: 'all', toml_sha256: 'a'.repeat(64) }),
   exportPaperWord: (c) => c.exportPaperWord('w1', 'W0001'),
   getPaperWordReport: (c) => c.getPaperWordReport('w1', 'W0001'),
@@ -251,7 +255,7 @@ describe('client endpoints vs openapi.json', () => {
       .filter(
         ([name, v]) =>
           typeof v === 'function' &&
-          !['request', 'chatUrl', 'packDownloadUrl', 'paperPdfUrl', 'paperWordUrl', 'figurePreviewUrl', 'reproDownloadUrl', 'planSheetUrl'].includes(name),
+          !['request', 'chatUrl', 'packDownloadUrl', 'paperPdfUrl', 'paperWordUrl', 'paperTemplateSampleUrl', 'figurePreviewUrl', 'reproDownloadUrl', 'planSheetUrl'].includes(name),
       )
       .map(([name]) => name)
       .sort();
@@ -270,6 +274,7 @@ describe('client endpoints vs openapi.json', () => {
     // writing-package and PDF downloads are plain links
     expect(findOperation('GET', client.packDownloadUrl('w1', 'writing-pack-P0001-20261128-120000.zip'))).not.toBeNull();
     expect(findOperation('GET', client.paperPdfUrl('w1', 'W0001'))).not.toBeNull();
+    expect(findOperation('GET', client.paperTemplateSampleUrl('w1', 'conf-2027'))).not.toBeNull();
     expect(findOperation('GET', client.paperWordUrl('w1', 'W0001'))).not.toBeNull();
     expect(findOperation('GET', client.planSheetUrl('w1', 'P0001', { locale: 'en' }))).not.toBeNull();
     // figure previews and reproduction-package downloads are plain links / images

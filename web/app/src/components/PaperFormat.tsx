@@ -3,8 +3,9 @@ import { Link } from 'react-router';
 import type { PaperDetail } from '@orange/sdk';
 import { useT } from '../i18n/useT';
 import { useReadOnly } from '../api/useReadOnly';
-import { formatIssueText, formatSentence, where } from '../lib/paperText';
+import { formatIssueText, formatSentence, noteText, where } from '../lib/paperText';
 import { PaperFormatDialog } from './PaperFormatDialog';
+import { AddTemplateDialog } from './PaperTemplates';
 import { Section, TONE_CLASSES } from './ui';
 
 const SHOWN = 5;
@@ -18,14 +19,14 @@ export function PaperFormat({ ws, paper, canChange }: { ws: string; paper: Paper
   const { t } = tr;
   const { readOnly, hint } = useReadOnly(ws);
   const [all, setAll] = useState(false);
-  const [dialog, setDialog] = useState<'change' | 'link' | null>(null);
+  const [dialog, setDialog] = useState<'change' | 'link' | 'add' | null>(null);
   const format = paper.format;
   const { pages, issues = [], unchecked = [], more = 0 } = format ?? {};
   const shown = all ? issues : issues.slice(0, SHOWN);
   const venue = format?.venue?.name ?? '';
   // without a readable paper.toml there is nothing to change safely
   const disabled = readOnly || !canChange || Boolean(paper.toml_error);
-  const open = (what: 'change' | 'link', text: string) => (
+  const open = (what: 'change' | 'link' | 'add', text: string) => (
     <button type="button" className="btn btn-sm" disabled={disabled} title={readOnly ? hint : undefined} onClick={() => setDialog(what)}>
       {text}
     </button>
@@ -64,6 +65,7 @@ export function PaperFormat({ ws, paper, canChange }: { ws: string; paper: Paper
           {format?.verdict === 'no_venue' && open('change', t('web.paper.format.choose_venue'))}
           {format?.verdict === 'no_limit' && open('change', t('web.paper.format.set_limit'))}
           {open('change', t('web.paper.format.change'))}
+          {format?.venue && ['general_template', 'template_missing'].includes(format.verdict) && open('add', t('web.paper.format.add_template', { venue }))}
           {format?.verdict === 'counts_unknown' && format.venue && (
             <Link to={`/w/${encodeURIComponent(ws)}/venues/${format.venue.id}`}>{t('web.paper.format.say_in_profile')}</Link>
           )}
@@ -73,6 +75,11 @@ export function PaperFormat({ ws, paper, canChange }: { ws: string; paper: Paper
             </a>
           )}
         </div>
+        {(format?.open_places ?? []).map((note) => (
+          <p key={note.code} className={`break-words rounded border px-2 py-1 text-xs ${TONE_CLASSES.warning}`}>
+            {noteText(tr, note)}
+          </p>
+        ))}
         {pages && (
           <>
             {shown.length > 0 && (
@@ -80,6 +87,7 @@ export function PaperFormat({ ws, paper, canChange }: { ws: string; paper: Paper
                 {shown.map((i, n) => (
                   <li key={n} className={`min-w-0 break-words rounded border px-2 py-1 ${TONE_CLASSES.warning}`}>
                     {formatIssueText(tr, i)}
+                    {i.code === 'title_suppressed' && <span className="ml-2">{open('change', t('web.paper.format.short_title_set'))}</span>}
                     {i.file && <span className="block font-mono opacity-80">{where(i)}</span>}
                     {i.kind === 'reference' && i.key && (
                       <Link to={`/w/${encodeURIComponent(ws)}/references`} className="block">
@@ -108,7 +116,8 @@ export function PaperFormat({ ws, paper, canChange }: { ws: string; paper: Paper
           </>
         )}
       </div>
-      {dialog && <PaperFormatDialog ws={ws} paper={paper} link={dialog === 'link'} onClose={() => setDialog(null)} />}
+      {dialog === 'add' && <AddTemplateDialog ws={ws} venue={format?.venue?.id} paper={paper} onClose={() => setDialog(null)} />}
+      {dialog && dialog !== 'add' && <PaperFormatDialog ws={ws} paper={paper} link={dialog === 'link'} onClose={() => setDialog(null)} />}
     </Section>
   );
 }

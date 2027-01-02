@@ -6,6 +6,7 @@ import { useReadOnly } from '../api/useReadOnly';
 import { PaperStatusBadge } from '../components/domain';
 import { ExternalReviewDialog } from '../components/ExternalReviewDialog';
 import { NewPaperDialog } from '../components/NewPaperDialog';
+import { PaperTemplatesDialog } from '../components/PaperTemplates';
 import { Badge, EmptyState, ErrorState, Loading, NotCurrentNotice, PageHeader, isPassingError } from '../components/ui';
 import { useVenueName } from '../components/venueNames';
 import { useT } from '../i18n/useT';
@@ -18,6 +19,7 @@ export function PapersPage() {
   const [all, setAll] = useState(false);
   const [creating, setCreating] = useState(false);
   const [external, setExternal] = useState(false);
+  const [templates, setTemplates] = useState(false);
   const papers = usePapers(ws, all);
   const { readOnly, hint } = useReadOnly(ws);
   usePageTitle(t('web.papers.title'), ws);
@@ -35,6 +37,9 @@ export function PapersPage() {
               <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />
               {t('web.papers.show_archived')}
             </label>
+            <button type="button" className="btn" onClick={() => setTemplates(true)}>
+              {t('web.templates.open')}
+            </button>
             <button type="button" className="btn" onClick={() => setExternal(true)} disabled={readOnly} title={readOnly ? hint : undefined}>
               {t('web.paper.external.button')}
             </button>
@@ -56,6 +61,7 @@ export function PapersPage() {
       )}
       <p className="muted mt-4 text-xs">{t('web.papers.how')}</p>
       {creating && <NewPaperDialog ws={ws} points={[]} onClose={() => setCreating(false)} />}
+      {templates && <PaperTemplatesDialog ws={ws} onClose={() => setTemplates(false)} />}
       {external && <ExternalReviewDialog ws={ws} onClose={() => setExternal(false)} />}
     </>
   );

@@ -40,9 +40,19 @@ __all__ = [
     "ReviewNotFound",
     "ReviewNothingToAccept",
     "SectionInvalid",
+    "TemplateBusy",
+    "TemplateChooseSample",
+    "TemplateClassMissing",
+    "TemplateExists",
+    "TemplateFileType",
     "TemplateInvalid",
     "TemplateLanguageMismatch",
+    "TemplateNoSample",
     "TemplateNotFound",
+    "TemplateNotReady",
+    "TemplateSampleUnusable",
+    "TemplateTooLarge",
+    "TemplateUnsafe",
     "TexEngineNotFound",
     "TomlNotEditable",
     "VenueProfileMissing",
@@ -144,6 +154,76 @@ class TemplateLanguageMismatch(ValidationFailed):
     ``languages``)."""
 
     code = "papers.template_language"
+
+
+class TemplateNotReady(ValidationFailed):
+    """The sample of an imported template does not build yet (``details``: ``template``, ``reason``: ``failed``, or
+    ``changed``: its files were changed after the last trial)."""
+
+    code = "papers.template_not_ready"
+
+
+# --- adding an official template (papers/templatestore.py)
+
+
+class TemplateBusy(ConflictError):
+    """Another Orange process is changing the user's template folder (``details``: ``file``: its lock)."""
+
+    code = "papers.template_busy"
+
+
+class TemplateFileType(ValidationFailed):
+    """Not a zip or a folder with a LaTeX template (``details``: ``file``, ``kind``: ``word``, ``word_old``, ``caj``,
+    ``archive``, ``damaged``, ``missing``, ``other``)."""
+
+    code = "papers.template_file_type"
+
+
+class TemplateUnsafe(ValidationFailed):
+    """A member of the archive could land outside its folder (``details``: ``member``, ``reason``: as
+    ``import.unsafe_member``)."""
+
+    code = "papers.template_unsafe"
+
+
+class TemplateTooLarge(ValidationFailed):
+    """``details``: ``kind`` (``members``, ``size``, ``file``), ``limit`` (a number, or megabytes), ``file``."""
+
+    code = "papers.template_too_large"
+
+
+class TemplateNoSample(ValidationFailed):
+    """No ``.tex`` file with ``\\documentclass`` and ``\\begin{document}``: Orange reads the sample paper."""
+
+    code = "papers.template_no_sample"
+
+
+class TemplateSampleUnusable(ValidationFailed):
+    """Orange can build none of the samples (``details``: ``file``, ``reason``: ``biblatex``, ``lualatex``, and
+    ``candidates`` as in :class:`TemplateChooseSample`)."""
+
+    code = "papers.template_sample_unusable"
+
+
+class TemplateChooseSample(ConflictError):
+    """The archive has several sample papers (``details.candidates``: ``[{file, class, bibliography, anonymous,
+    usable, reason}]``, the proposed one first): ask again with one of them."""
+
+    code = "papers.template_choose_sample"
+
+
+class TemplateExists(ConflictError):
+    """A template of that id is there (``details``: ``template``, ``layer``, ``papers``: those of this project that
+    use it). Only one in the user's own folder can be replaced."""
+
+    code = "papers.template_exists"
+
+
+class TemplateClassMissing(ValidationFailed):
+    """The document class is neither among the files nor in TeX Live (``details``: ``class``, ``reason``: ``missing``,
+    ``installer``: only its ``.dtx`` / ``.ins`` is there, ``name``: the name of its file cannot be used)."""
+
+    code = "papers.template_class_missing"
 
 
 class TomlNotEditable(ValidationFailed):

@@ -20,7 +20,7 @@ from functools import partial
 from operator import attrgetter
 
 from orange_core.i18n import t
-from orange_core.papers.build import MAIN_FILE, BuildIssue, Prepared, render_main
+from orange_core.papers.build import MAIN_FILE, BuildIssue, Prepared, bib_print, render_main
 from orange_core.papers.cite import convert_citations, find_citations
 from orange_core.papers.texscan import _RANGE_REF_COMMANDS, _SINGLE_REF_COMMANDS, read_group, skip_space
 from orange_core.papers.wordlook import (
@@ -1492,13 +1492,12 @@ def flatten(prepared: Prepared, *, marked: bool = False) -> WordSource:
     cited = bool(prepared.cite.bib_keys)
     main = render_main(
         WORD_TEMPLATE, paper_id=prepared.paper_id, toml=prepared.toml, template_id=prepared.template.id,
-        bib=prepared.bib, has_citations=cited, disclosure=prepared.disclosure,
+        bib=prepared.bib if prepared.bib.package != "class" else prepared.bib.model_copy(update={"package": "natbib"}), has_citations=cited, disclosure=prepared.disclosure,
         present=[rel for rel in prepared.sources if rel.startswith("sections/")], pdf_id_seed=prepared.sources_sha256,
     )  # fmt: skip
     if cited:
-        bibliography = "\\printbibliography\n" if prepared.bib.package == "biblatex" else f"\\bibliographystyle{{{prepared.bib.style}}}\n\\bibliography{{library}}\n"
         refs = "\\section*{" + t("papers.word.references", prepared.toml.paper_language) + "}\n\\hypertarget{orange-refs}{}\n"
-        main = main.replace(bibliography, refs)
+        main = main.replace(bib_print(prepared.bib), refs)
     store = Store()
     source = normalised(main, None, store)
     _join_inputs(prepared, source, ())

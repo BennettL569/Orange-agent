@@ -294,7 +294,7 @@ export interface LayoutFacts {
 
 /** One thing of the last build to look at. It names the thing by kind, number and place and holds no word of the paper: clients read caption and first words from the source when they show it. */
 export interface LayoutIssue {
-  /** ``too_wide``, ``too_tall``, ``font_not_embedded``, ``font_type3``, ``low_resolution``, ``small_text``. */
+  /** ``too_wide``, ``too_tall``, ``font_not_embedded``, ``font_type3``, ``low_resolution``, ``small_text``, ``title_suppressed`` (the class prints a sentence of its own instead of a long title in the page head). */
   code: string;
   /** ``figure``, ``table``, ``algorithm``, ``formula``, ``paragraph``, ``reference``, ``title``, ``statement`` (on the use of AI), ``page``, ``picture`` (a file that several places show, or one of several files) or ``document``. */
   kind: string;
@@ -352,6 +352,7 @@ export interface PaperDisclosureData {
 export interface PaperFormatSettingsData {
   page_limit?: number | null;
   page_limit_counts?: string | null;
+  short_title?: string | null;
   [key: string]: unknown;
 }
 

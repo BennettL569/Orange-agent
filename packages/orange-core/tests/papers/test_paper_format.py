@@ -483,7 +483,7 @@ def _link(style: Path) -> None:
         (_gone, "own.sty is listed in its template.toml, but is not there", "列出的 own.sty 不存在"),
         (_link, "a link to another place", "指向别处的链接"),
         (lambda f: f.write_bytes(b"% J\xf6rg\n"), "own.sty, line 1: the file is not UTF-8 text", "own.sty 第 1 行：文件不是 UTF-8 文本"),
-        (lambda f: f.write_text("%\n\\special{x}\n"), "own.sty, line 2: \\special is not allowed", "模板里不允许使用 \\special"),
+        (lambda f: f.write_text("%\n\\openin5=x\n"), "own.sty, line 2: \\openin is not allowed", "模板里不允许使用 \\openin"),
         (lambda f: (f.parent / "main.tex").unlink(), "main.tex is missing or cannot be read", "main.tex 不存在或无法读取"),
         (lambda f: (f.parent / "main.tex").write_text("x"), "its main file lacks @@ORANGE_HEADER@@", "主文件里缺少 @@ORANGE_HEADER@@"),
         (lambda f: (f.parent / "template.toml").write_text("id = "), "its template.toml cannot be read", "template.toml 无法读取"),
@@ -712,17 +712,13 @@ def test_the_reports_of_the_jobs_say_what_fails_in_the_format(gate: dict[str, An
             assert line.startswith("- ") and "{" not in line
 
 
-
-
-@pytest.mark.parametrize(("broken", "asked"), [("own.cls", 0), ("papers/W0001/main.tex", 0), (None, 1)])
-async def test_no_model_is_asked_to_repair_a_template(broken: str | None, asked: int) -> None:
+async def ask_the_fixer(errors: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What the writing job asks a model after a build with these errors (the values of each prompt)."""
     from types import SimpleNamespace
 
     from orange_core.papers import writing
 
-    calls: list[str] = []
-    section = {"stage": "compile", "code": "undefined_command", "file": "papers/W0001/sections/method.tex", "line": 1}
-    errors = [section, *([section | {"file": broken}] if broken else [])]
+    asked: list[dict[str, Any]] = []
     settings = {"dir": "papers/W0001", "sections": [["method", "Method"]], "template_files": ["main.tex", "own.cls"]}
 
     async def nothing(*_a: Any, **_k: Any) -> None: ...
@@ -730,8 +726,8 @@ async def test_no_model_is_asked_to_repair_a_template(broken: str | None, asked:
     async def step(name: str, *_a: Any, **_k: Any) -> Any:
         return {"ok": False, "errors": errors} if name.endswith(":build") else {"sections/method.tex": "x", "blocked": "test"}
 
-    async def llm(name: str, *_a: Any, **_k: Any) -> dict[str, Any]:
-        calls.append(name)
+    async def llm(_name: str, _role: str, _prompt: str, values: dict[str, Any], *_a: Any, **_k: Any) -> dict[str, Any]:
+        asked.append(values)
         return {"error": {"code": "test"}}
 
     acc = SimpleNamespace(settings=settings, fix_round=0, builds=[], fixes=[])
@@ -743,4 +739,11 @@ async def test_no_model_is_asked_to_repair_a_template(broken: str | None, asked:
         patch.setattr(writing, "_evidence_block", lambda _e: "")
         patch.setattr(writing, "_references_block", lambda _e: "")
         await writing._build_phase(run, {})
-    assert len(calls) == asked and len(acc.builds) == 1
+    assert len(acc.builds) == 1
+    return asked
+
+
+@pytest.mark.parametrize(("broken", "asked"), [("own.cls", 0), ("papers/W0001/main.tex", 0), (None, 1)])
+async def test_no_model_is_asked_to_repair_a_template(broken: str | None, asked: int) -> None:
+    section = {"stage": "compile", "code": "undefined_command", "file": "papers/W0001/sections/method.tex", "line": 1}
+    assert len(await ask_the_fixer([section, *([section | {"file": broken}] if broken else [])])) == asked

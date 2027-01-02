@@ -6,6 +6,7 @@ import type {
   ProfileLayer,
   EvidenceRequest,
   AcceptReviewRequest,
+  AddPaperTemplateRequest,
   AddPointRequest,
   PdfUpload,
   AddProviderRequest,
@@ -43,6 +44,7 @@ import type {
   OutlineActionRequest,
   PackRequest,
   PaperFormatRequest,
+  PaperTemplateDetail,
   PlanPage,
   PointAction,
   PointActionRequest,
@@ -588,6 +590,36 @@ export const usePaperTemplates = (ws: WorkspaceId, venue: string, language: stri
     queryKey: [...qk.papers(ws), 'templates', venue, language] as const,
     queryFn: () => client.listPaperTemplates(ws, { venue: venue || undefined, language }),
   });
+};
+
+/** A template with the report about it (`null`: none is shown). */
+export const usePaperTemplate = (ws: WorkspaceId, template: string | null) => {
+  const client = useClient();
+  return useQuery({
+    queryKey: [...qk.papers(ws), 'template', template] as const,
+    queryFn: () => client.getPaperTemplate(ws, template!),
+    enabled: template !== null,
+  });
+};
+
+/** Add, try again or delete one of the user's own templates: there is no event, so what shows them is asked for again. */
+export const useChangeTemplates = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  const settled = usePaperSettled(ws);
+  const show = (found: PaperTemplateDetail) => qc.setQueryData([...qk.papers(ws), 'template', found.template.id], found);
+  const add = useMutation({
+    mutationFn: (body: AddPaperTemplateRequest) => client.addPaperTemplate(ws, body),
+    onSuccess: show,
+    onSettled: () => settled(),
+  });
+  const tryAgain = useMutation({
+    mutationFn: (template: string) => client.tryPaperTemplate(ws, template),
+    onSuccess: show,
+    onSettled: () => settled(),
+  });
+  const remove = useMutation({ mutationFn: (template: string) => client.deletePaperTemplate(ws, template), onSettled: () => settled() });
+  return { add, tryAgain, remove };
 };
 
 /** What the format dialog saves: the changed settings of the paper, and whose official template one is. */

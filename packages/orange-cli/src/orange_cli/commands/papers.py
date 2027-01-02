@@ -25,7 +25,7 @@ from orange_cli.sdk import OrangeApiError
 from orange_cli.state import AppState as CliState
 from orange_cli.state import LocalizedCommand, LocalizedGroup, cli_command, get_state, label, msg
 
-__all__ = ["lint_numbers_cmd", "paper_app", "warning_message"]
+__all__ = ["issue_text", "joined", "lint_numbers_cmd", "note_text", "paper_app", "warning_message"]
 
 paper_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
 
@@ -162,7 +162,7 @@ def _table(*columns: tuple[str, dict[str, Any]]) -> Table:
     return table
 
 
-def _issue_text(item: dict[str, Any]) -> str:
+def issue_text(item: dict[str, Any]) -> str:
     """Localized text of a build / gate issue (``papers.<group>.<code>``)."""
     code = render.s(item.get("code"))
     args = {
@@ -184,6 +184,18 @@ def _issue_text(item: dict[str, Any]) -> str:
     if stage == "word":
         return label(f"papers.word.{code}", args["message"] or code, **args)
     return label(f"papers.build.{code}", args["message"] or code, **args)
+
+
+def joined(items: list[Any], more: int = 0) -> str:
+    """Names in a sentence; ``more``: how many are not listed."""
+    text = msg("points.view.list_separator").join(render.s(i) for i in items)
+    return msg("papers.template.and_more", items=text, count=more) if more > 0 else text
+
+
+def note_text(note: dict[str, Any]) -> str:
+    """One thing to look at in an official template (``papers.template.note.<code>``)."""
+    items = [i for i in note.get("items") or [] if i]
+    return label(f"papers.template.note.{note.get('code')}", render.s(note.get("code")), items=joined(items[:8], len(items) - 8))
 
 
 def _gate_detail(gate: dict[str, Any], name: str) -> str:
@@ -541,7 +553,7 @@ def paper_cite_check(
 def _print_issues(state: CliState, issues: list[dict[str, Any]], style: str, limit: int = 30) -> None:
     for item in issues[:limit]:
         where = _where(item)
-        state.text((f"{where}: " if where else "") + _issue_text(item), style=style)
+        state.text((f"{where}: " if where else "") + issue_text(item), style=style)
     if len(issues) > limit:
         state.text(msg("cli.paper.more", count=len(issues) - limit), style="dim")
 
@@ -579,9 +591,11 @@ def _print_format(state: CliState, view: Any) -> None:
             msg("papers.format.own_limit", limit=view.get("limit") or 0, venue=render.s(venue.get("name")), profile=profile)
         )
     if view.get("verdict") == "template_not_linked" and view.get("template_layer"):  # it is there
-        state.text(
-            msg("papers.format.link_by_hand", venue=render.s(venue.get("name")), id=render.s(venue.get("id"))), style="dim"
-        )
+        by_hand = "papers.format.link_by_hand" if view["template_layer"] != "user" else "cli.paper.format.link"
+        args = {"venue": render.s(venue.get("name")), "id": render.s(venue.get("id")), "template": render.s(view.get("template"))}
+        state.text(msg(by_hand, **args), style="dim")
+    for note in view.get("open_places") or []:
+        state.text("· " + note_text(note), style="yellow")
     if "issues" not in view:
         return
     if main:
@@ -631,6 +645,7 @@ def paper_format(
     template: Annotated[str | None, typer.Option("--template")] = None,
     page_limit: Annotated[str | None, typer.Option("--page-limit")] = None,
     counts: Annotated[PageCounts | None, typer.Option("--counts")] = None,
+    short_title: Annotated[str | None, typer.Option("--short-title")] = None,
 ) -> None:
     from orange_cli.state import CliError
 
@@ -650,6 +665,8 @@ def paper_format(
         changes["page_limit_counts"] = counts.value
     if template is not None:
         changes["template"] = given(template)
+    if short_title is not None:
+        changes["short_title"] = given(short_title)
     data = state.ws_call(client.get_paper, pid)
     own = isinstance(data.get("page_limit"), dict) and data["page_limit"].get("own")
     if counts is not None and not changes.get("page_limit", own) and not data.get("toml_error"):
@@ -673,6 +690,7 @@ def paper_format(
                     (msg("cli.paper.col.venue"), render.s(data.get("venue") or "—")),
                     (msg("cli.paper.field.template"), render.s(data.get("template") or "—")),
                     *([] if broken else [(msg("cli.paper.format.limit"), _limit_text(data))]),
+                    *([(msg("cli.paper.format.short_title"), short)] if (short := _short_title(data)) else []),
                 ]
             )
         )
@@ -685,6 +703,12 @@ def paper_format(
             _print_format(state, view)
 
     state.result(data, show)
+
+
+def _short_title(data: dict[str, Any]) -> str:
+    settings = (data.get("toml") or {}).get("format") if isinstance(data.get("toml"), dict) else None
+    text = (settings or {}).get("short_title")
+    return render.s(text) if text else ""
 
 
 def _limit_text(data: dict[str, Any]) -> str:

@@ -8,7 +8,22 @@ Paper projects (``orange_core.papers.PaperService``):
   paper; an author that names Orange or a language model → 422 ``papers.ai_author_forbidden``;
 * ``GET …/papers:templates?venue=&language=`` → ``{items: [template]}`` (project, user and built-in templates;
   ``venues``: whose official template it is; with ``venue``: ``official`` says whether it is one of this venue
-  for papers in ``language``, those first, the automatic choice at the top);
+  for papers in ``language``, those first, the automatic choice at the top; ``imported``; ``state``: ``ready |
+  failed | changed``, only a ready one can be used; ``open_places``: ``[{code, items}]``, what Orange leaves empty
+  in every paper; ``short_title``: it has a place for one; ``hides_user_template``);
+* ``POST …/papers:templates`` ``{name, content_base64 | files: [{path, content_base64: str | null}], venue?, title?,
+  sample?, replace?}`` → 201 ``{template, report}``: an official template as its publisher offers it, a zip or the
+  files of a folder (``null``: a file that is only named), added to the user's own folder and tried (some seconds of
+  TeX). Nothing of it is kept on an error: 409 ``papers.template_choose_sample`` (``details.candidates``: ask again
+  with ``sample``), 409 ``papers.template_exists`` (``details.papers``; ``replace`` only for one of the user's own),
+  422 ``papers.template_*``, 424 ``papers.tex_not_found``. A template whose sample does not build is kept and not
+  ``ready``. No path on this computer is taken;
+* ``GET …/papers:templates/{tid}`` → ``{template, report}``; ``report`` (``null`` for one made by hand): ``{imported_at,
+  source, sample, licence, supported, main, pdf, notes: [{code, items}], unused: [{why, count, files}], trial: {ok,
+  pages, columns, found, missing, errors, sample_text, …}}``; ``POST …/papers:templates/{tid}/trial`` → the same after
+  another build of the sample; ``GET …/papers:templates/{tid}/sample`` → its PDF, inline;
+  ``DELETE …/papers:templates/{tid}`` → ``{papers: [id]}``, those of this project that used it (one of the user's own
+  templates, else 404 ``papers.template_not_found``);
 * ``PATCH …/papers:templates/{tid}`` ``{venues: [id]}`` → the template: whose official template it is (only one
   in the user's own folder, else 404 ``papers.template_not_found``; a venue that is added needs a profile, else
   404 ``venues.not_found``);
@@ -16,13 +31,13 @@ Paper projects (``orange_core.papers.PaperService``):
   (``{pages, counts, own}``; ``own``: set for this paper, not by the venue's profile), ``files``, ``actions``
   and ``format``: what the last build looks like (``{verdict, state: passed | failed | not_compared, venue:
   {id, name, url}, limit, own_limit, profile_limit, counts, counted, template, template_name,
-  template_layer, text_within, uncounted: [section title], pages: {total, main, with_references, text_end, used,
+  template_layer, open_places, short_title, text_within, uncounted: [section title], pages: {total, main, with_references, text_end, used,
   columns}, issues: [{code, kind, number?, what?, file?, line?, …}], more, unchecked}``; ``null`` before the
   first build; without ``pages``, ``issues``, ``counted`` … when the last build has no such facts; when no build can
   use the template, also before the first one, ``verdict`` is ``template_missing | template_invalid |
-  template_language``, and ``problem`` (``{reason, file?, line?, …}``) or ``detail`` (the language) says why);
-* ``PUT …/papers/{pid}/format`` ``{venue?, template?, page_limit?, page_limit_counts?, toml_sha256?}`` → the
-  paper: changes only these lines of paper.toml (``null`` removes one, a missing key stays as it is).
+  template_language | template_not_ready``, and ``problem`` (``{reason, file?, line?, …}``) or ``detail`` (the language) says why);
+* ``PUT …/papers/{pid}/format`` ``{venue?, template?, page_limit?, page_limit_counts?, short_title?,
+  toml_sha256?}`` → the paper: changes only these lines of paper.toml (``null`` removes one, a missing key stays as it is).
   ``toml_sha256`` is the file the client saw (a changed one → 409 ``conflict``); a file that Orange cannot
   change safely → 422 ``papers.toml_not_editable`` with the line to write by hand;
 * ``POST …/papers/{pid}/values`` → regenerates ``orange-values.tex`` → ``{values, runs, excluded}``;
@@ -185,9 +200,20 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Body, Query
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response
-from orange_core.papers import MAX_POINTS, export_writing_pack, find_pack, packs_dir
+from orange_core.errors import ValidationFailed
+from orange_core.papers import MAX_POINTS, export_writing_pack, find_pack, packs_dir, templatestore
+from orange_core.papers import files as paper_files
 from orange_core.papers.engine import DEFAULT_TIMEOUT_S, MAX_TIMEOUT_S
-from orange_core.papers.templates import list_templates
+from orange_core.papers.errors import TemplateFileType, TemplateNotFound
+from orange_core.papers.templatefiles import (
+    MAX_MEMBERS,
+    MAX_UPLOAD_BYTES,
+    Source,
+    read_files,
+    read_zip,
+    too_big,
+)
+from orange_core.papers.templates import SAMPLE_PDF, Template, get_template
 from orange_core.shared_types import PageCount
 from pydantic import BaseModel, Field
 
@@ -327,13 +353,91 @@ def paper_templates(
     venue: Annotated[str | None, Query(max_length=128, description="Mark and list first its official ones")] = None,
     language: Annotated[str, Query(max_length=16)] = "en",
 ) -> dict[str, Any]:
-    locale = ow.workspace.config.locale.ui_locale
-    templates = list_templates(ow.workspace)
+    templates = ow.papers.templates(ow.workspace.config.locale.ui_locale)
     if not venue:
-        return items([t.as_json(locale) for t in templates])
+        return items(templates)
     official = [t.id for t in ow.papers.venue_templates(venue, language)]
-    templates.sort(key=lambda t: official.index(t.id) if t.id in official else len(official))
-    return items([{**t.as_json(locale), "official": t.id in official} for t in templates])
+    templates.sort(key=lambda t: official.index(t["id"]) if t["id"] in official else len(official))
+    return items([{**t, "official": t["id"] in official} for t in templates])
+
+
+def _with_report(ow: WorkspaceDep, template: Template) -> dict[str, Any]:
+    return {
+        "template": template.as_json(ow.workspace.config.locale.ui_locale),
+        "report": templatestore.describe(template),
+    }
+
+
+class TemplateFile(BaseModel):
+    path: str = Field(min_length=1, max_length=1024, description="From the chosen folder, with /")
+    content_base64: str | None = Field(description="null: a file that is only named")
+
+
+class AddTemplateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=255, description="Of the zip file or the folder")
+    content_base64: str | None = Field(default=None, description="The zip (at most 10 MB)")
+    files: list[TemplateFile] | None = Field(default=None, max_length=MAX_MEMBERS, description="The files of a folder")
+    venue: str | None = Field(default=None, max_length=128, description="Whose official template it is")
+    title: str | None = Field(default=None, max_length=80, description="Name of the template, with the year")
+    sample: str | None = Field(default=None, max_length=1024, description="Path of the sample paper to use")
+    replace: bool = False
+
+
+def _decoded(content: str, name: str) -> bytes:
+    try:
+        return decode_base64(content, TemplateFileType, name)
+    except TemplateFileType as exc:
+        raise TemplateFileType(exc.message, details={"file": name, "kind": "damaged"}) from exc
+
+
+def _template_source(body: AddTemplateRequest) -> Source:
+    """What the client sent, decoded. The sizes are checked here: nothing larger is a template."""
+    if (body.files is None) == (body.content_base64 is None):
+        raise ValidationFailed("give exactly one of content_base64 and files", details={"fields": ["content_base64", "files"]})
+    if body.files is not None:
+        files = [(f.path, None if f.content_base64 is None else _decoded(f.content_base64, f.path)) for f in body.files]
+        if sum(len(data or b"") for _, data in files) > MAX_UPLOAD_BYTES:
+            raise too_big(MAX_UPLOAD_BYTES)
+        return read_files(files, body.name)
+    data = _decoded(body.content_base64 or "", body.name)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise too_big(MAX_UPLOAD_BYTES)
+    return read_zip(data, body.name)
+
+
+@router.post("/workspaces/{ws}/papers:templates", status_code=201)
+def add_paper_template(ow: WorkspaceDep, body: Annotated[AddTemplateRequest, Body()]) -> dict[str, Any]:
+    """Add an official template and try it (see the module docstring)."""
+    template = ow.papers.add_template(
+        _template_source(body), name=body.title, venue=body.venue, sample=body.sample, replace=body.replace
+    )
+    return _with_report(ow, template)
+
+
+@router.get("/workspaces/{ws}/papers:templates/{tid}")
+def paper_template(ow: WorkspaceDep, tid: str) -> dict[str, Any]:
+    return _with_report(ow, get_template(ow.workspace, tid))
+
+
+@router.post("/workspaces/{ws}/papers:templates/{tid}/trial")
+def try_paper_template(ow: WorkspaceDep, tid: str) -> dict[str, Any]:
+    return _with_report(ow, ow.papers.try_template(tid))
+
+
+@router.get("/workspaces/{ws}/papers:templates/{tid}/sample")
+def paper_template_sample(ow: WorkspaceDep, tid: str) -> Response:
+    """The PDF of the last trial that TeX finished."""
+    template = get_template(ow.workspace, tid)
+    try:
+        data = paper_files.read_bytes(template.root, template.root / SAMPLE_PDF)
+    except OSError as exc:
+        raise TemplateNotFound(f"template {tid} has no sample PDF", details={"template": tid}) from exc
+    return _inline_pdf(data, tid)
+
+
+@router.delete("/workspaces/{ws}/papers:templates/{tid}")
+def remove_paper_template(ow: WorkspaceDep, tid: str) -> dict[str, Any]:
+    return {"papers": ow.papers.remove_template(tid)}
 
 
 class TemplateVenuesRequest(BaseModel):
@@ -360,6 +464,7 @@ class PaperFormatRequest(BaseModel):
     template: str | None = Field(default=None, max_length=64, description="null: the template is chosen by Orange")
     page_limit: int | None = Field(default=None, ge=1, le=1000, description="null: as the venue's profile says")
     page_limit_counts: PageCount | None = None
+    short_title: str | None = Field(default=None, max_length=100, description="For the page head, where the template has one")
     toml_sha256: str | None = Field(
         default=None, min_length=64, max_length=64, description="Of the paper.toml the client saw (stale → 409)"
     )
@@ -518,6 +623,20 @@ async def mark_paper(
     return await run_in_threadpool(ow.papers.detail, paper.id)
 
 
+def _inline_pdf(data: bytes, name: str) -> Response:
+    return Response(
+        content=data,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="{name}.pdf"',
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "SAMEORIGIN",
+            "Content-Security-Policy": "frame-ancestors 'self'",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @router.get("/workspaces/{ws}/papers/{pid}/pdf")
 def paper_pdf(
     ow: WorkspaceDep,
@@ -540,17 +659,7 @@ def paper_pdf(
     data = ow.papers.pdf_bytes(pid)
     name = ow.papers.get(pid).id
     if inline:
-        return Response(
-            content=data,
-            media_type="application/pdf",
-            headers={
-                "Content-Disposition": f'inline; filename="{name}.pdf"',
-                "X-Content-Type-Options": "nosniff",
-                "X-Frame-Options": "SAMEORIGIN",
-                "Content-Security-Policy": "frame-ancestors 'self'",
-                "Cache-Control": "no-store",
-            },
-        )
+        return _inline_pdf(data, name)
     return Response(
         content=data,
         media_type="application/pdf",

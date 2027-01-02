@@ -1,0 +1,210 @@
+"""The sample paper of an official template → Orange's marker text (docs/dev/WRITING.md §5a). Pure: small samples
+of our own in the manner of the classes; no file of a publisher, no TeX."""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+from orange_core.papers.templatemap import Mapped, convert, in_use, read_sample, view
+
+ONE = "\\section{Introduction}\nText.\n\\bibliographystyle{plain}\n\\bibliography{refs}\n"
+
+
+def sample(front: str, *, preamble: str = "", options: str = "", cls: str = "conf", rest: str = ONE) -> str:
+    return f"\\documentclass{options}{{{cls}}}\n{preamble}\n\\begin{{document}}\n{front}\n{rest}\\end{{document}}\n"
+
+
+def mapped(text: str, files: dict[str, str] | None = None, styles: dict[str, str] | None = None, bst: list[str] | None = None) -> Mapped:
+    files = files or {}
+    return convert(text, lambda name: files.get(name) or files.get(name + ".tex"), styles or {}, bst or [])
+
+
+def notes(m: Mapped) -> dict[str, list[str]]:
+    return {n["code"]: n["items"] for n in m.notes}
+
+
+def body(m: Mapped) -> str:
+    """The document part without the lines every template gets."""
+    text = m.main.partition("\\begin{document}")[2]
+    return text.partition("@@ORANGE_BODY@@")[0].strip()
+
+
+AUTHORS = {
+    "article": "\\author{Janet Roebling \\\\ Some Place \\and John Doe \\\\ Other Place}",
+    "names": "\\author{Janet Roebling$^1$, John Doe$^2$ \\\\ $^1$Some Place, $^2$Other Place}",
+    "ieee": "\\author{\\IEEEauthorblockN{Janet Roebling}\\IEEEauthorblockA{Some Place}\\and\\IEEEauthorblockN{John Doe}}",
+    "elsarticle": "\\author[1]{Janet Roebling\\corref{cor}}\n\\ead{jane@some.place}\n\\affiliation[1]{organization={Some Place}}\n\\cortext[cor]{Main author}",
+    "acm": "\\author{Janet Roebling}\n\\affiliation{\\institution{Some Place}\\country{Utopia}}\n\\email{jane@some.place}",
+    "llncs": "\\author{Janet Roebling\\inst{1} \\and John Doe\\inst{2}}\n\\institute{Some Place \\and Other Place}",
+    "aaai": "\\author{Janet Roebling\\textsuperscript{\\rm 1}}\n\\affiliations{\\textsuperscript{\\rm 1}Some Place}",
+}
+
+
+@pytest.mark.parametrize("style", AUTHORS)
+def test_the_author_block_of_the_sample_says_how_the_class_writes_authors(style: str) -> None:
+    m = mapped(sample(f"\\title{{A Made Up Study}}\n{AUTHORS[style]}\n\\maketitle\n\\begin{{abstract}}Words.\\end{{abstract}}"))
+    assert m.front.authors == style
+    marker = "\\author{@@ORANGE_AUTHORS@@}" if style == "article" else "@@ORANGE_AUTHORS@@"
+    assert body(m) == f"\\title{{@@ORANGE_TITLE@@}}\n{marker}\n\\maketitle\n@@ORANGE_ABSTRACT@@"
+    for word in ("Jane", "John", "Some Place", "Made Up", "Words", "Utopia"):
+        assert word not in m.main
+    assert "authors_not_mapped" not in notes(m)
+    assert any("Janet Roebling" in piece for piece in m.sample_text)
+
+
+@pytest.mark.parametrize(
+    "block",
+    ["\\author{Janet Roebling}\\affil{Some Place}", "\\icmlauthor{Janet Roebling}{yyy}\n\\icmlaffiliation{yyy}{Some Place}", "\\institute{Some Place}"],
+)
+def test_authors_of_an_unknown_kind_are_not_guessed(block: str) -> None:
+    m = mapped(sample(f"\\title{{A}}\n{block}\n\\maketitle"))
+    assert m.front.authors == "none" and "authors_not_mapped" in notes(m)
+    assert "Jane" not in m.main and "Some Place" not in m.main
+
+
+def test_the_abstract_stays_where_the_class_wants_it() -> None:
+    before = mapped(sample("\\title{A}\n\\begin{abstract}Words.\\end{abstract}\n\\keywords{one, two}\n\\maketitle"))
+    assert body(before).splitlines()[1:] == ["@@ORANGE_AUTHORS@@", "@@ORANGE_ABSTRACT@@", "@@ORANGE_KEYWORDS@@", "\\maketitle"]
+    assert before.front.keywords == ["\\keywords{", "comma", "}"]
+    after = mapped(sample("\\title{A}\n\\maketitle\n\\abstract{Words.}"))
+    assert body(after).endswith("\\maketitle\n@@ORANGE_ABSTRACT@@") and after.front.abstract == ["\\abstract{", "}"]
+    assert after.front.keywords is None and "no_place_for_keywords" in notes(after)
+
+
+@pytest.mark.parametrize(
+    ("keywords", "expected"),
+    [
+        ("\\keywords{First \\and Second}", ["\\keywords{", "and", "}"]),
+        ("\\begin{keyword}one \\sep two\\end{keyword}", ["\\begin{keyword}", "sep", "\\end{keyword}"]),
+        ("\\begin{IEEEkeywords}one; two\\end{IEEEkeywords}", ["\\begin{IEEEkeywords}", "semicolon", "\\end{IEEEkeywords}"]),
+    ],
+)
+def test_keywords_inside_the_abstract_and_their_separator(keywords: str, expected: list[str]) -> None:
+    m = mapped(sample(f"\\title{{A}}\n\\maketitle\n\\begin{{abstract}}Words.\n{keywords}\n\\end{{abstract}}"))
+    assert m.front.keywords == expected and "no_place_for_keywords" not in notes(m)
+    assert body(m).endswith("@@ORANGE_ABSTRACT@@")  # the build writes them into the abstract
+
+
+def test_the_title_block_in_the_preamble_and_in_files_of_its_own() -> None:
+    preamble = "\\usepackage{conf}\n\\newcommand{\\mytitle}{\\title}\n\\title[Short]{A Made Up Study}\n\\author{Janet Roebling \\and John Doe}\n\\date{May 2020}"
+    m = mapped(sample("\\maketitle\n\\input{abs}\n\\input{missing}", preamble=preamble), {"abs.tex": "\\begin{abstract}Words.\\end{abstract}"})
+    head = m.main.partition("\\begin{document}")[0]
+    assert "\\title@@ORANGE_TITLE_OPTION@@{@@ORANGE_TITLE@@}" in head and "\\author{@@ORANGE_AUTHORS@@}" in head
+    assert "\\newcommand{\\mytitle}{\\title}" in head and "\\usepackage{conf}" in head  # what is no title block stays
+    assert "\\date{}" in head and "May 2020" not in m.main
+    assert body(m) == "\\maketitle\n@@ORANGE_ABSTRACT@@"
+    assert "\\input" in " ".join(notes(m)["left_out"])
+
+
+def test_what_is_commented_out_or_in_iffalse_is_not_the_sample() -> None:
+    text = sample("\\iffalse\n\\title{Old}\n\\fi\n% \\title{Older}\n\\title{A}\n\\maketitle")
+    assert "Old" not in view(text)
+    m = mapped(text)
+    assert body(m).count("\\title") == 1 and "Old" not in body(m)
+    assert read_sample("% \\documentclass{conf}\n\\begin{document}") is None
+    assert read_sample("\\documentclass{conf}\nno document") is None
+
+
+def test_a_title_block_across_both_columns() -> None:
+    m = mapped(
+        sample("\\twocolumn[\n\\title{A}\n\\author{Janet Roebling \\and John Doe}\n\\vskip 0.3in plus 1pt\n\\maketitle\nLoose words of the sample.\n]\n\\begin{abstract}W\\end{abstract}")
+    )
+    assert "\\twocolumn[" in body(m) and "\\vskip 0.3in plus 1pt" in body(m)
+    assert body(m).index("]") < body(m).index("@@ORANGE_ABSTRACT@@")
+    assert "Loose words" not in m.main and any("Loose words" in x for x in notes(m)["left_out"])
+
+
+def test_an_environment_around_the_whole_text_is_closed_after_it() -> None:
+    m = mapped(sample("\\begin{CJK*}{UTF8}{gbsn}\n\\begin{frontmatter}\n\\title{A}\n\\end{frontmatter}", rest=ONE + "\\end{CJK*}\n"))
+    assert body(m).startswith("\\begin{CJK*}{UTF8}{gbsn}\n\\begin{frontmatter}")
+    tail = m.main.partition("@@ORANGE_BACKMATTER@@")[2]
+    assert "\\end{CJK*}" in tail and "frontmatter" not in tail and m.main.count("\\end{frontmatter}") == 1
+
+
+def test_running_heads_and_their_short_title() -> None:
+    m = mapped(sample("\\title{A}\n\\titlerunning{Short Made Up}\n\\authorrunning{J. Roe et al.}\n\\author{Janet Roebling}\n\\maketitle"))
+    assert (m.front.short_title, m.front.short_authors) == ("\\titlerunning{", "\\authorrunning{")
+    assert body(m).count("@@ORANGE_RUNNING@@") == 1 and "J. Roe" not in m.main and "Short Made Up" not in m.main
+    acm = mapped(sample("\\title{A}\n\\maketitle", preamble="\\renewcommand{\\shortauthors}{Roe et al.}"))
+    assert acm.front.short_authors == "\\renewcommand{\\shortauthors}{" and "Roe et al." not in acm.main
+    ieee = mapped(sample("\\title{A}\n\\markboth{Journal of Made Up Things}{Roe}\n\\maketitle"))
+    assert "Made Up" not in ieee.main and ieee.front.short_title is None
+
+
+def test_made_up_values_of_the_sample_are_taken_out_and_listed() -> None:
+    m = mapped(sample("\\title{A}\n\\acmConference[C '20]{Made Up}{May 2020}{Utopia}\n\\received{1 May 2020}\n\\ccsdesc[500]{Things}\n\\maketitle", preamble="\\setcopyright{acmlicensed}"))
+    assert "2020" not in m.main and "Things" not in m.main and "setcopyright" not in m.main
+    assert set(notes(m)["sample_values_removed"]) >= {"\\acmConference", "\\received", "\\setcopyright"}
+    assert "ccs_concepts" in notes(m)
+
+
+def test_what_the_sample_has_after_its_first_heading_is_named_only_when_a_venue_may_ask_for_it() -> None:
+    rest = (
+        "\\section{Introduction}\n\\section{Method}\n\\section*{Reproducibility Statement}\n\\input{checklist}\n"
+        "\\begin{acks}Thanks.\\end{acks}\n\\bibliography{refs}\n\\appendix\n\\section{Proofs}\n"
+    )
+    m = mapped(sample("\\title{A}\n\\maketitle", rest=rest))
+    asked = notes(m)["after_first_heading"]
+    assert "Reproducibility Statement" in asked and "checklist" in " ".join(asked)
+    assert not any(word in asked for word in ("Introduction", "Method", "Proofs"))
+    assert "after_first_heading" not in notes(mapped(sample("\\title{A}\n\\maketitle")))
+
+
+def test_a_second_title_block_in_english_is_an_open_place() -> None:
+    m = mapped(
+        sample(
+            "\\title{样稿}\n\\begin{abstract}字。\\end{abstract}\n\\keywords{一}\n\\englishtitle{A Sample}\n\\begin{englishabstract}W\\end{englishabstract}\n\\maketitle",
+            cls="ctexart",
+        )
+    )
+    assert notes(m)["english_title_abstract"] == ["\\englishtitle", "englishabstract"]
+    assert m.languages[0] == "zh-CN" and m.engine == "xelatex" and "A Sample" not in m.main
+
+
+@pytest.mark.parametrize(
+    ("front", "styles", "bst", "style", "asked"),
+    [
+        ("\\bibliographystyle{used}", {}, ["used", "other"], "used", False),
+        ("", {"conf": "\\bibliographystyle{own}"}, ["own"], "-", False),  # a second one would break every citation
+        ("% \\bibliographystyle{commented}", {}, [], "commented", False),
+        ("", {}, ["only"], "only", True),
+        ("", {}, ["one", "two"], "unsrt", True),
+    ],
+)
+def test_the_reference_style(front: str, styles: dict[str, str], bst: list[str], style: str, asked: bool) -> None:
+    m = mapped(sample("\\title{A}\n\\maketitle", rest=f"\\section{{One}}\n{front}\n\\bibliography{{refs}}\n"), styles=styles, bst=bst)
+    assert m.style == style and ("style_unknown" in notes(m)) is asked
+
+
+def test_switches_between_the_versions_are_named_with_their_line() -> None:
+    styles = {"conf": "\\newif\\iffinal\n\\def\\conffinal{\\finaltrue}\n\\DeclareOption{review}{}", "conf2": ""}
+    text = sample("\\title{A}\n\\maketitle", preamble="\\usepackage[review]{conf}\n%\\conffinal\n% \\unknowncommand", cls="article")
+    m = mapped(text, styles=styles)
+    switches = notes(m)["switches"]
+    line = next(n for n, x in enumerate(m.main.splitlines(), 1) if x == "%\\conffinal")
+    assert any(x.startswith(f"{line}: %\\conffinal") for x in switches) and any("[review]" in x for x in switches)
+    assert not any("unknowncommand" in x for x in switches)
+    assert list(in_use(text, styles)) == ["conf"]
+
+
+def test_environments_of_the_class_may_be_used_in_sections() -> None:
+    styles = {"conf": "\\newtheorem{claim}{Claim}\n\\newenvironment{steps}{}{}\n\\newenvironment{bad env}{}{}"}
+    assert mapped(sample("\\title{A}\n\\maketitle"), styles=styles).environments == ["claim", "steps"]
+
+
+@pytest.mark.parametrize(
+    ("package", "reason"), [("\\usepackage[style=ieee]{biblatex}", "biblatex"), ("\\usepackage{luatexja-fontspec}", "lualatex"), ("", None)]
+)
+def test_samples_that_orange_cannot_build_say_why(package: str, reason: str | None) -> None:
+    found = read_sample(sample("\\title{A}\n\\author{Anonymous}", preamble=package, options="[review]"))
+    assert found is not None and (found.reason, found.anonymous, found.options) == (reason, True, "review")
+    assert found.bibliography == "plain"
+
+
+def test_orange_s_own_lines_stand_where_they_must() -> None:
+    lines = mapped(sample("\\title{A}\n\\maketitle", preamble="\\usepackage[latin1]{inputenc}")).main.splitlines()
+    assert lines[0] == "@@ORANGE_HEADER@@" and "\\usepackage[utf8]{inputenc}" in lines
+    assert lines[lines.index("\\begin{document}") - 1] == "@@ORANGE_PREAMBLE@@"
+    rest = "\n".join(lines).partition("@@ORANGE_BODY@@")[2]
+    assert re.sub(r"\s", "", rest) == "@@ORANGE_BACKMATTER@@\\end{document}"

@@ -38,6 +38,9 @@ orange_core.papers
   .texscan    TeX source scanner: control words, comments / verbatim text / URL arguments, code view
   .sanitize   LaTeX source sanitizer (strict mode for sections, template mode for templates)
   .templates  template discovery (project / user / built-in), bibliography fallbacks
+  .templatefiles  a publisher's zip, folder or upload, read without unpacking it (§5a)
+  .templatemap    the publisher's sample paper → main.tex with Orange's markers; pure (§5a)
+  .templatestore  official templates of the user: add, try, replace, remove (§5a)
   .figures    figure provenance (.provenance.json)
   .aiuse      ai-use.jsonl, disclosure statement
   .build      prepare → materialize → compile; main.tex rendering
@@ -56,6 +59,7 @@ content/templates/article-en, article-zh-cn       built-in templates (Apache-2.0
 orange_server.routes.papers                       REST
 orange_cli.commands.papers                        orange paper new|list|show|values|lint-numbers|
                                                   cite-check|build|export-word|mark, orange lint-numbers
+orange_cli.commands.templates                     orange template add|list|update|remove
 ```
 
 ## 1. Files and file authority
@@ -164,6 +168,7 @@ the same paper.
 | `[review] max_rounds` | review rounds of one review job: the revise → re-review loop stops after this many (default 2; `orange paper review --rounds` overrides it per job; part 3) |
 | `[review] panel` | `true`: self-check rounds use the review panel and area chair (default `false`; `--panel` / `--no-panel` override it per job; part 3 §5a) |
 | `[format] page_limit`, `page_limit_counts` | the page limit of this paper, 1 to 1000, which goes before the one in the venue's profile, and what it counts: `main_text` (default), `with_references`, `all` (§6b). Left out of new papers; a version of Orange before this key refuses a `paper.toml` that has it |
+| `[format] short_title` | the title for the page head, at most 100 characters; printed only where the template has a place for one (§5a) |
 | `[disclosure] statement` | the authors' own AI-use statement (plain text, typeset as written; §7) |
 | `[disclosure] ai_text_rewritten_on` | optional date (`YYYY-MM-DD`) on which the authors confirm they had rewritten all model-written text (clears `ai_text_prohibited` when not in the future and no section entry is dated after it; a date later than today in both local time and UTC fails `ai_text_rewrite_future` without making `paper.toml` invalid; never set by Orange; stripped from `paper.toml` when computing `sources_sha256` so recording it does not make a finished review outdated — including the dotted key, an empty `[disclosure]` table with or without a trailing comment, and the inline table form `disclosure = { ... }` whether empty, date-only, or alongside `statement`, while masking multi-line TOML strings `"""..."""` / `'''...'''` first — skipping comments and single-line strings — so matching lines inside multi-line strings are preserved and the hashed bytes of files without multi-line strings or these forms stay unchanged; §8) |
 
@@ -204,7 +209,7 @@ read of `paper.toml`. Author data stays on this computer: it is typeset into the
 | Event | Data |
 |---|---|
 | `paper.created` | `display_id, dir, title, type, paper_language, venue, template, points, experiments, runs, authors (count), toml_sha256` |
-| `paper.updated` | the same metadata + `changed`, `toml_sha256`; the metadata has `format` (`page_limit`, `page_limit_counts`) only when it is set |
+| `paper.updated` | the same metadata + `changed`, `toml_sha256`; the metadata has `format` (`page_limit`, `page_limit_counts`, `short_title`) only when it is set |
 | `paper.outline_proposed` / `paper.outline_confirmed` | `sha256` of `outline.md` |
 | `paper.section_written` | `section, sha256`; from the writing job also `job_id`, `needed_references` (`[{description, reason}]`) |
 | `paper.built` | `ok, stage, engine, program, template, bibliography, errors, warnings, pages, pdf, pdf_sha256, sources_sha256, duration_ms, undefined_citations, undefined_references, issues` (the first 20 errors, then the first 20 warnings: `{severity, stage, code, file?, line?, column?, key?, token?, detail?, message?}`, text fields shortened; `errors` / `warnings` stay the full counts; projected as `last_build.issues`); `template_sha256` of the template's files; `format?` of a successful build: facts about its PDF (§6a), without a word of the paper |
@@ -439,8 +444,8 @@ TeX Live 2026 is installed but cannot start — its self-extraction fails at `li
 `biber --version` is probed and the Chinese template falls back to `gbt7714`; `orange doctor` says so
 (check `tex_biber`). The biber path itself is compiled by the `tex` CI job, which installs biber, and in
 the TeX Live Docker image by `tex-docker.yml`.) Layers: project
-`.orange/templates/<id>/` > user `~/.orange/templates/<id>/` > built-in. A venue's official class goes
-into a user or project template; no third-party style file is bundled. A profile's `template` that
+`.orange/templates/<id>/` > user `~/.orange/templates/<id>/` > built-in. A venue's official class is
+added by the user and stays in the user layer (§5a); no third-party style file is bundled. A profile's `template` that
 is a URL is informational only. Templates are checked in *template mode* (§6).
 
 `main.tex` is rendered from the markers: `@@ORANGE_PREAMBLE@@` (values, disclosure macros, a `\todo`
@@ -483,6 +488,83 @@ The plane-4e files represent each font. A missing file stops the build at `prepa
 because the math font could print a different glyph. Use `$L_{\text{训练}}$` or `\mbox{…}` to
 switch to text mode. In zh-CN papers and English papers with Orange's CJK preamble the protected
 `\todo` command puts its contents in `\mbox` automatically in math mode, including in `align` cells.
+
+## 5a. Official templates
+
+The user downloads the template of a journal or conference; Orange reads it, turns the publisher's sample paper into a
+template and builds a trial paper with it (`PaperService.add_template` → `templatestore.add`). Orange downloads
+nothing, asks no model, and no list of venues is built in: without a venue a template works the same.
+
+**Reading** (`templatefiles.py`). A zip, a folder (the CLI reads it, the web sends its files) or what a browser sent
+becomes a `Source`: names and bytes in memory, nothing is unpacked. A member that could land outside its folder, a second
+one of the same name, an encrypted one, more than 2000, 200 MB in all or 50 MB in one zip refuse the whole archive
+(`papers.template_unsafe`, `template_too_large`); a request holds 10 MB. Hidden files are passed over. What no build can
+use (fonts, `.eps`, `.dtx`, scripts, Word files, links) is named, never read. A Word template, `.rar`, `.caj` … get a
+sentence of their own (`template_file_type`).
+
+**The sample** (`templatestore.samples`): each `.tex` with `\documentclass` and `\begin{document}`; with `biblatex` or a
+LuaLaTeX package it is not usable, and the reason is given. Several usable ones are a question to the user
+(`template_choose_sample`, 409, `candidates`): Orange does not guess. The class is among the files or in this
+computer's TeX Live, else `template_class_missing` (a kit with only `.dtx` / `.ins` is named; an installer is never run).
+
+**The files.** Class and style files lie flat next to `main.tex`, as TeX finds them; those the sample names with a path keep it.
+`\input` files and pictures only when `main.tex` or a style names them. Of two different files of one name the one
+nearest to the sample counts (note `files_differ`). Text that is not UTF-8 is converted: GB 18030 only for a kit
+with Chinese support, else Latin-1. Names that Orange uses in `build/`, and `dvipdfmx.cfg`, `texmf.cnf`, `latexmkrc`, are
+never taken.
+
+**The mapping** (`templatemap.convert`). The preamble is edited in place: title, authors, abstract, keywords, running heads
+and made-up values (`\journal`, `\acmDOI`, `\date` …) are replaced or taken out, everything else stays byte for byte.
+The document part up to the first heading is built anew from what Orange knows (`KEPT`, `WRAPPERS`); what is left out is named.
+Everything behind it is the paper. How the class writes authors is read from the sample (`\IEEEauthorblockN`, `\ead`,
+`\institute` with `\inst` …), not from the name of the class, and stored as data in `template.toml`:
+
+```toml
+[front]
+authors = "llncs"        # article | names | ieee | elsarticle | acm | llncs | aaai | none
+abstract = ["\\begin{abstract}", "\\end{abstract}"]
+keywords = ["\\keywords{", "and", "}"]   # opening, separator (comma | semicolon | sep | and), closing
+short_title = "\\titlerunning{"
+short_authors = "\\authorrunning{"
+```
+
+Only these fixed forms are accepted (`templates.Front`). `none` means that Orange cannot write the author block of this
+class. `@@ORANGE_RUNNING@@` and `@@ORANGE_TITLE_OPTION@@` are two more markers, both optional. `[front]` is for LaTeX only: the Word export has its own
+title block. `package = "class"` in `[bibliography]` says that the class brings its citation commands: Orange loads no
+natbib, `cite_command = "\orangecite"` is `\citep` where the class has it, else `\cite`, and `CLASS_PREAMBLE` loads only what is
+missing of graphicx, xcolor, amsmath, amssymb, booktabs and url (never `hyperref`, which classes load in their own order). `style = "-"`:
+a style file sets the reference style. When the sample names none, the archive's only `.bst`, the one known for the class
+(`splncs04`, `elsarticle-num`, `ACM-Reference-Format`, `<class>.bst`) or `unsrt` is taken, with the note `style_unknown`.
+
+**The trial.** A fixed paper (title, two authors, abstract, keywords, a figure, a table, a formula, two citations, an appendix)
+goes through the same `prepare` and `compile_build` as every paper: the same source check, no shell escape, a clean
+environment, the recorder. It is good when TeX finishes, every citation is resolved, title, abstract, a heading and
+a reference are in the text of the PDF, the end of the main text is known, and none of the words of the publisher's sample is
+in it. `Template.state`: `ready`, `failed`, or `changed` (the files are not those of the last trial). Only a `ready` template
+can be given to a paper, and a paper whose template is not has the gate `template_not_ready`. A template without
+`import.json` was made by hand and is `ready`. The trial says nothing about the venue's rules, and a template that works
+may still look wrong: the report offers the sample PDF to compare with the publisher's.
+
+**Storing.** `~/.orange/templates/<id>/`: `template.toml`, `main.tex`, the files, `import.json` (the report) and `sample.pdf`,
+readable by the owner only. Work is done in `.incoming/<random>/` (mode 0700) and a finished template is renamed into its place under the lock
+of the folder; a replaced one waits as `.incoming/<id>.<random>.old`, and `recover` puts it back when Orange stopped in
+between. The id comes from the name (`ICLR 2027` → `iclr-2027`), so that the later year wins (§6b). `version` is `sha256-…` of
+the files: the same archive under the same name gives the same template on another computer.
+
+**Repair by hand.** A failed template is kept and its folder is named in the report; its errors count lines of its own `main.tex`.
+After an edit the state is `changed` until it is tried again (`orange template update ID`, "Try again").
+
+**The files stay here.** They belong to their publisher. They are in no event, no replication package and no export:
+`orange export` and the backups take of `papers/*/build/` only `main.*` and `sections/` (`archive.is_excluded`), and git ignores that folder. Only the
+backup of `~/.orange` (UPDATES.md) has them, which stays on this computer. What is in a paper is its own
+`main.tex`, whose preamble is that of the sample, as in every submission. A template put by hand into a project's `.orange/templates/` does travel with it.
+
+**Tried with** the classes of TeX Live (IEEEtran, elsarticle, acmart, llncs, mnras, Elsevier's cas) and with the
+style files of ICLR, ICML, ACL, AAAI and CVPR, as real papers on arXiv carry them, each with a small sample; not with NeurIPS, and not
+yet with archives as the publishers offer them. Not supported: biblatex, LuaLaTeX, REVTeX and achemso (they write
+a second `.bib` during the build, which the recorder refuses; the report says so). Limits: a class may print placeholders
+of its own where the sample's values were taken out (cas: "Short Title of the Article" in the page head until the paper has a
+short title); parts that a venue asks for (checklist, statements, highlights) are named, not written.
 
 ## 6. Build and build security
 
@@ -826,8 +908,9 @@ compile (`test_engine_blocks_shell_escape_and_writes_outside`).
 
 **Template mode** (template `main.tex` and its TeX files) is a lint, not a barrier — templates are
 code the user installs: it refuses `\write18`, `\ShellEscape`, Lua, `\openin` / `\read`, PDF file
-primitives, `\special`, and unsafe paths in `\input`, `\include`, `\includegraphics`,
-`\InputIfFileExists`, `\IfFileExists`, `\graphicspath` (codes prefixed `template_`).
+primitives, and unsafe paths in `\input`, `\include`, `\includegraphics`,
+`\InputIfFileExists`, `\IfFileExists`, `\graphicspath` (codes prefixed `template_`). `\special` is allowed there, because
+IEEE's class has it: pdfTeX reads no file for one, and with XeTeX the XDV check refuses every special that does.
 
 **Printed URLs.** In an English pdfLaTeX paper, `\url`, `\nolinkurl` and `\path` can print the
 individual bytes of a CJK character as unrelated glyphs. Even if the template loads its own CJK
@@ -923,6 +1006,9 @@ commands, about 10 s (drawings nested in each other can ask for hours of work in
 6 MB or nested deeper than 8; what was left out, and a PDF figure of the sources that is not found in the PDF, puts
 `figures` into `unchecked`.
 
+**The page head.** `title_suppressed`: Springer's class prints "Title Suppressed Due to Excessive Length" there when the title is too
+long. It is looked for on pages 2 and 3; a `short_title` helps.
+
 **Not checked**, and the page says so: overlaps, things that TeX does not report because they are centred or moved with
 `\centerline`, `\makebox` or negative space, text inside pixel pictures, pictures inside a PDF figure, tables made
 smaller with `\resizebox`.
@@ -966,9 +1052,9 @@ long as no counted section stands behind them; `render_main` puts them behind th
 `pages.uncounted`. They stand before the references, so a profile can name them only when its limit counts the main
 text or does not say what it counts (`venues.profile.error.uncounted_sections`).
 
-**Changing them** (`set_format`; `PUT …/format`): `venue`, `template`, `page_limit`, `page_limit_counts`, only the keys
+**Changing them** (`set_format`; `PUT …/format`): `venue`, `template`, `page_limit`, `page_limit_counts`, `short_title`, only the keys
 given; `null` removes one. `toml_sha256` of the file the client saw (`toml_file_sha256`) makes a later edit by hand
-a conflict (409). The venue must have a profile, the template must be there and fit the language. A limit is
+a conflict (409). The venue must have a profile, the template must be there, fit the language and be `ready` (§5a). A limit is
 always written with what it counts: as given, else the rule the paper's own limit had, when the venue stays, else the
 rule of the (new) venue's profile, else the main text. `page_limit_counts` without `page_limit` is refused, also in the
 file. An older paper without the keys keeps its bytes. Only the user's own templates can be linked to a venue there (`PATCH …/papers:templates/{id}`
@@ -1097,7 +1183,7 @@ profiles (same source and review status as `ai_policy`).
 | `review_outdated` | the sources changed since the latest finished self-check round reviewed them, and the user did not accept that round for the current sources (`round`) |
 | `pages_over_limit` | the verdict of §6b is `over` (`count`, `limit`, `counts`, `own`, `items`: the venue's name) |
 | `format_unchecked` | the pages could be compared with a limit, but the last build does not say them for the rules of now (not listed next to `build_outdated`, which asks for the same) |
-| `template_missing` / `template_invalid` / `template_language` | the paper's template is not on this computer / cannot be used / is not for the paper's language (`items`: the template id; `problem`; `detail`: the language). Citations, `\todo`, sources, disclosure and whether build and self-check are current are not checked then |
+| `template_missing` / `template_invalid` / `template_language` / `template_not_ready` | the paper's template is not on this computer / cannot be used / is not for the paper's language / was added, and its trial paper does not build or its files changed since (§5a; `problem`: `failed`, `changed`) (`items`: the template id; `problem`; `detail`: the language). Citations, `\todo`, sources, disclosure and whether build and self-check are current are not checked then |
 
 What was not compared with a limit does not block: the checklist, the message after marking and the CLI say so
 with the sentence of the verdict. `build_outdated` also covers changed files of the template (`template_sha256`).
@@ -1111,9 +1197,13 @@ moves it back to `revising`, `show` lists the gates it fails now).
 |---|---|---|
 | GET `/workspaces/{ws}/papers?all=` | `orange paper list [--all]` | papers (archived only with `all`) |
 | POST `/workspaces/{ws}/papers` | `orange paper new "<title>" [--type] [--paper-lang] [--venue] [--template] [-p P7] [-e E1] [-r R3] [-a "<name>"] [-k kw] [--prefix W]` | create → 201 detail |
-| GET `/workspaces/{ws}/papers:templates?venue=&language=` | — | templates of all layers; with `venue` each has `official` (for papers in `language`), the automatic choice first |
-| PATCH `/workspaces/{ws}/papers:templates/{id}` `{venues}` | — | of which venues a template of the user's own folder is the official one (404 for a project's or built-in one, and for an added venue without a profile) |
-| PUT `…/papers/{pid}/format` `{venue?, template?, page_limit?, page_limit_counts?, toml_sha256?}` | `orange paper format W1 [--venue V] [--template ID] [--page-limit N\|none] [--counts main_text\|with_references\|all]` | §6b → detail; the CLI shows the format and the limit without options, says when nothing changed, and takes a venue's official template along when `--template` is not given |
+| GET `/workspaces/{ws}/papers:templates?venue=&language=` | `orange template list` | templates of all layers, with `state`; with `venue` each has `official` (for papers in `language`), the automatic choice first |
+| POST `/workspaces/{ws}/papers:templates` `{name, content_base64 \| files, venue?, title?, sample?, replace?}` | `orange template add PATH [--venue V] [--name N] [--sample FILE] [--replace]` | §5a: add and try, synchronous, some seconds → 201 `{template, report}`, also when the trial fails (CLI exit 1). `files`: `[{path, content_base64 \| null}]`, null for a file that is only named. 409 `papers.template_choose_sample` (`candidates`), `papers.template_exists` (`papers` that use it) |
+| GET `/workspaces/{ws}/papers:templates/{id}`; GET `…/sample` | — | a template with its report; the PDF of its trial |
+| POST `/workspaces/{ws}/papers:templates/{id}/trial` | `orange template update ID` | try again |
+| DELETE `/workspaces/{ws}/papers:templates/{id}` | `orange template remove ID [--yes]` | remove one of the user's own; papers that use it keep their last build |
+| PATCH `/workspaces/{ws}/papers:templates/{id}` `{venues}` | `orange template update ID --venue V…\|--no-venue` | of which venues a template of the user's own folder is the official one (404 for a project's or built-in one, and for an added venue without a profile) |
+| PUT `…/papers/{pid}/format` `{venue?, template?, page_limit?, page_limit_counts?, short_title?, toml_sha256?}` | `orange paper format W1 [--venue V] [--template ID] [--page-limit N\|none] [--counts main_text\|with_references\|all] [--short-title TEXT\|none]` | §6b → detail; the CLI shows the format and the limit without options, says when nothing changed, and takes a venue's official template along when `--template` is not given |
 | GET `/workspaces/{ws}/papers/{pid}` | `orange paper show W1` | paper, `toml` (or `toml_error`), `files`, `actions`; `toml_file_sha256`, `page_limit {pages, counts, own}`; `format` (what the last build looks like, §6a and §6b; `null` before the first build, unless the template cannot be used); `failing_gates` for a submittable paper (and failing venue-policy gates for active non-submittable papers; omitted for `cancelled` and `archived`); `ai_use_error` (`papers.file_link`, `ai_use_entries: 0`) when `ai-use.jsonl` is a link |
 | POST `…/papers/{pid}/values` | `orange paper values W1` | regenerate; `{values, runs, excluded, unused_formats, file}` |
 | POST `…/papers/{pid}/lint-numbers` | `orange paper lint-numbers W1`, `orange lint-numbers W1` | `{ok, files, findings, raw, keys_used}`; CLI exit 1 on findings |
@@ -1169,7 +1259,10 @@ page, in one and two columns; the page contents with and without marks; what cou
 of float; every last paragraph with its file and line; each kind of thing named once; figures and fonts as printed; what
 is too much to read; the verdicts row by row; no word of the paper in the event; older and damaged events),
 `test_paper_format.py` (§6b: settings, conflicts, the gates, the self-check after a change, a missing, damaged and
-changed template, official templates, old events, the compile fixer), `test_tomledit.py` (the other bytes stay), `test_tex_recorder.py` (the recorder rules
+changed template, official templates, old events, the compile fixer), `test_templatefiles.py`, `test_templatemap.py` and
+`test_templatestore.py` (§5a without TeX: archives, folders, the mapping of samples of our own, storing and recovery),
+`test_template_trial.py` (§5a with TeX: small classes of our own, each with one property of a publisher's class, and the
+classes of TeX Live where they are installed; no publisher's file is in the repository, and a test that needs one is run by hand), `test_tomledit.py` (the other bytes stay), `test_tex_recorder.py` (the recorder rules
 one by one: trees that are the root, the home folder or a parent of it, or hold the paper; whole-folder
 containment; real paths through links; every refused written suffix in any case; the font folders;
 records that cannot be checked — empty, `PWD` only, relative, missing or foreign `PWD`, unknown or NUL

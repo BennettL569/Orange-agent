@@ -2491,7 +2491,8 @@ orange paper values W1                          # orange-values.tex from the led
 orange paper lint-numbers W1                    # numbers not taken from the ledger (also: orange lint-numbers W1)
 orange paper cite-check W1                      # the citation gate; writes library.bib (re-checks retractions first)
 orange paper build W1                           # checks, then LaTeX → papers/W0001-neurips/build/main.pdf
-orange paper format W1                          # pages against the limit; options change venue, template, limit
+orange paper format W1                          # pages against the limit; options change venue, template, limit, short title
+orange template add iclr2027.zip                # a journal's or conference's official template, from the publisher's zip
 orange paper export-word W1                     # the same checks, then Word → papers/W0001-neurips/export/W0001.docx (one-way)
 orange paper mark W1 confirm-outline            # after you filled in outline.md
 orange paper mark W1 submittable                # only when every check passes
@@ -2500,8 +2501,8 @@ orange paper mark W1 submittable                # only when every check passes
 - **Types and languages.** `--type empirical | survey | theory | position` sets the default sections
   (papers without experiments are fine). `--paper-lang en | zh-CN` (default: the project's
   `paper_language`) picks the template: `article-en` (pdfLaTeX) or `article-zh-cn` (XeLaTeX + ctex,
-  references in GB/T 7714-2015). Your own template (for example with a venue's official class file)
-  goes into `~/.orange/templates/<id>/` or the project's `.orange/templates/<id>/` (`docs/dev/WRITING.md` §5).
+  references in GB/T 7714-2015). `--template` picks another one: add the
+  official template of a journal or conference as described below.
   An English paper needs an English title for submission: Orange points it out when the title is Chinese
   (you can go on; change `title` in `paper.toml` any time, the next build uses it). Chinese names and words
   in an English paper are printed (normal weight also in headings); a rare character the font lacks stops
@@ -2597,11 +2598,7 @@ orange paper mark W1 submittable                # only when every check passes
   and Orange says so: it cannot embed it yet.
 - **The page limit.** A limit counts pages in the venue's own format. Orange's two general templates set the text in
   another size and on another width, so with them it names the limit beside your pages and says "Not compared".
-  It compares once the paper uses the venue's official template. Orange brings none along and downloads none. Put
-  the template into `~/.orange/templates/<id>/` and say whose it is: with the button **This is the official template of …**
-  on the paper's page, or by hand with this line at the very top of its `template.toml`:
-  `venues = ["venue/iclr"]`. (For a template in the project folder only by hand.) From then on a new paper for this venue
-  takes this template by itself, and so does a paper whose template you left to Orange (`--template none`); of two, for example for two years, the one whose id comes last in the alphabet.
+  It compares once the paper uses the venue's official template, which you add yourself (next point).
   ```sh
   orange paper format W1                          # show: pages, limit, what was compared
   orange paper format W1 --venue venue/iclr       # also takes the venue's official template, when you have one
@@ -2612,11 +2609,43 @@ orange paper mark W1 submittable                # only when every check passes
   afterwards. A **limit of your own** goes before the one of the profile, and works without a venue too, with any
   template of your own. `--counts` says what it counts: `main_text` (with its figures and tables), `with_references` or
   `all`; without it the limit counts as the venue's profile says, else the main text. In the file: `[format]`,
-  `page_limit = 10`, `page_limit_counts = "main_text"` (the second line only together with the first).
+  `page_limit = 10`, `page_limit_counts = "main_text"` (the second line only together with the first), `short_title = "…"`.
   The profiles of ICLR and NeurIPS say what their limit counts; ICLR does not count an ethics and a reproducibility
   section at the end of the text, and Orange leaves them out, as long as no other section comes after them. When a
   profile does not say what its limit counts, Orange says "over" or "within" only when that is true either way; you can add it in
   your own profile (5.2).
+- **Official templates.** Orange brings no template of a publisher along and downloads none: save the `.zip` from the venue's
+  author page yourself, then add it. You need no target venue for that.
+  ```sh
+  orange template add iclr2027.zip --venue venue/iclr       # a folder works too; --name gives it a name of your choice
+  orange template list                            # all templates, and whether their sample builds
+  orange paper format W1 --template iclr-2027     # use it; new papers for the venue take it by themselves
+  orange template update iclr-2027                # try it again, after a repair or an update of TeX Live
+  orange template remove iclr-2027
+  ```
+  In the web UI: **Papers → Paper templates…**, or the button **Add the official template of …** on a paper's page.
+  Orange takes the class and style files out of it, turns the publisher's sample paper into a template, and builds a small
+  trial paper with it. The report says what the PDF of the trial holds (title, authors, abstract …), what is missing, and what you should look
+  at: parts that only the sample mentions (a checklist, a statement), placeholders, where the template switches
+  between the version for the reviewers and the final one. **Open the sample PDF and compare it with the publisher's**: Orange checks that
+  the template works, not that it follows the venue's rules. When there are several sample papers, Orange asks which one fits (`--sample`).
+  A template whose trial does not build is kept, but no paper can use it; the report names the error and the file to repair.
+  Say of which venue it is (`--venue`, or later `orange template update ID --venue venue/iclr`; `--no-venue` takes that back):
+  only then are your pages compared with the venue's limit, and a new paper for this venue takes the template by itself, as does a
+  paper whose template you left to Orange (`--template none`). Of two for the same venue, the one whose id comes last in the alphabet
+  counts, so name them with the year.
+- **Short title.** Some classes print the title in the page head, and "Title Suppressed Due to Excessive Length" when it is too
+  long: Orange points that out. Give the paper a short title, with **Change…** or `orange paper format W1 --short-title "…"`. It is printed only when the
+  publisher's sample shows a place for one. Elsevier's `cas` classes print "Short Title of the Article" until you do.
+- **What official templates can and cannot do.** Tried with the classes of TeX Live (IEEEtran, elsarticle and cas, acmart, llncs,
+  mnras) and with the style files of ICLR, ICML, ACL, AAAI and CVPR; not with NeurIPS, and not yet with the archives exactly as
+  publishers offer them. Templates that need biblatex or LuaLaTeX, and REVTeX and achemso, do not work. CCS concepts, highlights,
+  checklists, biographies and an English title or abstract of a Chinese journal are not filled in; the report names them. Word templates and
+  `.rar` or `.caj` files are not LaTeX templates, and Orange says so.
+- **Where the files are.** The files of an official template belong to its publisher. They stay in `~/.orange/templates/` on this computer: Orange
+  puts them into no export and no replication package. On another computer add the same `.zip` under the same name, and papers that
+  use it go on as before. Your paper's `main.tex` starts like the publisher's sample, as every submission does. A template written by hand goes into the same
+  folder, or for one project into its `.orange/templates/<id>/` (`docs/dev/WRITING.md` §5); that one does travel with the project, and into its exports.
 - **After a new template or page limit** set this way, a finished self-check still counts: the reviewers read the text,
   and the text is the same. After a new venue it does not: they read the paper for the old one. When you
   change these lines in `paper.toml` by hand, the self-check is outdated as after any other change.
@@ -3059,7 +3088,8 @@ page show the same paper, and the page updates itself while a job runs.
 1. **Start a paper.** On a point page, the **Papers** box lists the papers that use the point and has
    **Start a paper**. For several points, open **Research points**, switch to **List**, tick them and
    click **Start a paper**. The dialog asks for the title (the point's title by default), the paper type,
-   the language, the target venue (the project's primary target by default) and the authors. When the
+   the language, the target venue (the project's primary target by default), the template (the venue's official one, when you
+   have it) and the authors. When the
    language is English and the title contains Chinese, a hint under the title says an English submission
    needs an English title (the point's title is often Chinese, so it shows as soon as the dialog opens);
    it does not block creating the paper, and `title` can be changed in `paper.toml` later. Authors are
@@ -3104,9 +3134,10 @@ page show the same paper, and the page updates itself while a job runs.
    downloads the file instead of showing it, use **Download PDF**. Below it, **Format** shows what the last
    build looks like (15.1): the pages of the main text, and everything that sticks out, is too small to read
    or has a font that is not embedded, with its place. After a failed build, or one from an older Orange, it
-   asks you to build again. **Change…** opens venue, template and page limit of this paper: when you choose a venue, its
+   asks you to build again. **Change…** opens venue, template, page limit and short title of this paper: when you choose a venue, its
    official template is proposed, if you have one. Next to it stands the step that helps now, for example
-   **Choose a venue…** or **Set a limit for this paper…**.
+   **Choose a venue…**, **Add the official template of …** or **Set a limit for this paper…**. After adding a template there, one click
+   uses it for this paper and builds.
 6. **Numbers from the ledger.** This panel lists every number the paper may print: its key (with a copy
    button for `\ov{key}`), the printed text, the metric · split · seed, the run (a link to the run page),
    the experiment, and whether the text uses it. **Source** (or clicking the row) opens the ledger entry
@@ -3156,7 +3187,7 @@ page show the same paper, and the page updates itself while a job runs.
 If `paper.toml` is not valid, the top of the page says so, with each place in the file that is wrong; the
 checklist is not shown as passed and the writing job cannot be started until the file is fixed.
 
-Of `paper.toml` the page changes only venue, template and page limit. It does not edit the rest or the sections (use
+Of `paper.toml` the page changes only venue, template, page limit and short title. It does not edit the rest or the sections (use
 your editor) and does not export LaTeX sources.
 Reviewing someone else's manuscript is on the **Papers** page (15.4). Clicking numbers inside the PDF
 itself is not offered (it would need a PDF text layer and an extra component); the click-through is from the LaTeX source and the
@@ -3310,6 +3341,8 @@ place at the end, so a failed import leaves nothing behind.
   ("All my projects") profiles are not. `orange export` lists any user-layer profiles used by the project
   and tells you to run `orange venue profile export <id>`; `orange import` lists any used profiles that
   cannot be read on the new computer so you can restore them with `orange venue profile import`.
+- **Paper templates.** Of the build folder of a paper, the archive has the PDF, the log and the sources, not the files of its template: an official one
+  belongs to its publisher (15.1). The PDF of the last build is there on the new computer. To build again, add the same template there under the same name.
 - **Data.** `orange export` includes your registered datasets (`data/raw/`, `data/processed/`), so an archive
   of a project with large datasets is large too: raise `--max-size` when you import it. Only a data import
   that was interrupted (`data/.orange-staging-*`) is left out. The backups Orange makes itself (16.4, 16.5)

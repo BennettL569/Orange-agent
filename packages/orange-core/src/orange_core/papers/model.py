@@ -387,6 +387,13 @@ class FormatSettings(BaseModel):
     """This paper's own page limit, instead of the one in the profile."""
     page_limit_counts: PageCount | None = None
     """What it counts (default: as the profile says, else the main text)."""
+    short_title: str | None = Field(default=None, max_length=100)
+    """For the page head, where the template has a place for it."""
+
+    @field_validator("short_title")
+    @classmethod
+    def _short_title(cls, value: str | None) -> str | None:
+        return (" ".join(value.split()) or None) if value is not None else None
 
     @model_validator(mode="after")
     def _of_a_limit(self) -> FormatSettings:
@@ -566,7 +573,8 @@ class LayoutIssue(BaseModel):
     model_config = _LAYOUT
 
     code: str
-    """``too_wide``, ``too_tall``, ``font_not_embedded``, ``font_type3``, ``low_resolution``, ``small_text``."""
+    """``too_wide``, ``too_tall``, ``font_not_embedded``, ``font_type3``, ``low_resolution``, ``small_text``,
+    ``title_suppressed`` (the class prints a sentence of its own instead of a long title in the page head)."""
     kind: str
     """``figure``, ``table``, ``algorithm``, ``formula``, ``paragraph``, ``reference``, ``title``, ``statement``
     (on the use of AI), ``page``, ``picture`` (a file that several places show, or one of several files) or

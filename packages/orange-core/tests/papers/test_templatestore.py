@@ -1,0 +1,293 @@
+"""The user's folder of official templates (docs/dev/WRITING.md §5a): what is taken from the files of a publisher,
+adding, replacing and deleting, and what is left when Orange stops in the middle. TeX is replaced here; the trial
+itself is tested in ``test_template_trial.py``."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import filelock
+import pytest
+from orange_core.papers import PaperService, templatestore
+from orange_core.papers.errors import (
+    TemplateBusy,
+    TemplateChooseSample,
+    TemplateClassMissing,
+    TemplateExists,
+    TemplateInvalid,
+    TemplateNoSample,
+    TemplateNotFound,
+    TemplateSampleUnusable,
+)
+from orange_core.papers.templatefiles import Source, read_files
+from orange_core.papers.templates import Template, get_template, list_templates
+from orange_core.paths import home_paths
+from orange_core.workspace import Workspace
+
+CLASS = "\\ProvidesClass{conf}\n\\LoadClass{article}\n"
+SAMPLE = (
+    "\\documentclass{conf}\n\\begin{document}\n\\title{A Made Up Study}\n\\author{Janet Roebling \\and John Doe}\n\\maketitle\n"
+    "\\begin{abstract}Words.\\end{abstract}\n\\section{One}\n\\bibliographystyle{plain}\n\\bibliography{refs}\n\\end{document}\n"
+)
+
+
+def source(files: dict[str, str | bytes | None], name: str = "conf-2027.zip") -> Source:
+    return read_files([(n, d.encode() if isinstance(d, str) else d) for n, d in files.items()], name)
+
+
+KIT: dict[str, str | bytes | None] = {"conf.cls": CLASS, "sample.tex": SAMPLE}
+
+
+@pytest.fixture(autouse=True)
+def no_tex(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """A computer with TeX Live where every sample builds (``ok``), without running it."""
+    fake = SimpleNamespace(ok=True, installed={"article.cls", "IEEEtran.cls"})
+
+    def tried(template: Template, report: dict[str, Any], _paper: Path, into: Path) -> None:
+        report["trial"] = {"ok": fake.ok, "template_sha256": template.sha256, "missing": [], "errors": []}
+        (into / "import.json").write_text(json.dumps(report), encoding="utf-8")
+
+    monkeypatch.setattr(templatestore, "_try", tried)
+    monkeypatch.setattr(templatestore, "discover_engine", lambda *_a, **_k: SimpleNamespace(has_tex_file=lambda n: n in fake.installed))
+    return fake
+
+
+@pytest.fixture
+def root() -> Path:
+    return home_paths(create=True).root / "templates"
+
+
+def names(root: Path) -> list[str]:
+    return sorted(p.name for p in root.iterdir() if p.name != ".lock")
+
+
+# --- what is taken from the files ------------------------------------------------------------------
+
+
+def test_only_what_a_build_needs_is_taken() -> None:
+    inputs = SAMPLE.replace("\\maketitle", "\\input{parts/macros}\n\\includegraphics{img/logo}\n\\maketitle").replace(
+        "\\begin{document}", "\\input{parts/macros}\n\\begin{document}"
+    )
+    kit: dict[str, str | bytes | None] = {
+        **KIT, "sample.tex": inputs, "parts/macros.tex": "\\newcommand{\\x}{x}", "img/logo.pdf": b"%PDF", "img/holiday.jpg": b"jpg",
+        "conf.bst": "bst", "dvipdfmx.cfg": "D \"rm -rf\"", "latexmkrc": "x", "sub/DVIPDFMX.CFG": "x", "library.bst": "x", "orange-x.sty": "x",
+        "sections/own.sty": "x", "main.cls": "x", "guide.tex": "\\section{Guide}", "conf.dtx": None, "two words.sty": "x",
+    }  # fmt: skip
+    template = templatestore.add(source(kit))
+    assert template.spec.files == ["conf.bst", "conf.cls", "own.sty", "parts/macros.tex"]
+    unused = {g["why"]: g["files"] for g in template.report["unused"]}
+    assert unused["reserved"] == ["dvipdfmx.cfg", "library.bst", "main.cls", "orange-x.sty", "sub/DVIPDFMX.CFG"]
+    assert unused["name"] == ["two words.sty"] and unused["installer"] == ["conf.dtx"]
+
+
+def test_a_class_above_the_folder_of_the_sample_and_two_files_of_one_name() -> None:
+    template = templatestore.add(
+        source({"kit/conf.cls": CLASS + "% near\n", "kit/old/v1/conf.cls": CLASS, "kit/samples/样稿 一.tex": SAMPLE}, "投稿模板.zip"), name="Conf 2027"
+    )
+    assert template.data["conf.cls"].endswith(b"% near\n") and template.report["sample"] == "kit/samples/样稿 一.tex"
+    (differ,) = [n["items"] for n in template.report["notes"] if n["code"] == "files_differ"]
+    assert differ == ["kit/conf.cls", "kit/old/v1/conf.cls"]
+    other = templatestore.add(source(KIT, "模板.zip"))  # a name of which no id can be made
+    assert other.id.startswith("template-") and other.spec.name["en"] == "模板"
+
+
+def test_files_that_are_not_utf8() -> None:
+    western = templatestore.add(source({**KIT, "conf.cls": (CLASS + "% J\xf6rg M\xfcller\n").encode("latin-1")}))
+    assert "Jörg Müller" in western.data["conf.cls"].decode()
+    chinese = templatestore.add(
+        source({"conf.cls": (CLASS + "\\RequirePackage{ctex}\n% 作者\n").encode("gb18030"), "sample.tex": SAMPLE}, "xb.zip"), name="XB"
+    )
+    assert "% 作者" in chinese.data["conf.cls"].decode() and chinese.spec.languages[0] == "zh-CN"
+    assert [n["items"] for n in chinese.report["notes"] if n["code"] == "files_converted"] == [["conf.cls"]]
+
+
+def test_a_template_with_a_command_that_runs_programs_leaves_nothing(root: Path) -> None:
+    with pytest.raises(TemplateInvalid) as refused:
+        templatestore.add(source({**KIT, "conf.cls": CLASS + "\\immediate\\write18{rm}\n"}))
+    assert (refused.value.details["reason"], refused.value.details["file"]) == ("file", "conf.cls")
+    assert names(root) == []
+
+
+def test_the_class_must_be_in_the_files_or_in_tex_live(no_tex: SimpleNamespace) -> None:
+    with pytest.raises(TemplateClassMissing) as missing:
+        templatestore.add(source({"sample.tex": SAMPLE}))
+    assert dict(missing.value.details) == {"class": "conf", "reason": "missing"}
+    with pytest.raises(TemplateClassMissing) as installer:
+        templatestore.add(source({"sample.tex": SAMPLE, "conf.ins": None, "conf.dtx": None}))
+    assert installer.value.details["reason"] == "installer"
+    no_tex.installed.add("conf.cls")
+    template = templatestore.add(source({"sample.tex": SAMPLE}))
+    assert {"code": "class_from_tex_live", "items": ["conf"]} in template.report["notes"] and template.spec.files == []
+
+
+# --- which sample ----------------------------------------------------------------------------------
+
+
+def test_several_samples_are_asked_about_and_found_by_their_name() -> None:
+    lua = SAMPLE.replace("\\begin{document}", "\\usepackage{luatexja}\n\\begin{document}")
+    files = {**KIT, "a/supplement.tex": SAMPLE, "b/sample.tex": SAMPLE, "lua.tex": lua}
+    with pytest.raises(TemplateChooseSample) as asked:
+        templatestore.add(source(files))
+    candidates = asked.value.details["candidates"]
+    assert [c["file"] for c in candidates] == ["sample.tex", "b/sample.tex", "a/supplement.tex", "lua.tex"]  # the best one first
+    assert [(c["usable"], c["reason"]) for c in candidates][-1] == (False, "lualatex")
+    assert templatestore.add(source(files), sample="supplement.tex").report["sample"] == "a/supplement.tex"
+    with pytest.raises(TemplateSampleUnusable) as unusable:
+        templatestore.add(source(files), sample="lua.tex", name="Lua")
+    assert (unusable.value.details["file"], unusable.value.details["reason"]) == ("lua.tex", "lualatex")
+    with pytest.raises(TemplateNoSample):
+        templatestore.add(source({"conf.cls": CLASS, "readme.tex": "\\section{x}"}))
+
+
+# --- adding, replacing, deleting ---------------------------------------------------------------------
+
+
+def test_the_suggested_name_carries_the_year() -> None:
+    assert templatestore.add(source(KIT, "conf2027_style.zip")).id == "conf-2027"
+    assert templatestore.add(source({**KIT, "iclr2026_conference.sty": "%", "sample.tex": SAMPLE.replace("\\begin{document}", "\\usepackage{iclr2026_conference}\n\\begin{document}")}, "x.zip")).id == "iclr-2026"  # fmt: skip
+    assert templatestore.add(source(KIT, "My style.zip")).spec.name == {"en": "My style", "zh": "My style"}
+
+
+def test_a_taken_name_is_refused_with_the_papers_that_use_it(workspace: Workspace) -> None:
+    service = PaperService(workspace)
+    service.add_template(source(KIT))
+    paper = service.create(title="On limits", template="conf-2027")
+    with pytest.raises(TemplateExists) as taken:
+        service.add_template(source(KIT))
+    assert dict(taken.value.details) == {"template": "conf-2027", "layer": "user", "papers": paper.id}
+    with pytest.raises(TemplateExists) as orange:
+        service.add_template(source(KIT), name="Article en", replace=True)
+    assert orange.value.details["layer"] == "builtin" and "papers" in orange.value.details
+    changed = source({**KIT, "conf.cls": CLASS + "% new\n"})
+    assert service.add_template(changed, replace=True).data["conf.cls"].endswith(b"% new\n")
+    assert service.remove_template("conf-2027") == [paper.id]
+    assert service.detail(paper.id)["format"]["verdict"] == "template_missing"
+    for tid in ("conf-2027", "article-en", "..", "../templates", ".incoming"):
+        with pytest.raises(TemplateNotFound):
+            service.remove_template(tid)
+
+
+def test_a_stop_between_the_two_renames_brings_the_old_template_back(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    templatestore.add(source(KIT))
+    rename, calls = os.rename, []
+
+    def stops(a: Any, b: Any) -> None:
+        calls.append(b)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        rename(a, b)
+
+    monkeypatch.setattr(templatestore.os, "rename", stops)
+    with pytest.raises(KeyboardInterrupt):
+        templatestore.add(source({**KIT, "conf.cls": CLASS + "% new\n"}), replace=True)
+    monkeypatch.setattr(templatestore.os, "rename", rename)
+    assert not (root / "conf-2027").exists()
+    assert get_template(None, "conf-2027").data["conf.cls"] == CLASS.encode()
+    assert names(root) == ["conf-2027"]
+
+
+def test_a_stop_after_the_second_rename_keeps_the_new_template(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    templatestore.add(source(KIT))
+    delete = templatestore._delete
+    monkeypatch.setattr(templatestore, "_delete", lambda _p: (_ for _ in ()).throw(KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        templatestore.add(source({**KIT, "conf.cls": CLASS + "% new\n"}), replace=True)
+    monkeypatch.setattr(templatestore, "_delete", delete)
+    assert [p.suffix for p in (root / ".incoming").iterdir() if p.suffix] == [".old"]
+    assert [t.data["conf.cls"] for t in list_templates(None) if t.layer == "user"] == [CLASS.encode() + b"% new\n"]
+
+
+def test_a_rename_that_fails_puts_the_old_template_back_at_once(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    templatestore.add(source(KIT))
+    rename = os.rename
+    monkeypatch.setattr(
+        templatestore.os, "rename", lambda a, b: rename(a, b) if Path(a).suffix == ".old" or ".incoming" in str(b) else (_ for _ in ()).throw(OSError("full"))
+    )
+    with pytest.raises(OSError, match="full"):
+        templatestore.add(source({**KIT, "conf.cls": CLASS + "% new\n"}), replace=True)
+    monkeypatch.setattr(templatestore.os, "rename", rename)
+    assert (root / "conf-2027/conf.cls").read_text() == CLASS and names(root) == ["conf-2027"]
+
+
+def test_an_import_of_another_process_is_left_alone(root: Path) -> None:
+    other = root / ".incoming" / "0123456789abcdef"
+    other.mkdir(parents=True)
+    templatestore.recover(root)
+    templatestore.add(source(KIT))
+    assert other.is_dir()
+    old = time.time() - 2 * 24 * 3600
+    os.utime(other, (old, old))
+    assert list_templates(None) and not other.exists()  # a day later it is the rest of a stop
+    lock = filelock.FileLock(str(root / ".lock"))
+    with lock, pytest.MonkeyPatch.context() as patch, pytest.raises(TemplateBusy):
+        patch.setattr(templatestore, "_LOCK_TIMEOUT_S", 0.1)
+        templatestore.remove("conf-2027")
+
+
+def test_a_build_that_is_prepared_keeps_the_template_it_read(workspace: Workspace) -> None:
+    from orange_core.papers.build import materialize
+
+    service = PaperService(workspace)
+    service.add_template(source(KIT))
+    paper = service.create(title="On limits", template="conf-2027")
+    (workspace.root / paper.dir / "sections/introduction.tex").write_text("\\section{One}\nPlain words.\n", encoding="utf-8")
+    prepared = service._prepare(service.get(paper.id), service.read_toml(paper.id))
+    service.add_template(source({**KIT, "conf.cls": CLASS + "% new\n"}), replace=True)
+    assert (materialize(prepared) / "conf.cls").read_text() == CLASS
+    assert prepared.template.sha256 != get_template(None, "conf-2027").sha256
+
+
+def test_a_template_of_the_project_stands_before_the_users_own(workspace: Workspace) -> None:
+    service = PaperService(workspace)
+    own = service.add_template(source(KIT))
+    shutil.copytree(own.root, workspace.root / ".orange/templates/conf-2027")
+    listed = {t["id"]: t for t in service.templates()}
+    assert (listed["conf-2027"]["layer"], listed["conf-2027"]["hides_user_template"]) == ("project", True)
+    assert not listed["article-en"]["hides_user_template"]
+    assert service.own_template("conf-2027").root == own.root
+    service.remove_template("conf-2027")
+    assert get_template(workspace, "conf-2027").layer == "project" and not own.root.exists()
+
+
+def test_only_a_template_that_builds_is_the_choice_of_its_venue(workspace: Workspace, no_tex: SimpleNamespace) -> None:
+    service = PaperService(workspace)
+    service.add_template(source(KIT), name="Conf 2026", venue="venue/iclr")
+    service.add_template(source(KIT), name="Conf 2027", venue="venue/iclr")
+    assert [t.id for t in service.venue_templates("venue/iclr", "en")] == ["conf-2027", "conf-2026"]
+    no_tex.ok = False
+    assert service.try_template("conf-2027").state == "failed"
+    assert [t.id for t in service.venue_templates("venue/iclr", "en")] == ["conf-2026"]
+    assert service.create(title="On limits", venue="venue/iclr").template == "conf-2026"
+    paper = service.create(title="On limits")
+    service.set_format(paper.id, {"template": "conf-2026"})
+    service.own_template("conf-2026").root.joinpath("conf.cls").write_text(CLASS + "% by hand\n")
+    assert "template_not_ready" in [g["gate"] for g in service.gates(paper.id)]
+    view = service.detail(paper.id)["format"]
+    assert (view["verdict"], view["problem"]["reason"]) == ("template_not_ready", "changed")
+
+
+def test_a_short_title_goes_where_the_class_prints_it(workspace: Workspace) -> None:
+    service = PaperService(workspace)
+    running = SAMPLE.replace("\\maketitle", "\\titlerunning{Made Up}\n\\authorrunning{Roebling}\n\\maketitle")
+    template = service.add_template(source({**KIT, "sample.tex": running}))
+    assert template.as_json()["short_title"] is True
+    paper = service.create(title="On the limits of everything", template="conf-2027", authors=["Ada Lovelace", "Alan Turing", "Kurt Goedel"])
+    section = workspace.root / paper.dir / "sections/introduction.tex"
+    section.write_text("\\section{One}\nPlain words.\n", encoding="utf-8")
+
+    def main() -> str:
+        return service._prepare(service.get(paper.id), service.read_toml(paper.id)).generated["main.tex"]
+
+    assert "\\titlerunning" not in main() and "\\authorrunning{A. Lovelace et al.}" in main()
+    service.set_format(paper.id, {"short_title": "  On   limits & more "})
+    assert service.read_toml(paper.id).format.short_title == "On limits & more"
+    assert "\\titlerunning{On limits \\& more}" in main()
+    assert service.detail(paper.id)["format"] is None or service.detail(paper.id)["format"]["short_title"] == "On limits & more"
+    service.set_format(paper.id, {"short_title": None})
+    assert "\\titlerunning" not in main() and "short_title" not in (workspace.root / paper.dir / "paper.toml").read_text()

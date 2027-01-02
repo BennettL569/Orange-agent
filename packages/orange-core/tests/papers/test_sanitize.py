@@ -224,7 +224,7 @@ def test_large_and_binary_files(tmp_path: Path) -> None:
 
 def test_template_mode() -> None:
     main = (
-        "\\documentclass{article}\\usepackage{x}\\makeatletter\\catcode`\\@=11\n"  # allowed in templates
+        "\\documentclass{article}\\usepackage{x}\\makeatletter\\catcode`\\@=11\\special{papersize=1in,1in}\n"  # allowed in templates
         "\\immediate\\write18{id}\n\\input{/etc/passwd}\n\\graphicspath{{../}{figures/}}\n\\openin1=x\n"
     )
     found = [(f.line, f.code, f.token) for f in sanitize_template_files({"main.tex": main.encode()})]

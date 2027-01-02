@@ -2931,7 +2931,7 @@ export interface PaperBuildRecord {
 
 /** One thing of the last build to look at; `what`: the caption of the float or the first words of the paragraph. */
 export interface PaperFormatIssue {
-  code: 'too_wide' | 'too_tall' | 'font_not_embedded' | 'font_type3' | 'low_resolution' | 'small_text';
+  code: 'too_wide' | 'too_tall' | 'font_not_embedded' | 'font_type3' | 'low_resolution' | 'small_text' | 'title_suppressed';
   kind: 'figure' | 'table' | 'algorithm' | 'formula' | 'paragraph' | 'reference' | 'title' | 'statement' | 'page' | 'picture' | 'document';
   number?: string;
   what?: string;
@@ -2964,6 +2964,77 @@ export interface PaperTemplate {
   venues: string[];
   /** With `venue` in the request: one of that venue (the automatic choice comes first). */
   official?: boolean;
+  /** Added from the files of a publisher: there is a report. */
+  imported: boolean;
+  /** Only a `ready` one can be used: `failed` its sample does not build, `changed` not tried since its files changed. */
+  state: 'ready' | 'failed' | 'changed';
+  /** It prints a short title in the page head. */
+  short_title: boolean;
+  /** One of the project that is used instead of the user's own with the same id. */
+  hides_user_template?: boolean;
+}
+
+/** Something to look at in an official template: `papers.template.note.<code>`. */
+export interface PaperTemplateNote {
+  code: string;
+  items?: string[];
+}
+
+/** What Orange found in the files of a publisher, and what its sample paper looked like. */
+export interface PaperTemplateReport {
+  imported_at: string | null;
+  sample: string | null;
+  licence: string | null;
+  /** `false`: the class needs something that Orange does not run. */
+  supported: boolean;
+  /** Path of the template's main file on this computer. */
+  main: string;
+  /** There is a sample PDF to open. */
+  pdf: boolean;
+  notes: PaperTemplateNote[];
+  unused: { why: string; count: number; files: string[] }[] | null;
+  trial: {
+    ok?: boolean;
+    pages?: number | null;
+    columns?: number | null;
+    /** `papers.template.part.<name>` */
+    found?: string[];
+    missing?: string[];
+    /** Words of the publisher's sample that are still in the PDF. */
+    sample_text?: string[];
+    undefined_citations?: number;
+    no_end?: boolean;
+    errors?: (BuildIssue & { text?: string })[];
+  };
+}
+
+export interface PaperTemplateDetail {
+  template: PaperTemplate;
+  /** `null`: made by hand, or Orange's own. */
+  report: PaperTemplateReport | null;
+}
+
+/** A sample paper of a publisher's files (`details.candidates` of `papers.template_choose_sample`). */
+export interface PaperTemplateSample {
+  file: string;
+  class: string;
+  options: string;
+  bibliography: string | null;
+  anonymous: boolean;
+  usable: boolean;
+  /** Why it is not usable, for example `biblatex`. */
+  reason: string;
+}
+
+/** `POST …/papers:templates`: a zip, or the files of a folder (`null`: only named). */
+export interface AddPaperTemplateRequest {
+  name: string;
+  content_base64?: string;
+  files?: { path: string; content_base64: string | null }[];
+  venue?: string | null;
+  title?: string | null;
+  sample?: string | null;
+  replace?: boolean;
 }
 
 /** `PUT …/papers/{pid}/format`: `null` removes a setting, a missing key keeps it. */
@@ -2972,6 +3043,7 @@ export interface PaperFormatRequest {
   template?: string | null;
   page_limit?: number | null;
   page_limit_counts?: PageCount | null;
+  short_title?: string | null;
   /** The `toml_file_sha256` of the paper that was shown (a changed file → 409). */
   toml_sha256?: string | null;
 }
@@ -2991,7 +3063,8 @@ export interface PaperFormatView {
     | 'over'
     | 'template_missing'
     | 'template_invalid'
-    | 'template_language';
+    | 'template_language'
+    | 'template_not_ready';
   /** `template_language`: the language of the paper. */
   detail?: string;
   /** `template_invalid`: see `PaperGate`. */
@@ -3015,6 +3088,10 @@ export interface PaperFormatView {
   template: string | null;
   template_name: string | null;
   template_layer: 'project' | 'user' | 'builtin' | null;
+  /** What the template asks for and Orange leaves empty. */
+  open_places?: PaperTemplateNote[];
+  /** The paper's short title for the page head. */
+  short_title?: string | null;
   pages?: {
     total: number | null;
     /** The last page with main text or one of its figures and tables. */
@@ -3259,6 +3336,7 @@ export interface PaperDetail extends Paper {
     sections?: string[];
     appendix?: string[];
     keywords?: string[];
+    format?: { short_title?: string };
     [key: string]: unknown;
   };
   toml_error?: { code: string; message?: string; details?: Record<string, unknown> };
@@ -3291,6 +3369,8 @@ export interface CreatePaperRequest {
   points?: string[];
   authors?: PaperAuthorInput[];
   keywords?: string[];
+  /** Missing or `null`: Orange chooses it (the official one of the venue when there is one). */
+  template?: string | null;
 }
 
 export interface MarkPaperRequest {

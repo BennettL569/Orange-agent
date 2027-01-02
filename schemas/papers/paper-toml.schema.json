@@ -71,6 +71,19 @@
           ],
           "default": null,
           "title": "Page Limit Counts"
+        },
+        "short_title": {
+          "anyOf": [
+            {
+              "maxLength": 100,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Short Title"
         }
       },
       "title": "FormatSettings",

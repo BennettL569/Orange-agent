@@ -1475,12 +1475,29 @@ class OrangeClient:
         """With ``venue``: its official templates for papers in ``language`` first (``official: true``)."""
         return unwrap_items(self._get(f"/workspaces/{_seg(ws)}/papers:templates", venue=venue, language=language))
 
+    def add_paper_template(self, ws: str, body: dict[str, Any]) -> dict[str, Any]:
+        """``POST …/papers:templates`` → ``{template, report}``; the server builds a sample with it."""
+        return self._post(f"/workspaces/{_seg(ws)}/papers:templates", _drop_none(body), timeout=400.0)
+
+    def paper_template(self, ws: str, tid: str) -> dict[str, Any]:
+        return self._get(f"/workspaces/{_seg(ws)}/papers:templates/{_seg(tid)}")
+
+    def try_paper_template(self, ws: str, tid: str) -> dict[str, Any]:
+        return self._post(f"/workspaces/{_seg(ws)}/papers:templates/{_seg(tid)}/trial", timeout=400.0)
+
+    def set_paper_template_venues(self, ws: str, tid: str, venues: list[str]) -> dict[str, Any]:
+        return self.request("PATCH", f"/workspaces/{_seg(ws)}/papers:templates/{_seg(tid)}", json_body={"venues": venues})
+
+    def remove_paper_template(self, ws: str, tid: str) -> dict[str, Any]:
+        """→ ``{papers}``: those of the project that used it."""
+        return self.request("DELETE", f"/workspaces/{_seg(ws)}/papers:templates/{_seg(tid)}")
+
     def get_paper(self, ws: str, pid: str) -> dict[str, Any]:
         return self._get(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}")
 
     def set_paper_format(self, ws: str, pid: str, changes: dict[str, Any]) -> dict[str, Any]:
-        """``PUT …/papers/{pid}/format {venue?, template?, page_limit?, page_limit_counts?, toml_sha256?}`` → the
-        paper (``null`` removes a setting, a missing key keeps it)."""
+        """``PUT …/papers/{pid}/format {venue?, template?, page_limit?, page_limit_counts?, short_title?,
+        toml_sha256?}`` → the paper (``null`` removes a setting, a missing key keeps it)."""
         return self.request("PUT", f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/format", json_body=dict(changes))
 
     def paper_values(self, ws: str, pid: str) -> dict[str, Any]:

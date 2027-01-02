@@ -70,6 +70,7 @@ class PaperFormatSettingsData(BaseModel):
 
     page_limit: int | None = None
     page_limit_counts: str | None = None
+    short_title: str | None = None
 
 
 class _PaperMetadata(BaseModel):

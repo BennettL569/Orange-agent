@@ -149,6 +149,10 @@ def test_server_and_cli_speak_the_same_version() -> None:
         (2, ["run", "import", "results"]),
         (3, ["paper", "format", "W0001"]),
         (3, ["paper", "format", "W0001", "--page-limit", "9"]),
+        (3, ["template", "add", "results"]),
+        (3, ["template", "list"]),
+        (3, ["template", "update", "conf-2027", "--try"]),
+        (3, ["template", "remove", "conf-2027", "--yes"]),
     ],
 )
 def test_a_server_from_before_the_update_is_named(

@@ -398,7 +398,7 @@
       "description": "One thing of the last build to look at. It names the thing by kind, number and place and holds no\nword of the paper: clients read caption and first words from the source when they show it.",
       "properties": {
         "code": {
-          "description": "``too_wide``, ``too_tall``, ``font_not_embedded``, ``font_type3``, ``low_resolution``, ``small_text``.",
+          "description": "``too_wide``, ``too_tall``, ``font_not_embedded``, ``font_type3``, ``low_resolution``, ``small_text``,\n``title_suppressed`` (the class prints a sentence of its own instead of a long title in the page head).",
           "title": "Code",
           "type": "string"
         },

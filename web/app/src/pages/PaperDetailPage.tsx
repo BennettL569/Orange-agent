@@ -436,7 +436,7 @@ const CHECKLIST: { id: string; gates: string[] }[] = [
   { id: 'policy', gates: ['venue_profile_missing', 'ai_text_prohibited', 'ai_text_rewrite_future'] },
   { id: 'disclosure', gates: ['disclosure_not_placed', 'disclosure_missing'] },
   { id: 'build', gates: ['build', 'build_outdated', 'undefined_citations', 'undefined_references'] },
-  { id: 'format', gates: ['pages_over_limit', 'format_unchecked', 'template_missing', 'template_invalid', 'template_language'] },
+  { id: 'format', gates: ['pages_over_limit', 'format_unchecked', 'template_missing', 'template_invalid', 'template_language', 'template_not_ready'] },
   { id: 'review', gates: ['review_missing', 'review_blockers', 'review_outdated'] },
 ];
 const KNOWN_GATES = new Set(CHECKLIST.flatMap((c) => c.gates));

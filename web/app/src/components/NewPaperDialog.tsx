@@ -1,7 +1,7 @@
 import { useId, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router';
 import type { PaperAuthorInput, PaperType, WorkspaceId } from '@orange/sdk';
-import { useConfig, useCreatePaper, useRuns, useStartPaperWriting, useVenues } from '../api/hooks';
+import { useConfig, useCreatePaper, usePaperTemplates, useRuns, useStartPaperWriting, useVenues } from '../api/hooks';
 import { useExperiments } from '../api/runsHooks';
 import { useReadOnly } from '../api/useReadOnly';
 import { useT } from '../i18n/useT';
@@ -52,6 +52,7 @@ export function NewPaperDialog({
   const [type, setType] = useState<PaperType>('empirical');
   const [language, setLanguage] = useState<'en' | 'zh-CN' | null>(null);
   const [venue, setVenue] = useState<string | null>(null);
+  const [picked, setPicked] = useState('');
   const [authors, setAuthors] = useState<PaperAuthorInput[]>([{ name: '', affiliation: '' }]);
   const [keywords, setKeywords] = useState('');
   const [startWriting, setStartWriting] = useState(true);
@@ -59,10 +60,14 @@ export function NewPaperDialog({
   const [pickedRuns, setPickedRuns] = useState<string[]>([]);
   const experiments = useExperiments(ws);
   const runs = useRuns(ws);
-  const ids = { title: useId(), type: useId(), language: useId(), venue: useId(), keywords: useId(), authors: useId() };
+  const ids = { title: useId(), type: useId(), language: useId(), venue: useId(), template: useId(), keywords: useId(), authors: useId() };
   const chosenLanguage = language ?? defaultLanguage(config.data?.locale.paper_language);
   const titleHint = chosenLanguage === 'en' && /\p{Script=Han}/u.test(title);
   const chosenVenue = venue ?? primary;
+  const templates = usePaperTemplates(ws, chosenVenue, chosenLanguage);
+  const usable = (templates.data ?? []).filter((x) => x.languages.includes(chosenLanguage) && x.state === 'ready');
+  const automatic = usable.find((x) => x.official) ?? usable.find((x) => x.layer === 'builtin');
+  const template = usable.some((x) => x.id === picked) ? picked : '';
   const busy = create.isPending || write.isPending;
 
   const setAuthor = (i: number, patch: Partial<PaperAuthorInput>) =>
@@ -77,6 +82,7 @@ export function NewPaperDialog({
         type,
         paper_language: chosenLanguage,
         venue: chosenVenue || null,
+        ...(template ? { template } : {}),
         points,
         authors: authors
           .map((a) => ({ name: a.name.trim(), affiliation: a.affiliation?.trim() || undefined }))
@@ -182,6 +188,16 @@ export function NewPaperDialog({
                 ))}
               </optgroup>
             )}
+          </select>
+        </Field>
+        <Field label={t('web.paper.format.template')} htmlFor={ids.template}>
+          <select id={ids.template} className="input" value={template} onChange={(e) => setPicked(e.target.value)}>
+            <option value="">{automatic ? t('web.paper.new.template_auto', { name: automatic.name }) : t('web.paper.format.template_auto')}</option>
+            {usable.map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.name}
+              </option>
+            ))}
           </select>
         </Field>
         <fieldset className="mb-3" aria-describedby={`${ids.authors}-hint`}>

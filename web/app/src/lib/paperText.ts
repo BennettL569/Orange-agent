@@ -1,4 +1,4 @@
-import type { BuildIssue, CiteFinding, LintFinding, PaperFormatIssue, PaperFormatView, PaperGate, PaperHistoryEntry, ReviewItem } from '@orange/sdk';
+import type { BuildIssue, CiteFinding, LintFinding, PaperFormatIssue, PaperFormatView, PaperGate, PaperHistoryEntry, PaperTemplateNote, ReviewItem } from '@orange/sdk';
 import { humanizeKey, useT, type MessageValues, type Translator } from '../i18n/useT';
 
 /**
@@ -62,6 +62,17 @@ export function formatSentence(tr: Pick<Translator, 't' | 'tryT'>, f: PaperForma
 function gateDetail(tr: Pick<Translator, 'tryT'>, gate: string, { detail = '', problem }: Pick<PaperGate, 'detail' | 'problem'>): string {
   if (problem) return tr.tryT(`errors.papers.template_invalid.reason.${problem.reason}`, problem) ?? problem.reason;
   return (gate === 'template_language' && tr.tryT(`papers.language.${detail}`)) || detail;
+}
+
+/** Names in a sentence: the first eight, and how many more. */
+export function joined(tr: Pick<Translator, 't'>, items: readonly string[], count = items.length, shown = 8): string {
+  const text = items.slice(0, shown).join(tr.t('points.view.list_separator'));
+  return count > shown ? tr.t('papers.template.and_more', { items: text, count: count - shown }) : text;
+}
+
+/** One thing to look at in an official template: `papers.template.note.<code>`. */
+export function noteText(tr: Pick<Translator, 't' | 'tryT'>, note: PaperTemplateNote): string {
+  return tr.tryT(`papers.template.note.${note.code}`, { items: joined(tr, note.items ?? []) }) ?? humanizeKey(note.code);
 }
 
 /** One thing the last build is to be looked at for: `papers.format.issue.<code>` about `papers.format.what.<kind>`. */

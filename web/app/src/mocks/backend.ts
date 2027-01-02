@@ -40,7 +40,10 @@ import {
   type PointStatus,
   type PointSummary,
   type PaperFormatRequest,
+  type AddPaperTemplateRequest,
   type PaperTemplate,
+  type PaperTemplateReport,
+  type PaperTemplateSample,
   type PaperWordRecord,
   type ProviderInfo,
   type ProviderKind,
@@ -260,11 +263,25 @@ function createState() {
     plans: createPlansState(),
     papers: createMockPapers(),
     templates: [
-      { id: 'article-en', name: 'General article', layer: 'builtin', languages: ['en'], venues: [] },
-      { id: 'article-zh-cn', name: 'General article (Chinese)', layer: 'builtin', languages: ['zh-CN'], venues: [] },
-      { id: 'neurips-2027', name: 'NeurIPS 2027', layer: 'user', languages: ['en'], venues: ['neurips'] },
-      { id: 'my-conf', name: 'My conference', layer: 'user', languages: ['en'], venues: [] },
+      { id: 'article-en', name: 'General article', layer: 'builtin', languages: ['en'], venues: [], imported: false, state: 'ready', short_title: false },
+      { id: 'article-zh-cn', name: 'General article (Chinese)', layer: 'builtin', languages: ['zh-CN'], venues: [], imported: false, state: 'ready', short_title: false },
+      { id: 'neurips-2027', name: 'NeurIPS 2027', layer: 'user', languages: ['en'], venues: ['neurips'], imported: true, state: 'ready', short_title: true },
+      { id: 'my-conf', name: 'My conference', layer: 'user', languages: ['en'], venues: [], imported: false, state: 'ready', short_title: false },
     ] as PaperTemplate[],
+    /** What the next import or trial finds; tests change it. */
+    templateReport: {
+      imported_at: '2026-11-28T12:00:00Z',
+      sample: 'sample.tex',
+      licence: null,
+      supported: true,
+      main: '/home/ada/.orange/templates/neurips-2027/main.tex',
+      pdf: true,
+      notes: [{ code: 'no_place_for_keywords', items: [] }],
+      unused: [{ why: 'installer', count: 2, files: ['style.ins', 'style.dtx'] }],
+      trial: { ok: true, pages: 3, columns: 2, found: ['title', 'abstract'], missing: ['keywords'] },
+    } as PaperTemplateReport,
+    /** Several sample papers among the files of an import: it asks which one. */
+    templateSamples: [] as PaperTemplateSample[],
     references: createMockReferences(),
     history: {
       status: 'ok' as HistoryStatus,
@@ -1231,7 +1248,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       return json({ items: state.papers.filter((p) => all || p.detail.status !== 'archived').map((p) => p.detail) });
     }
     if (sub === '/papers' && method === 'POST') {
-      const b = body as { title?: string; type?: string; paper_language?: string; venue?: string | null; points?: string[]; authors?: { name: string }[] };
+      const b = body as { title?: string; type?: string; paper_language?: string; venue?: string | null; template?: string | null; points?: string[]; authors?: { name: string }[] };
       if (!b?.title?.trim()) return error(422, 'validation_failed', 'title is required', { fields: ['title'] });
       const ai = (b.authors ?? []).find((a) => AI_NAME.test(a.name.trim()));
       if (ai) return error(422, 'papers.ai_author_forbidden', `${ai.name} is not a person`, { name: ai.name, reason: 'ai_system' });
@@ -1251,7 +1268,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
           type: (b.type as MockPaper['detail']['type']) ?? 'empirical',
           paper_language: b.paper_language ?? 'en',
           venue,
-          template: b.paper_language === 'zh-CN' ? 'article-zh-cn' : 'article-en',
+          template: b.template ? b.template : b.paper_language === 'zh-CN' ? 'article-zh-cn' : 'article-en',
           points: b.points ?? [],
           experiments: [],
           runs: [],
@@ -1333,6 +1350,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       if (b.venue !== undefined) p.detail.venue = b.venue;
       if (b.template !== undefined) p.detail.template = b.template;
       if (b.page_limit !== undefined) p.detail.page_limit = { pages: b.page_limit, counts: b.page_limit ? (b.page_limit_counts ?? 'main_text') : null, own: b.page_limit !== null };
+      if (b.short_title !== undefined) p.detail.toml = { ...p.detail.toml, format: { short_title: b.short_title ?? undefined } };
       p.detail.toml_file_sha256 = fakeSha(JSON.stringify(b));
       return json(p.detail);
     }
@@ -2812,8 +2830,29 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       const items = state.templates.map((x) => (venue ? { ...x, official: x.venues.includes(venue) && x.languages.includes(query.get('language') ?? 'en') } : x));
       return json({ items: items.sort((a, b) => Number('official' in b && b.official) - Number('official' in a && a.official)) });
     }
-    if (sub.startsWith('/papers:templates/') && method === 'PATCH') {
-      const found = state.templates.find((x) => x.id === decodeURIComponent(sub.split('/')[2]!) && x.layer === 'user');
+    if (sub === '/papers:templates' && method === 'POST') {
+      const b = body as AddPaperTemplateRequest;
+      if (state.templateSamples.length > 0 && !b.sample) {
+        return error(409, 'papers.template_choose_sample', 'several sample papers', { candidates: state.templateSamples });
+      }
+      const name = b.title || b.name.replace(/\.zip$/, '');
+      const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      const old = state.templates.find((x) => x.id === id);
+      if (old && !b.replace) return error(409, 'papers.template_exists', 'there already', { template: id, layer: old.layer, papers: 'none' });
+      const made: PaperTemplate = {
+        id, name, layer: 'user', languages: ['en'], venues: b.venue ? [b.venue] : [], imported: true, state: state.templateReport.trial.ok ? 'ready' : 'failed', short_title: false,
+      }; // prettier-ignore
+      state.templates = [...state.templates.filter((x) => x !== old), made];
+      return json({ template: made, report: state.templateReport }, 201);
+    }
+    if (sub.startsWith('/papers:templates/')) {
+      const found = state.templates.find((x) => x.id === decodeURIComponent(sub.split('/')[2]!) && (method === 'GET' || x.layer === 'user'));
+      if (found && method === 'DELETE') {
+        state.templates = state.templates.filter((x) => x !== found);
+        return json({ papers: state.papers.filter((p) => p.detail.template === found.id).map((p) => p.detail.id) });
+      }
+      if (found && method === 'POST') found.state = state.templateReport.trial.ok ? 'ready' : 'failed';
+      if (found && method !== 'PATCH') return json({ template: found, report: found.imported ? state.templateReport : null });
       if (!found) return error(404, 'papers.template_not_found', 'not one of your own templates', { template: sub.split('/')[2] });
       found.venues = (body as { venues: string[] }).venues;
       return json(found);

@@ -50,7 +50,7 @@ from orange_core.experiments.model import RunMark
 from orange_core.experiments.service import ExperimentService
 from orange_core.ids import new_id
 from orange_core.literature.library import Library
-from orange_core.papers import aiuse, layout
+from orange_core.papers import aiuse, layout, templatestore
 from orange_core.papers import events as pevents
 from orange_core.papers import files as paper_files
 from orange_core.papers.build import (
@@ -82,6 +82,7 @@ from orange_core.papers.errors import (
     TemplateInvalid,
     TemplateLanguageMismatch,
     TemplateNotFound,
+    TemplateNotReady,
     WordRunning,
 )
 from orange_core.papers.figures import FigureInputs
@@ -109,6 +110,7 @@ from orange_core.papers.states import (
     PaperStatus,
     plan_transition,
 )
+from orange_core.papers.templatefiles import Source
 from orange_core.papers.templates import (
     DEFAULT_TEMPLATES,
     Template,
@@ -130,6 +132,7 @@ from orange_core.papers.values import (
 from orange_core.papers.visible import blocking_pieces
 from orange_core.papers.word import WordResult, find_pandoc, read_reference_doc, resolve_csl
 from orange_core.papers.word import export as run_word_export
+from orange_core.paths import home_paths
 from orange_core.workspace import PAPER_BUILD_GITIGNORE_LINE, PAPER_EXPORT_GITIGNORE_LINE
 
 if TYPE_CHECKING:
@@ -203,11 +206,12 @@ def _source_date_epoch(paper: Paper) -> int:
     return max(0, int(paper.created_at.timestamp()))
 
 
-_TEMPLATE_ERRORS = (TemplateNotFound, TemplateInvalid, TemplateLanguageMismatch)
+_TEMPLATE_ERRORS = (TemplateNotFound, TemplateInvalid, TemplateLanguageMismatch, TemplateNotReady)
 
 
 def _template_gate(exc: OrangeError) -> dict[str, Any]:
-    """The gate of a paper whose template cannot be used (``problem``: the details of :class:`TemplateInvalid`)."""
+    """The gate of a paper whose template cannot be used (``problem``: the details of :class:`TemplateInvalid` or
+    :class:`TemplateNotReady`)."""
     gate: dict[str, Any] = {"gate": exc.code.removeprefix("papers."), "items": [str(exc.details.get("template") or "")]}
     if isinstance(exc, TemplateNotFound):
         gate["gate"] = "template_missing"
@@ -410,10 +414,10 @@ class PaperService:
         toml_sha256: str | None = None,
         actor: Actor | None = None,
     ) -> Paper:
-        """Change ``venue``, ``template``, ``page_limit`` and ``page_limit_counts`` in ``paper.toml`` (those in
-        ``changes``; ``None`` removes one), every other byte stays. ``toml_sha256``: the file the client saw; a
-        changed one is a conflict. The paper's text is not touched, so a self-check that stood before stands
-        after a new template or limit too; not after a new venue: the reviewers read the paper for the old one."""
+        """Change ``venue``, ``template``, ``page_limit``, ``page_limit_counts`` and ``short_title`` in ``paper.toml``
+        (those in ``changes``; ``None`` removes one), every other byte stays. ``toml_sha256``: the file the client saw;
+        a changed one is a conflict. The paper's text is not touched, so a self-check that stood before stands after a
+        new template, limit or short title too; not after a new venue: the reviewers read the paper for the old one."""
         from orange_core.errors import ConflictError, ValidationFailed
 
         paper = self.get(paper_id)
@@ -432,7 +436,9 @@ class PaperService:
                     details={"paper": paper.id, "expected_sha256": toml_sha256, "sha256": digest},
                 )
             if "template" in changes and changes["template"] is not None:
-                get_template(self.ws, str(changes["template"]), language=before.paper_language)
+                get_template(self.ws, str(changes["template"]), language=before.paper_language).check_ready()
+            if "short_title" in changes:
+                changes["short_title"] = " ".join(str(changes["short_title"] or "").split()) or None
             if {"page_limit", "page_limit_counts"} & set(changes):
                 # the two are written and removed together: a limit says what it counts
                 changes.setdefault("page_limit", before.format.page_limit)
@@ -446,7 +452,7 @@ class PaperService:
             raw = paper_files.read_bytes(folder, path, paper=paper.id)
             text = raw.decode("utf-8")
             for key, value in changes.items():
-                text = set_value(text, "format" if key.startswith("page_limit") else None, key, value)
+                text = set_value(text, "format" if key in FormatSettings.model_fields else None, key, value)
             if text.encode("utf-8") == raw:
                 return paper
             try:
@@ -519,7 +525,7 @@ class PaperService:
         run_ids = self._check_runs(runs)
         venue_id = self._check_venue(venue)
         if template:
-            template_id = get_template(self.ws, template, language=language).id
+            template_id = get_template(self.ws, template, language=language).check_ready().id
         else:
             venue_template = self.venues.get(venue_id).template if venue_id else None
             template_id = default_template_id(language, venue_template, self.ws, venue_id)
@@ -843,6 +849,43 @@ class PaperService:
         before = get_template(self.ws, template_id).spec.venues
         return set_venues(self.ws, template_id, [v if v in before else self._check_venue(v) or v for v in venues])
 
+    def templates(self, locale: str = "en") -> list[dict[str, Any]]:
+        """Every template as the clients list it. ``hides_user_template``: the project brings one of the same id."""
+        own = home_paths(create=False).root / "templates"
+        return [
+            tpl.as_json(locale) | {"hides_user_template": tpl.layer == "project" and (own / tpl.id).is_dir()}
+            for tpl in list_templates(self.ws)
+        ]
+
+    def papers_with_template(self, template_id: str) -> list[str]:
+        """The papers of this project whose ``paper.toml`` names the template, as last recorded."""
+        return [p.id for p in self.list() if p.template == template_id]
+
+    def add_template(
+        self, source: Source, *, name: str | None = None, venue: str | None = None, sample: str | None = None, replace: bool = False
+    ) -> Template:
+        """Add a publisher's template to the user's own folder and try it
+        (:func:`orange_core.papers.templatestore.add`); ``venue``: whose official template it is."""
+        return templatestore.add(
+            source, name=name, venue=self._check_venue(venue), sample=sample, replace=replace, used_by=self.papers_with_template
+        )
+
+    def own_template(self, template_id: str) -> Template:
+        """A template of the user's own folder, also when the project brings one of the same id."""
+        template = get_template(None, template_id)
+        if template.layer != "user":
+            raise TemplateNotFound(f"{template_id!r} is not one of your own templates", details={"template": template_id})
+        return template
+
+    def try_template(self, template_id: str) -> Template:
+        return templatestore.try_again(self.own_template(template_id))
+
+    def remove_template(self, template_id: str) -> list[str]:
+        """Delete a template of the user's own folder; the papers of this project that used it."""
+        papers = self.papers_with_template(template_id)
+        templatestore.remove(template_id)
+        return papers
+
     def venue_templates(self, venue: str | None, language: str) -> list[Template]:
         """The official templates of ``venue`` for papers in ``language``, the automatic choice first."""
         profile = self._profile(venue)
@@ -968,6 +1011,7 @@ class PaperService:
         toml = self.read_toml(paper_id, actor=actor)
         paper = self.get(paper_id)
         transition = plan_transition(paper.status, PaperAction.BUILD)  # refuses cancelled / archived papers
+        self._template(toml).check_ready()
         lock = self._lock(paper.id, timeout=0)
         try:
             lock.acquire()
@@ -2218,6 +2262,8 @@ class PaperService:
             "template": template_id,
             "template_name": template.spec.display_name(locale) if template is not None else template_id,
             "template_layer": template.layer if template is not None else None,
+            "open_places": template.open_places if template is not None else [],
+            "short_title": toml.format.short_title,
         }
         if facts is not None and verdict != "outdated":  # those of another template or other rules mislead
             view |= facts.model_dump(mode="json")

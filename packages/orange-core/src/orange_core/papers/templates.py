@@ -15,10 +15,20 @@ A template is a folder with ``template.toml`` and a ``main.tex`` containing Oran
     venues = []                           # it is the official template of these venues ("venue/iclr"): only
                                           # then are the pages of a paper compared with a venue's limit
 
+    [front]                               # how the class writes the title block; without it as \\author{…},
+                                          # the abstract environment and a line of keywords
+    authors = "ieee"                      # article | names | ieee | elsarticle | acm | llncs | aaai | none
+    abstract = ["\\\\begin{abstract}", "\\\\end{abstract}"]
+    keywords = ["\\\\begin{IEEEkeywords}", "comma", "\\\\end{IEEEkeywords}"]   # comma | semicolon | sep | and; without
+                                          # the marker @@ORANGE_KEYWORDS@@ they end the abstract
+    short_title = "\\\\titlerunning{"      # written by @@ORANGE_RUNNING@@
+    short_authors = "\\\\authorrunning{"
+
     [bibliography]                        # preferred bibliography setup
     backend = "bibtex"                    # bibtex | biber
-    package = "natbib"                    # natbib | gbt7714 | biblatex
-    style = "plainnat"
+    package = "natbib"                    # natbib | gbt7714 | biblatex | class (the class or the preamble
+                                          # handles citations; Orange loads only what its own text needs)
+    style = "plainnat"                    # "-": a style file of the template sets it
     options = "round"
     cite_command = "\\\\citep"              # what [@key] becomes
     requires = []                         # TeX files that must exist (kpsewhich), else the next fallback
@@ -29,7 +39,14 @@ A template is a folder with ``template.toml`` and a ``main.tex`` containing Oran
 Markers in ``main.tex`` (each on its own): ``@@ORANGE_HEADER@@``, ``@@ORANGE_PREAMBLE@@`` (values,
 disclosure, ``\\todo``, bibliography package — before ``hyperref``), ``@@ORANGE_TITLE@@``,
 ``@@ORANGE_AUTHORS@@``, ``@@ORANGE_ABSTRACT@@``, ``@@ORANGE_KEYWORDS@@`` (optional), ``@@ORANGE_BODY@@``,
-``@@ORANGE_BACKMATTER@@`` (acknowledgements, AI-use statement, references, appendix).
+``@@ORANGE_BACKMATTER@@`` (acknowledgements, AI-use statement, references, appendix); optional too:
+``@@ORANGE_RUNNING@@`` (short title and authors for the page head) and ``@@ORANGE_TITLE_OPTION@@`` (the short title
+as the option of ``\\title``). In a template with ``[front]`` ``@@ORANGE_AUTHORS@@`` writes whole commands, except in
+the style ``article``, where it stands inside ``\\author{…}``.
+
+An official template that Orange imported (:mod:`~orange_core.papers.templatestore`) also has ``import.json``, the
+report of the import and of the last trial build, and ``sample.pdf``. It can be used once its sample builds
+(:attr:`Template.state`); a template without a report was made by hand and counts as ready.
 
 Layers: the project's ``.orange/templates/<id>/`` wins over the user's ``~/.orange/templates/<id>/``,
 which wins over the built-in ``content/templates/<id>/`` (written for Orange, Apache-2.0; no
@@ -42,6 +59,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import logging
 import os
 import re
@@ -50,12 +68,17 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from orange_core.papers import files as paper_files
-from orange_core.papers.errors import TemplateInvalid, TemplateLanguageMismatch, TemplateNotFound
+from orange_core.papers.errors import (
+    TemplateInvalid,
+    TemplateLanguageMismatch,
+    TemplateNotFound,
+    TemplateNotReady,
+)
 from orange_core.papers.sanitize import (
     SourceFinding,
     check_environment_name,
@@ -70,7 +93,9 @@ if TYPE_CHECKING:
 __all__ = [
     "DEFAULT_TEMPLATES",
     "MARKERS",
+    "OPEN_PLACES",
     "BibConfig",
+    "Front",
     "Template",
     "TemplateSpec",
     "choose_bibliography",
@@ -83,6 +108,11 @@ __all__ = [
 ]
 
 TEMPLATE_FILE = "template.toml"
+INCOMING = ".incoming"
+REPORT_FILE = "import.json"
+SAMPLE_PDF = "sample.pdf"
+#: Notes of an import that stay true for every paper with the template: places that Orange does not fill.
+OPEN_PLACES = frozenset({"authors_not_mapped", "second_abstract_empty", "english_title_abstract", "after_first_heading", "ccs_concepts"})
 DEFAULT_TEMPLATES = {"en": "article-en", "zh-CN": "article-zh-cn"}
 MARKERS = (
     "@@ORANGE_HEADER@@",
@@ -93,7 +123,7 @@ MARKERS = (
     "@@ORANGE_BODY@@",
     "@@ORANGE_BACKMATTER@@",
 )
-OPTIONAL_MARKERS = ("@@ORANGE_KEYWORDS@@",)
+OPTIONAL_MARKERS = ("@@ORANGE_KEYWORDS@@", "@@ORANGE_RUNNING@@", "@@ORANGE_TITLE_OPTION@@")
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _VENUE_RE = re.compile(r"^(?:tier|venue)/[a-z0-9-]{1,80}$")
 _FILE_EXTENSIONS = (
@@ -106,18 +136,23 @@ _FILE_EXTENSIONS = (
     ".def",
     ".cfg",
     ".clo",
+    ".fd",
+    ".ldf",
+    ".lbx",
     ".pdf",
     ".png",
     ".jpg",
+    ".jpeg",
 )
-TEX_EXTENSIONS = (".tex", ".sty", ".cls", ".def", ".cfg", ".clo", ".bbx", ".cbx")
+TEX_EXTENSIONS = (".tex", ".sty", ".cls", ".def", ".cfg", ".clo", ".bbx", ".cbx", ".fd", ".ldf", ".lbx")
+_OPENING_RE = re.compile(r"\\begin\{[A-Za-z]+\*?\}|(?:\\renewcommand\{\\[A-Za-z@]+\}|\\[A-Za-z@]+)\{")
 
 
 class BibConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     backend: Literal["bibtex", "biber"]
-    package: Literal["natbib", "gbt7714", "biblatex"]
+    package: Literal["natbib", "gbt7714", "biblatex", "class"]
     style: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,64}$")
     options: str = Field(default="", pattern=r"^[A-Za-z0-9_=,&.-]{0,200}$")
     cite_command: str = Field(pattern=r"^\\[A-Za-z]{1,30}$")
@@ -137,6 +172,42 @@ class BibConfig(BaseModel):
         return f"{self.package}/{self.style} ({self.backend})"
 
 
+def _closes(opening: str, closing: str) -> bool:
+    if not _OPENING_RE.fullmatch(opening):
+        return False
+    return closing == ("}" if opening.endswith("{") else opening.replace("\\begin", "\\end", 1))
+
+
+class Front(BaseModel):
+    """How a class writes the title block: pieces of LaTeX of a fixed form, nothing else gets into ``main.tex``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    authors: Literal["article", "names", "ieee", "elsarticle", "acm", "llncs", "aaai", "none"] = "article"
+    """``none``: Orange cannot write the author block of this class."""
+    abstract: list[str] = Field(default=["\\begin{abstract}", "\\end{abstract}"], min_length=2, max_length=2)
+    keywords: list[str] | None = Field(default=None, min_length=3, max_length=3)
+    """Opening, separator, closing."""
+    short_title: str | None = None
+    short_authors: str | None = None
+
+    @field_validator("abstract", "keywords")
+    @classmethod
+    def _pair(cls, value: list[str] | None) -> list[str] | None:
+        if value is not None and not _closes(value[0], value[-1]):
+            raise ValueError(f"not \\begin{{…}} and \\end{{…}}, or a command and }}: {value!r}")
+        if value is not None and len(value) == 3 and value[1] not in ("comma", "semicolon", "sep", "and"):
+            raise ValueError(f"the separator is comma, semicolon, sep or and: {value[1]!r}")
+        return value
+
+    @field_validator("short_title", "short_authors")
+    @classmethod
+    def _command(cls, value: str | None) -> str | None:
+        if value is not None and not (value.endswith("{") and _OPENING_RE.fullmatch(value)):
+            raise ValueError(f"not a command: {value!r}")
+        return value
+
+
 class TemplateSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -153,6 +224,7 @@ class TemplateSpec(BaseModel):
     text in addition to :data:`~orange_core.papers.sanitize.BODY_ENVIRONMENTS`."""
     venues: list[str] = Field(default_factory=list, max_length=50)
     """The venues (profile ids) whose official template it is."""
+    front: Front | None = None
     bibliography: BibConfig
     fallbacks: list[BibConfig] = Field(default_factory=list)
 
@@ -271,8 +343,46 @@ class Template:
         read = {rel: data for rel, data in self.data.items() if rel == self.spec.main or rel.lower().endswith(TEX_EXTENSIONS)}
         return found + sanitize_template_files(read)
 
+    @cached_property
+    def report(self) -> dict[str, Any] | None:
+        """``import.json``: what Orange read from the official files and how the last trial went. ``None``: a template
+        made by hand; empty: the file cannot be read."""
+        path = self.root / REPORT_FILE
+        if not os.path.lexists(path):
+            return None
+        try:
+            found = json.loads(paper_files.read_text(self.root, path))
+        except (OSError, ValueError, TemplateInvalid, paper_files.PaperFileLink):
+            return {}
+        return found if isinstance(found, dict) else {}
+
+    @property
+    def state(self) -> Literal["ready", "failed", "changed"]:
+        """``ready``: the sample of these files built (or the template was made by hand); ``changed``: the files are not
+        those of the last trial."""
+        if self.report is None:
+            return "ready"
+        trial = self.report.get("trial")
+        trial = trial if isinstance(trial, dict) else {}
+        if trial.get("template_sha256") != self.sha256:
+            return "changed"
+        return "ready" if trial.get("ok") is True else "failed"
+
+    def check_ready(self) -> Template:
+        """The template when its sample builds, else :class:`TemplateNotReady`."""
+        if self.state != "ready":
+            raise TemplateNotReady(
+                f"the sample of template {self.id} does not build yet", details={"template": self.id, "reason": self.state}
+            )
+        return self
+
     def check(self) -> Template:
-        """The template when a build can use it, else :class:`TemplateInvalid` with the first reason."""
+        """The template when a build can use it, else :class:`TemplateInvalid` with the first reason, or
+        :class:`TemplateNotReady`."""
+        return self.check_files().check_ready()
+
+    def check_files(self) -> Template:
+        """The template when nothing is wrong with its files, whether its sample builds or not."""
         self.main_text()
         for f in self.findings[:1]:
             reason = f.code if f.code == "file_missing" else "file"
@@ -304,7 +414,21 @@ class Template:
             "bibliography": self.spec.bibliography.label,
             "license": self.spec.license,
             "venues": list(self.spec.venues),
+            "imported": self.report is not None,
+            "state": self.state,
+            "open_places": self.open_places,
+            "short_title": bool(self.spec.front and self.spec.front.short_title) or "@@ORANGE_TITLE_OPTION@@" in self._marked,
         }
+
+    @property
+    def _marked(self) -> str:
+        return self.data.get(self.spec.main, b"").decode("utf-8", "replace")
+
+    @property
+    def open_places(self) -> list[dict[str, Any]]:
+        """The notes of the import that hold for every paper: ``[{code, items}]``."""
+        notes = (self.report or {}).get("notes")
+        return [n for n in notes if isinstance(n, dict) and n.get("code") in OPEN_PLACES] if isinstance(notes, list) else []
 
 
 def template_roots(ws: Workspace | None) -> list[tuple[Literal["project", "user", "builtin"], Path]]:
@@ -355,8 +479,24 @@ def _load(folder: Path, layer: Literal["project", "user", "builtin"], text: str 
     return Template(spec=spec, root=folder, layer=layer)
 
 
+def _recover() -> None:
+    """Orange stopped while it replaced a template: put the old one back."""
+    from orange_core.paths import home_paths
+
+    root = home_paths(create=False).root / "templates"
+    try:
+        left = (root / INCOMING).is_dir()
+    except OSError:  # the folder cannot be read: whoever needs a template says so
+        return
+    if left:
+        from orange_core.papers.templatestore import recover
+
+        recover(root)
+
+
 def list_templates(ws: Workspace | None = None) -> list[Template]:
     """Every template, the first layer winning for an id; broken folders are skipped (and logged)."""
+    _recover()
     out: dict[str, Template] = {}
     for layer, root in template_roots(ws):
         try:
@@ -378,6 +518,7 @@ def get_template(ws: Workspace | None, template_id: str, *, language: str | None
     """The template ``template_id`` (first layer that has it); checks the paper language."""
     if not _ID_RE.match(template_id or ""):
         raise TemplateNotFound(f"no template {template_id!r}", details={"template": template_id})
+    _recover()
     for layer, root in template_roots(ws):
         folder = root / template_id
         if _there(folder):
@@ -396,10 +537,13 @@ def get_template(ws: Workspace | None, template_id: str, *, language: str | None
 
 
 def venue_templates(ws: Workspace | None, venue: str, language: str, named: str | None = None) -> list[Template]:
-    """The official templates of ``venue`` for papers in ``language``: the one its profile names (``named``),
-    then those that name the venue, the later id first (``conf-2027`` before ``conf-2026``). The first is the
-    automatic choice; only the pages of a paper built with one of them are compared with the venue's limit."""
-    found = [t for t in list_templates(ws) if language in t.spec.languages and (t.id == named or venue in t.spec.venues)]
+    """The official templates of ``venue`` for papers in ``language`` whose sample builds: the one its profile names
+    (``named``), then those that name the venue, the later id first (``conf-2027`` before ``conf-2026``). The first is
+    the automatic choice; only the pages of a paper built with one of them are compared with the venue's limit."""
+    found = [
+        t for t in list_templates(ws)
+        if language in t.spec.languages and (t.id == named or venue in t.spec.venues) and t.state == "ready"
+    ]  # fmt: skip
     return sorted(reversed(found), key=lambda t: t.id != named)
 
 

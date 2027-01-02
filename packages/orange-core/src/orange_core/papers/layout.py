@@ -607,7 +607,22 @@ def _pictures(prepared: Prepared, pdf: bytes, aux: str) -> tuple[list[LayoutIssu
 
 # ---- together
 
-_ORDER = ("too_wide", "too_tall", "font_not_embedded", "font_type3", "low_resolution", "small_text")
+_ORDER = ("title_suppressed", "too_wide", "too_tall", "font_not_embedded", "font_type3", "low_resolution", "small_text")
+_SUPPRESSED_RE = re.compile(r"Title\s+Suppressed\s+Due\s+to\s+Excessive\s+Length")
+
+
+def _page_head(pdf: bytes) -> list[LayoutIssue]:
+    """Springer's class prints a sentence of its own in place of a title that is too long for the page head."""
+    import pypdf
+
+    try:
+        reader = pypdf.PdfReader(io.BytesIO(pdf))
+        for number in range(1, min(3, len(reader.pages))):
+            if _SUPPRESSED_RE.search(reader.pages[number].extract_text()):
+                return [LayoutIssue(code="title_suppressed", kind="page", page=number + 1)]
+    except Exception as exc:  # pypdf raises many kinds; the page is there to be looked at
+        _log.info("the page head was not read: %s", type(exc).__name__)
+    return []
 
 
 def _once(issues: list[LayoutIssue]) -> list[LayoutIssue]:
@@ -638,7 +653,9 @@ def examine(prepared: Prepared, build: Path, report: LogReport) -> tuple[LayoutF
         _log.warning("the boxes of %s were not checked: %s", prepared.paper_id, type(exc).__name__, exc_info=exc)
         unchecked.append("boxes")
     try:
-        pictures, complete = _pictures(prepared, (build / "main.pdf").read_bytes(), aux)
+        pdf = (build / "main.pdf").read_bytes()
+        issues += _page_head(pdf)
+        pictures, complete = _pictures(prepared, pdf, aux)
         issues += pictures
         if not complete:
             unchecked.append("figures")

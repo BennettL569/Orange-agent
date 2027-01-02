@@ -17,9 +17,10 @@ lack fails the build (`docs/dev/WRITING.md` §5–6).
 
 A template is a folder `<id>/` with `template.toml` and a `main.tex` that contains Orange's
 markers (`@@ORANGE_HEADER@@`, `@@ORANGE_PREAMBLE@@`, `@@ORANGE_TITLE@@`, `@@ORANGE_AUTHORS@@`,
-`@@ORANGE_ABSTRACT@@`, `@@ORANGE_KEYWORDS@@`, `@@ORANGE_BODY@@`, `@@ORANGE_BACKMATTER@@`). Your own
-templates (for example with a venue's official class file) go into `~/.orange/templates/<id>/` or,
-for one project, `.orange/templates/<id>/`; a project template wins over a user template, which wins
+`@@ORANGE_ABSTRACT@@`, `@@ORANGE_KEYWORDS@@`, `@@ORANGE_BODY@@`, `@@ORANGE_BACKMATTER@@`). The official
+template of a journal or conference is added with `orange template add` or on the page Papers → Paper templates…
+(`docs/dev/WRITING.md` §5a): it lands in `~/.orange/templates/<id>/`. A template written by hand goes there too or,
+for one project, into `.orange/templates/<id>/`, which travels with the project; a project template wins over a user template, which wins
 over a built-in one.
 
 `files = ["conf.cls", "conf.sty"]` lists every other file of the template. Each must be in the folder; a template that

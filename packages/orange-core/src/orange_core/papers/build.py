@@ -62,10 +62,10 @@ from orange_core.papers.cjk import (
 from orange_core.papers.engine import TexEngine, run_build
 from orange_core.papers.figures import FigureInputs, check_figure, provenance_path
 from orange_core.papers.lint import lint_text
-from orange_core.papers.model import LayoutFacts, PaperToml
+from orange_core.papers.model import LayoutFacts, PaperAuthor, PaperToml
 from orange_core.papers.sanitize import SanitizeReport, sanitize_paper
 from orange_core.papers.scaffold import section_title
-from orange_core.papers.templates import BibConfig, Template, choose_bibliography
+from orange_core.papers.templates import BibConfig, Front, Template, choose_bibliography
 from orange_core.papers.texlog import LogIssue, parse_blg, parse_log, read_log
 from orange_core.papers.texscan import code_view, printed_text, regions, strip_comments
 from orange_core.papers.values import (
@@ -83,6 +83,7 @@ __all__ = [
     "BuildIssue",
     "BuildResult",
     "Prepared",
+    "bib_print",
     "body_files",
     "compile_build",
     "materialize",
@@ -237,12 +238,68 @@ def uncounted_sections(toml: PaperToml, names: Iterable[str]) -> tuple[str, ...]
     return tuple(reversed(found))
 
 
-def _authors_tex(toml: PaperToml, language: str) -> str:
-    blocks: list[str] = []
-    for author in toml.authors:
+def _authors_tex(authors: Sequence[PaperAuthor], language: str, style: str = "article") -> str:
+    """The author block in the manner of the class (``style``: :class:`~orange_core.papers.templates.Front`): for
+    ``article`` what stands in ``\\author{…}``, else whole commands."""
+    if style == "none":
+        return ""
+    places = list(dict.fromkeys(a.affiliation for a in authors if a.affiliation))
+
+    def name(author: PaperAuthor) -> str:
+        return escape_latex(author.name)
+
+    def mark(author: PaperAuthor, form: str) -> str:
+        return form % (places.index(author.affiliation) + 1) if author.affiliation else ""
+
+    def joined(items: Iterable[str | None], between: str) -> str:
+        return between.join(escape_latex(x) for x in items if x)
+
+    corresponding = escape_latex(t("papers.tex.corresponding", language))
+    if style == "names":
+        people = [name(a) + mark(a, "$^{%d}$") + ("\\thanks{" + corresponding + "}" if a.corresponding else "") for a in authors]
+        below = [f"$^{{{n}}}${escape_latex(place)}" for n, place in enumerate(places, 1)]
+        return "\\author{" + "\\\\ ".join([", ".join(people), *below]) + "}"
+    if style == "ieee":
+        blocks = [
+            "\\IEEEauthorblockN{" + name(a) + "}\n\\IEEEauthorblockA{" + joined((a.affiliation, a.email), "\\\\ ") + "}"
+            for a in authors
+        ]
+        return "\\author{" + "\n\\and\n".join(blocks) + "}"
+    if style == "elsarticle":
+        lines = []
+        for a in authors:
+            lines.append("\\author" + mark(a, "[%d]") + "{" + name(a) + ("\\corref{cor}" if a.corresponding else "") + "}")
+            lines += ["\\ead{" + escape_latex(a.email) + "}"] if a.email else []
+        lines += [f"\\affiliation[{n}]{{organization={{{escape_latex(place)}}}}}" for n, place in enumerate(places, 1)]
+        lines += ["\\cortext[cor]{" + corresponding + "}"] if any(a.corresponding for a in authors) else []
+        return "\n".join(lines)
+    if style == "acm":
+        # the class stops without a country, and paper.toml has none: one that prints nothing
+        return "\n".join(
+            "\\author{" + name(a) + "}\n\\affiliation[obeypunctuation=true]{\\institution{"
+            + escape_latex(a.affiliation or "") + "}\\country{\\relax}}"
+            + ("\n\\email{" + escape_latex(a.email) + "}" if a.email else "")
+            for a in authors
+        )  # fmt: skip
+    if style == "llncs":
+        blocks = []
+        for place in places:
+            mails = joined((a.email for a in authors if a.affiliation == place), ", ")
+            blocks.append(escape_latex(place) + ("\\\\ \\email{" + mails + "}" if mails else ""))
+        people = [name(a) + mark(a, "\\inst{%d}") for a in authors]
+        return "\\author{" + " \\and ".join(people) + "}\n\\institute{" + " \\and ".join(blocks) + "}"
+    if style == "aaai":
+        people = [name(a) + mark(a, "\\textsuperscript{%d}") for a in authors]
+        below = [f"\\textsuperscript{{{n}}}{escape_latex(place)}" for n, place in enumerate(places, 1)]
+        mails = joined((a.email for a in authors), ", ")
+        return (
+            "\\author{" + ", ".join(people) + "}\n\\affiliations{" + "\\\\ ".join([*below, *([mails] if mails else [])]) + "}"
+        )
+    blocks = []
+    for author in authors:
         parts = [escape_latex(author.name)]
         if author.corresponding:
-            parts[0] += "\\thanks{" + escape_latex(t("papers.tex.corresponding", language)) + "}"
+            parts[0] += "\\thanks{" + corresponding + "}"
         if author.affiliation:
             parts.append("{\\small " + escape_latex(author.affiliation) + "}")
         if author.email:
@@ -251,8 +308,53 @@ def _authors_tex(toml: PaperToml, language: str) -> str:
     return " \\and ".join(blocks)
 
 
+def _short_authors(authors: Sequence[PaperAuthor], language: str) -> str:
+    """The authors for the page head: ``A. Lovelace and C. Babbage``, from three on ``A. Lovelace et al.``"""
+
+    def short(author: PaperAuthor) -> str:
+        *given, family = author.name.split()
+        if CJK_RE.search(author.name):
+            return escape_latex(author.name)
+        first = ("-".join(part[0] + "." for part in g.split("-") if part) if g[0].isupper() else g for g in given)
+        return escape_latex(" ".join([*first, family]))
+
+    names = [short(a) for a in authors]
+    if len(names) < 2:
+        return "".join(names)
+    if len(names) == 2:
+        return t("papers.tex.authors_two", language, first=names[0], second=names[1])
+    return t("papers.tex.authors_many", language, first=names[0])
+
+
+def _running_tex(toml: PaperToml, front: Front) -> str:
+    """Short title (when ``paper.toml`` has one) and short authors, where the class has a command for them."""
+    lines = []
+    if front.short_title and toml.format.short_title:
+        lines.append(front.short_title + escape_latex(toml.format.short_title) + "}")
+    if front.short_authors and toml.authors:
+        lines.append(front.short_authors + _short_authors(toml.authors, toml.paper_language) + "}")
+    return "\n".join(lines)
+
+
+#: For a template whose class or preamble brings its own citations (``package = "class"``): what Orange's own text and
+#: the sections need, when the class has not loaded it. ``\\href`` prints its text only where the class has no links
+#: (some conferences forbid hyperref), and a ``\\todo`` of the kit gives way to Orange's.
+CLASS_PREAMBLE = r"""\makeatletter
+\@ifpackageloaded{graphicx}{}{\usepackage{graphicx}}
+\@ifpackageloaded{xcolor}{}{\usepackage{xcolor}}
+\@ifpackageloaded{amsmath}{}{\usepackage{amsmath}}
+\@ifundefined{Bbbk}{\@ifpackageloaded{amssymb}{}{\usepackage{amssymb}}}{}
+\@ifpackageloaded{booktabs}{}{\usepackage{booktabs}}
+\@ifpackageloaded{url}{}{\usepackage{url}}
+\newcommand\orange@href[2]{#2}
+\AtBeginDocument{\@ifundefined{href}{\let\href\orange@href}{}\@ifundefined{citep}{\let\orangecite\cite}{\let\orangecite\citep}}
+\let\todo\relax
+\makeatother
+"""
+
+
 def _bib_preamble(bib: BibConfig, has_citations: bool) -> str:
-    if not has_citations:
+    if not has_citations or bib.package == "class":
         return ""
     opts = f"[{bib.options}]" if bib.options else ""
     if bib.package == "biblatex":
@@ -261,12 +363,12 @@ def _bib_preamble(bib: BibConfig, has_citations: bool) -> str:
     return f"\\usepackage{opts}{{{bib.package}}}\n"
 
 
-def _bib_print(bib: BibConfig, has_citations: bool) -> str:
-    if not has_citations:
-        return ""
+def bib_print(bib: BibConfig) -> str:
+    """The lines that print the reference list."""
     if bib.package == "biblatex":
         return "\\printbibliography\n"
-    return f"\\bibliographystyle{{{bib.style}}}\n\\bibliography{{{BIB_FILE.removesuffix('.bib')}}}\n"
+    style = "" if bib.style == "-" else f"\\bibliographystyle{{{bib.style}}}\n"
+    return f"{style}\\bibliography{{{BIB_FILE.removesuffix('.bib')}}}\n"
 
 
 def pdf_id_tex(pdf_id: str) -> str:
@@ -301,6 +403,7 @@ def render_main(
     cjk: bool = False,
     marks: bool = False,
     uncounted: Iterable[str] = (),
+    front: Front | None = None,
 ) -> str:
     """``main.tex`` from the template's marker text (pure).
 
@@ -311,8 +414,10 @@ def render_main(
     ``cjk``: load CJKutf8 with the Arphic fonts (:data:`~orange_core.papers.cjk.CJK_PREAMBLE`) before
     the bibliography package, for an English pdfLaTeX paper that prints Chinese characters.
     ``marks``: note in ``main.aux`` on which page each part of the paper ends
-    (:data:`~orange_core.papers.layout.PAGE_MARKS`; not for the Word export); the last sections, ``uncounted``,
-    stand behind the end of the main text."""
+    (:data:`~orange_core.papers.layout.PAGE_MARKS`), and load what a class that brings its own citations lacks
+    (:data:`CLASS_PREAMBLE`; neither for the Word export); the last sections, ``uncounted``,
+    stand behind the end of the main text. ``front``: how an official class writes the title block (not for the Word
+    export either, which has its own)."""
     lang = toml.paper_language
     have = set(present)
 
@@ -329,6 +434,7 @@ def render_main(
     preamble = (
         "% --- Orange ---\n"
         + (CJK_PREAMBLE if cjk else "")
+        + (CLASS_PREAMBLE if bib.package == "class" and marks else "")
         + f"\\input{{{VALUES_FILE}}}\n"
         f"\\input{{{aiuse.DISCLOSURE_FILE}}}\n"
         + todo
@@ -336,17 +442,30 @@ def render_main(
         + _bib_preamble(bib, has_citations)
     )
     part = layout.part if marks else lambda name: ""
-    abstract = ""
-    if "abstract" in toml.sections and "sections/abstract.tex" in have:
-        abstract = "\\begin{abstract}\n" + inp("abstract") + "\\end{abstract}\n"
     keywords = ""
-    if toml.keywords:
+    inside = ""  # keywords that the class wants at the end of the abstract
+    if toml.keywords and front is not None and front.keywords is not None:
+        opening, separator, closing = front.keywords
+        between = {"sep": " \\sep ", "and": " \\and ", "semicolon": t("papers.tex.semicolon", lang)}.get(
+            separator, t("papers.tex.list_sep", lang)
+        )
+        keywords = opening + between.join(escape_latex(k) for k in toml.keywords) + closing + "\n"
+        if "@@ORANGE_KEYWORDS@@" not in template_text:
+            inside = keywords
+    elif toml.keywords:
         label = escape_latex(t("papers.tex.keywords", lang))
         keywords = (
             f"\\noindent\\textbf{{{label}}} "
             + escape_latex(t("papers.tex.list_sep", lang).join(toml.keywords))
             + "\n"
         )
+    abstract = ""
+    if "abstract" in toml.sections and "sections/abstract.tex" in have:
+        opening, closing = front.abstract if front is not None else ("\\begin{abstract}", "\\end{abstract}")
+        # \ignorespaces: an environment that keeps the text in a file of its own (Elsevier's cas classes) drops the
+        # first command of it
+        start = "\n" if front is None else "\n\\ignorespaces"
+        abstract = opening + start + inp("abstract") + inside + closing + "\n"
     after = set(uncounted)
     body = "".join(inp(name) for name in toml.sections if name not in SPECIAL_SECTIONS and name not in after)
     if not toml.sections:
@@ -365,7 +484,7 @@ def render_main(
         back.append(
             "\\section*{" + escape_latex(t("papers.tex.ai_disclosure", lang)) + "}\n\\orangedisclosuretext\n"
         )
-    back.append(part("refs") + _bib_print(bib, has_citations))
+    back.append(part("refs") + (bib_print(bib) if has_citations else ""))
     if toml.appendix:
         back.append(part("appendix") + "\\appendix\n" + "".join(inp(name) for name in toml.appendix))
     back.append(part("done"))
@@ -373,7 +492,9 @@ def render_main(
         "@@ORANGE_HEADER@@": MAIN_HEADER.format(template=template_id, pid=paper_id).rstrip("\n"),
         "@@ORANGE_PREAMBLE@@": preamble.rstrip("\n"),
         "@@ORANGE_TITLE@@": escape_latex(toml.title),
-        "@@ORANGE_AUTHORS@@": _authors_tex(toml, lang),
+        "@@ORANGE_AUTHORS@@": _authors_tex(toml.authors, lang, front.authors if front is not None else "article"),
+        "@@ORANGE_RUNNING@@": _running_tex(toml, front) if front is not None else "",
+        "@@ORANGE_TITLE_OPTION@@": "[{" + escape_latex(toml.format.short_title) + "}]" if toml.format.short_title else "",
         "@@ORANGE_ABSTRACT@@": abstract.rstrip("\n"),
         "@@ORANGE_KEYWORDS@@": keywords.rstrip("\n"),
         "@@ORANGE_BODY@@": body.rstrip("\n"),
@@ -465,7 +586,7 @@ def _printed_texts(prepared: Prepared) -> list[tuple[str, str]]:
         for value in (author.name, author.affiliation, author.email):
             if value is not None:
                 out.append(("paper.toml", value))
-    out += [("paper.toml", keyword) for keyword in toml.keywords]
+    out += [("paper.toml", text) for text in (*toml.keywords, toml.format.short_title) if text]
     sections = [(rel, printed_text(text)) for rel, text in prepared.sources.items()]
     out += [
         (VALUES_FILE, v.unit) for v in prepared.values.values if any(v.key in text for _, text in sections)
@@ -751,6 +872,8 @@ def prepare(
         parts.append((f"gen:{name}", gen[name].encode("utf-8")))
     parts.append(("template", f"{template.id}@{template.spec.version}:{template.layer}".encode()))
     parts.append(("template-main", template_text.encode("utf-8")))
+    if template.spec.front is not None:
+        parts.append(("template-front", f"{template.spec.front.model_dump_json()} {bib.label}".encode()))
     prepared.sources_sha256 = _fingerprint(parts)
     if template_text:
         for f in template.findings:
@@ -780,6 +903,7 @@ def prepare(
             cjk=first is not None,
             marks=True,
             uncounted=uncounted,
+            front=template.spec.front,
         )
     return prepared
 

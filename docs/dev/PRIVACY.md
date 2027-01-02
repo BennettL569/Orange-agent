@@ -94,6 +94,11 @@ figure converter on this computer, with `--sandbox` for pandoc, and sends nothin
 data flow. The DOCX carries the paper's title, authors and abstract, but no local paths of styles or
 templates.
 
+**Official paper templates** (`docs/dev/WRITING.md` §5a) are added from files the user saved: Orange downloads none, and the
+address of a template in a venue profile is only a link. No template is sent to a model, but words of one can reach it in two
+indirect ways: the message of an error that a class raises while TeX reads a section goes to the compile fixer (at most 300
+characters, marked as data), and the self-check reads the text of the PDF, with what the template prints.
+
 ## 4. Crash reports (`orange_core/privacy/crash.py`)
 
 Off by default (`[telemetry] crash_reports`). When on, an unhandled server error, an internal job

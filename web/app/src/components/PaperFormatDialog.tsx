@@ -9,7 +9,7 @@ import { Dialog, Field, TONE_CLASSES, useErrorText } from './ui';
 export const PAGE_COUNTS: PageCount[] = ['main_text', 'with_references', 'all'];
 
 /**
- * Venue, template and page limit of a paper (`PUT …/papers/{pid}/format`). Only what was changed here is sent, with
+ * Venue, template, page limit and short title of a paper (`PUT …/papers/{pid}/format`). Only what was changed here is sent, with
  * the hash of the paper.toml that was shown: what was not touched follows the file when that is changed meanwhile.
  * `link`: opened to mark the template as the official one.
  */
@@ -20,13 +20,18 @@ export function PaperFormatDialog({ ws, paper, link = false, onClose }: { ws: st
   const toast = useToast();
   const errorText = useErrorText();
   const own = paper.page_limit?.own ? paper.page_limit : undefined;
-  const saved = { venue: paper.venue ?? '', template: paper.template ?? '', limit: own?.pages ? String(own.pages) : '' };
-  const [typed, setTyped] = useState<{ venue?: string; limit?: string }>({});
-  const { venue, limit } = { ...saved, ...typed };
+  const saved = {
+    venue: paper.venue ?? '',
+    template: paper.template ?? '',
+    limit: own?.pages ? String(own.pages) : '',
+    shortTitle: paper.toml?.format?.short_title ?? '',
+  };
+  const [typed, setTyped] = useState<{ venue?: string; limit?: string; shortTitle?: string }>({});
+  const { venue, limit, shortTitle } = { ...saved, ...typed };
   const [picked, setPicked] = useState<string | null>(null);
   const [official, setOfficial] = useState(link);
   const [counting, setCounting] = useState<PageCount | null>(null);
-  const ids = { venue: useId(), template: useId(), limit: useId(), counts: useId() };
+  const ids = { venue: useId(), template: useId(), limit: useId(), counts: useId(), shortTitle: useId() };
 
   const templates = usePaperTemplates(ws, venue, paper.paper_language);
   const profile = useVenueProfile(ws, venue || null);
@@ -51,6 +56,7 @@ export function PaperFormatDialog({ ws, paper, link = false, onClose }: { ws: st
     ...(limit.trim() !== saved.limit || (pages !== null && counts !== own?.counts)
       ? { page_limit: pages, ...(pages !== null ? { page_limit_counts: counts } : {}) }
       : {}),
+    ...(shortTitle.trim() !== saved.shortTitle ? { short_title: shortTitle.trim() || null } : {}),
   };
   const linking = canLink && official;
   const changed = Object.keys(changes).length > 0;
@@ -115,8 +121,9 @@ export function PaperFormatDialog({ ws, paper, link = false, onClose }: { ws: st
           <select id={ids.template} className="input" value={template} onChange={(e) => setPicked(e.target.value)}>
             {!chosen && <option value={template}>{template ? t('web.paper.format.template_missing', { template }) : t('web.paper.format.template_auto')}</option>}
             {listed.map((x) => (
-              <option key={x.id} value={x.id} disabled={!x.languages.includes(paper.paper_language)}>
+              <option key={x.id} value={x.id} disabled={!x.languages.includes(paper.paper_language) || x.state !== 'ready'}>
                 {x.official ? t('web.paper.format.template_for', { name: x.name, venue: venueName }) : x.name}
+                {x.state !== 'ready' && ` (${t(`papers.template.state.${x.state}`)})`}
               </option>
             ))}
           </select>
@@ -152,6 +159,13 @@ export function PaperFormatDialog({ ws, paper, link = false, onClose }: { ws: st
             </select>
           </Field>
         </div>
+        <Field
+          label={t('web.paper.format.short_title')}
+          htmlFor={ids.shortTitle}
+          hint={chosen && !chosen.short_title ? t('web.paper.format.short_title_no_place') : undefined}
+        >
+          <input id={ids.shortTitle} className="input" maxLength={100} value={shortTitle} onChange={(e) => setTyped({ ...typed, shortTitle: e.target.value })} />
+        </Field>
         <p className="muted text-xs">{t('web.paper.format.note')}</p>
         {venue !== saved.venue && paper.last_review && <p className="mt-1 text-xs">{t('web.paper.format.review_note')}</p>}
         {save.isError && (
