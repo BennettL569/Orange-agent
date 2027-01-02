@@ -116,7 +116,7 @@ The step-by-step tutorial is the [user guide](docs/user-guide/en.md).
 - The fields of the 3 venue profiles have not been checked by a person yet; the evidence bars of the tier profiles are Orange's estimates.
 - The OpenAlex source ids of NeurIPS and ICLR await confirmation.
 
-Quality gates: about 11,900 automated Python tests plus the web tests; CI on ubuntu and macOS; offline eval gates on every PR that touches prompts or scoring; hard-coded UI string checks and pseudo-locale layout screenshots; real-model evals are run by hand on the maintainer's computer, not in CI.
+Quality gates: about 12,100 automated Python tests plus the web tests; CI on ubuntu and macOS; offline eval gates on every PR that touches prompts or scoring; hard-coded UI string checks and pseudo-locale layout screenshots; real-model evals are run by hand on the maintainer's computer, not in CI.
 
 ## Install
 
