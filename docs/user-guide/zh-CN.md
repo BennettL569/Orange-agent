@@ -33,9 +33,9 @@ sh packaging/install.sh --source dist         # 或者：安装自己用 scripts
 sh packaging/install.sh --source .            # 或者：从当前源码目录安装（在源码目录里运行）
 ```
 
-**目前还没有公开发布的版本。** 在第一个版本公开发布之前，第一条命令会提示“无法下载”，并列出其他安装方式：从源码目录
+**目前还没有发布任何版本。** 在第一个版本发布之前，第一条命令会提示“无法下载”，并列出其他安装方式：从源码目录
 安装（`--source <源码目录>`；先运行 `scripts/build_web.sh` 才会带 Web 界面），或者从别人给你的版本文件安装
-（`--source <文件夹>`）。有仓库权限时也可以从 git 安装（`--source git+ssh://git@github.com/BennettL569/Orange-agent`）。
+（`--source <文件夹>`）。也可以从 git 安装，不需要登录 GitHub（`--source git+https://github.com/BennettL569/Orange-agent`）。
 详见 [packaging/README.md §1.2](../../packaging/README.md#12-installing-without-a-published-release)。
 
 装在哪里：所有内容都装在 `~/.orange/runtime/` 下。Orange 自己的运行环境是 `~/.orange/runtime/env`，它用的 Python
@@ -2757,8 +2757,8 @@ orange self backup                 # 单独做一次同样的备份
 告诉你。用 `orange self backup` 生成的备份永远不会被删除。不再需要的备份文件夹（`~/.orange/backups/` 里的，以及工作
 空间 `backups/` 文件夹里的归档）也可以自己删除。
 
-**还没有发布版本时**（第一个公开版本之前，或仓库仍是私有的），`orange self check` 会说明找不到版本发布列表，并告诉
-你如何改为从源码目录或版本文件安装。
+**还没有发布版本时**，`orange self check` 会提示该通道还没有发布任何版本。在此之前，请从源码目录或版本文件安装
+（见[第 1 节](#1-安装与检查)）。
 
 ### 16.6 查看和从列表中移除项目
 

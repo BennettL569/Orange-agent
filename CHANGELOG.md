@@ -1370,6 +1370,9 @@ All notable changes to Orange are listed here. The format follows
 - Importing results now says when the start time in `run.json` has no time zone (it is read as UTC), has no minutes, is
   before the year 2000 (Python's `time.perf_counter()` is no date), or when a time is later than the import, which
   usually means a local time written with a `Z`.
+- **Orange is open source under Apache-2.0, and its repository is public.** The five wheels carry the license, and
+  `packaging/verify_wheels.py` checks it. Installing from git needs no GitHub login (`--source git+https://…`); the
+  installer and the user guides no longer speak of a private repository. No release has been published yet.
 - **Reasoning checks no longer need every reviewer to say yes.** Reviewers of different model families list defects as
   fatal or fixable, and Orange decides from the list. A flaw is fatal only if it cannot be repaired without changing
   the claim, and it needs a proof: a counterexample, a derivation, or a sentence found word for word in a listed work.

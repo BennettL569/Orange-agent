@@ -34,11 +34,11 @@ sh packaging/install.sh --source dist         # or the release files you built w
 sh packaging/install.sh --source .            # or this source checkout (run it in the checkout)
 ```
 
-**No public release yet.** Until a release is published, the first command stops with "could not be
+**No release yet.** Until a release is published, the first command stops with "could not be
 downloaded" and names the alternatives: install from a source checkout (`--source <checkout>`; the web UI
 is included only after `scripts/build_web.sh`) or from release files you were given (`--source <folder>`).
-With access to the repository you can also install from git
-(`--source git+ssh://git@github.com/BennettL569/Orange-agent`). Details:
+You can also install from git, without a GitHub login
+(`--source git+https://github.com/BennettL569/Orange-agent`). Details:
 [packaging/README.md §1.2](../../packaging/README.md#12-installing-without-a-published-release).
 
 Where Orange goes: everything is installed below `~/.orange/runtime/`. Orange's own environment is
@@ -3431,9 +3431,8 @@ archives their `manifest.json` lists; it says when it removed some. Backups made
 are never removed. You can delete any backup folder in `~/.orange/backups/` (and the archives in a
 workspace's `backups/` folder) yourself when you no longer need it.
 
-**While no release is published** (before the first public release, or while the repository is private),
-`orange self check` says that no release list was found and how to install from a checkout or from release
-files instead.
+**While no release is published**, `orange self check` says that the channel has no release yet. Until then,
+install from a source checkout or from release files (see [section 1](#1-install-and-check)).
 
 ### 16.6 Listing and removing projects from the list
 
