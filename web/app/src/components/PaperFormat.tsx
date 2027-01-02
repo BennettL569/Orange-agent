@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link } from 'react-router';
-import type { PaperDetail } from '@orange/sdk';
+import type { PaperDetail, PaperFormatIssue } from '@orange/sdk';
 import { useT } from '../i18n/useT';
 import { useRedrawChart } from '../api/resultsHooks';
 import { useReadOnly } from '../api/useReadOnly';
@@ -95,9 +95,7 @@ export function PaperFormat({ ws, paper, canChange }: { ws: string; paper: Paper
                     {formatIssueText(tr, i)}
                     {i.code === 'title_suppressed' && <span className="ml-2">{open('change', t('web.paper.format.short_title_set'))}</span>}
                     {i.file && <span className="block font-mono opacity-80">{where(i)}</span>}
-                    {i.chart?.state === 'redraw' && (
-                      <RedrawChart key={i.chart.name} ws={ws} name={i.chart.name} width={i.chart.width_mm} disabled={readOnly || !canChange} hint={readOnly ? hint : undefined} />
-                    )}
+                    {i.chart && <RedrawChart key={i.chart.name} ws={ws} chart={i.chart} disabled={readOnly || !canChange} hint={readOnly ? hint : undefined} />}
                     {i.kind === 'reference' && i.key && (
                       <Link to={`/w/${encodeURIComponent(ws)}/references`} className="block">
                         {t('web.paper.refs.library_link')}
@@ -133,23 +131,30 @@ export function PaperFormat({ ws, paper, canChange }: { ws: string; paper: Paper
   );
 }
 
-/** Draws a chart of Orange again, as wide as the paper prints it. */
-function RedrawChart({ ws, name, width, disabled, hint }: { ws: string; name: string; width?: number; disabled: boolean; hint?: string }) {
+/** Draws a chart of Orange again, as wide as the paper prints it, and then says so. */
+function RedrawChart({ ws, chart, disabled, hint }: { ws: string; chart: NonNullable<PaperFormatIssue['chart']>; disabled: boolean; hint?: string }) {
   const { t } = useT();
   const errorText = useErrorText();
   const redraw = useRedrawChart(ws);
+  const said = useRef<HTMLSpanElement>(null); // takes the focus: the button that had it is gone afterwards
+  const offered = chart.state === 'redraw';
+  const papers = chart.papers ?? [];
+  const draw = () => {
+    if (!redraw.isPending) redraw.mutate({ name: chart.name, width_mm: chart.width_mm }, { onSuccess: () => said.current?.focus() });
+  };
   return (
-    <span className="mt-1 block">
-      <button
-        type="button"
-        className="btn btn-sm"
-        disabled={disabled || redraw.isPending}
-        title={hint}
-        aria-busy={redraw.isPending}
-        onClick={() => redraw.mutate({ name, width_mm: width })}
-      >
-        {t('web.paper.format.redraw', { width: width ?? 'none' })}
-      </button>
+    <span className="block">
+      {offered && papers.length > 0 && (
+        <span className="mt-1 block">{t('papers.format.chart_papers', { papers: papers.join(t('points.view.list_separator')) })}</span>
+      )}
+      {offered && (
+        <button type="button" className="btn btn-sm mt-1" disabled={disabled} title={hint} aria-busy={redraw.isPending} onClick={draw}>
+          {t('web.paper.format.redraw', { width: chart.width_mm ?? 'none' })}
+        </button>
+      )}
+      <span ref={said} tabIndex={-1} role="status" className="block outline-none">
+        {redraw.isSuccess && !offered && t('web.paper.format.redrawn', { width: redraw.variables.width_mm ?? 'none' })}
+      </span>
       {redraw.isError && (
         <span role="alert" className="mt-1 block text-red-700 dark:text-red-300">
           {errorText(redraw.error)}

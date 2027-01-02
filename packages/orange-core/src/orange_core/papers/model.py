@@ -599,11 +599,16 @@ class LayoutIssue(BaseModel):
     """``too_wide``: text inside the table or figure is wider than its column or box."""
     pt: float | None = None
     width_mm: int | None = None
-    """``small_text``: the printed width of the figure; on ``font_not_embedded`` only of a ``chart`` that has both."""
+    """``small_text``: the printed width of the figure; on a finding about its fonts when it has both."""
+    scaled: bool | None = None
+    """With ``width_mm``: the paper does not give the figure a width (``scale=``, ``height=``), so one that is drawn
+    narrower is also printed narrower, with text as small as before."""
     dpi: int | None = None
     font: str | None = None
     chart: str | None = None
     """The file of a chart that Orange drew, as the paper includes it (``small_text``, ``font_not_embedded``)."""
+    chart_sha256: str | None = None
+    """That file when the paper was built."""
 
 
 class NamePlace(BaseModel):

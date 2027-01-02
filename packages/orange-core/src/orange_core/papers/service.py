@@ -27,6 +27,7 @@ import errno
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -124,6 +125,7 @@ from orange_core.papers.templates import (
     set_venues,
     venue_templates,
 )
+from orange_core.papers.texscan import code_view
 from orange_core.papers.tomledit import set_value
 from orange_core.papers.values import (
     VALUES_FILE,
@@ -176,6 +178,15 @@ def parse_action(action: str | PaperAction) -> PaperAction | None:
 
 def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _least_width_mm(spec: Path) -> int:
+    """How narrow Orange can draw a chart, from its ``.chart.json``; one of an older Orange does not say it."""
+    try:
+        least = json.loads(spec.read_bytes())["least_width_mm"]
+    except (OSError, ValueError, LookupError, TypeError):
+        least = None
+    return min(max(least, CHART_WIDTHS_MM[0]), CHART_WIDTHS_MM[1]) if isinstance(least, int) else CHART_WIDTHS_MM[0]
 
 
 def _inside(path: Path, folder: Path) -> bool:
@@ -2413,8 +2424,8 @@ class PaperService:
                 view["pages"]["used_percent"] = max(5, 5 * round(facts.pages.used * 20))
             words = self._format_words(paper, facts)
             view["issues"] = [
-                issue.model_dump(mode="json", exclude_none=True, exclude={"chart"}) | ({"what": what} if what else {})
-                | self._chart_view(paper, issue)
+                issue.model_dump(mode="json", exclude_none=True, exclude={"chart", "chart_sha256"}) | ({"what": what} if what else {})
+                | ({"chart": chart} if (chart := self._chart_view(paper, issue)) else {})
                 for issue, what in zip(facts.issues, words, strict=True)
             ]
         if problem:  # the pages are those of the last build, and no other build is possible
@@ -2423,26 +2434,45 @@ class PaperService:
         return view
 
     def _chart_view(self, paper: Paper, issue: LayoutIssue) -> dict[str, Any]:
-        """``chart`` of an issue about a chart that Orange drew: its ``name``, and the ``state``: ``redraw`` (Orange can
+        """``chart`` of an issue about a chart that Orange drew: its ``name`` and the ``state``: ``redraw`` (Orange can
         draw it again, ``width_mm`` wide when it is printed too small), ``changed`` (that was done: the paper is to be
-        built) or ``narrow`` (Orange draws none for a place as narrow as this). Empty for a copy outside of
-        ``results/figures/``, which is the user's."""
+        built), or that the paper must first give it a width, at least ``width_mm``: ``scaled`` (it is printed smaller when it
+        is drawn narrower) or ``narrow`` (it has no room for its runs and names there). ``papers``: the others that
+        show it. Empty for a copy outside of ``results/figures/``, which is the user's."""
         if issue.chart is None:
             return {}
-        folder, name = self.paper_dir(paper), issue.chart.removeprefix("figures/")
+        name = issue.chart.removeprefix("figures/")
         chart = self.ws.paths.results_figures / name
-        if "/" in name or (folder / issue.chart).exists() or not chart.with_suffix(".chart.json").is_file():
+        spec = chart.with_suffix(".chart.json")
+        if "/" in name or (self.paper_dir(paper) / issue.chart).exists() or not spec.is_file():
             return {}
-        state, width = "redraw", issue.width_mm
-        if width is not None:
-            drawn = min(max(width, CHART_WIDTHS_MM[0]), CHART_WIDTHS_MM[1])
-            if width * CHART_TEXT_PT < layout.MIN_TEXT_PT * drawn:
-                state, drawn = "narrow" if issue.code == "small_text" else "redraw", None
-            width = drawn
+        view: dict[str, Any] = {"name": name, "state": "redraw"}
         with contextlib.suppress(OSError):
-            if (folder / BUILD_DIR / issue.chart).read_bytes() != chart.read_bytes():
-                state = "changed"
-        return {"chart": {"name": name, "state": state} | ({"width_mm": width} if width is not None else {})}
+            if _sha(chart.read_bytes()) != issue.chart_sha256:
+                return view | {"state": "changed"}
+        if issue.width_mm is not None:
+            least = _least_width_mm(spec)
+            shown = math.ceil(least * layout.MIN_TEXT_PT / CHART_TEXT_PT)
+            if not issue.scaled and issue.width_mm >= shown:
+                view["width_mm"] = max(issue.width_mm, least)
+            elif issue.code == "small_text":
+                return view | {"state": "scaled" if issue.scaled else "narrow", "width_mm": max(issue.width_mm, shown)}
+        if others := self._papers_with(name, but=paper):
+            view["papers"] = others
+        return view
+
+    def _papers_with(self, figure: str, *, but: Paper) -> list[str]:
+        """The other papers whose sections show ``results/figures/<figure>``."""
+        include, found = re.compile(r"\{\s*figures/" + re.escape(figure) + r"\s*\}"), []
+        for paper in sorted(self._state().values(), key=lambda p: p.id):
+            if paper.id == but.id or paper.status in (PaperStatus.CANCELLED, PaperStatus.ARCHIVED):
+                continue
+            with contextlib.suppress(OrangeError, OSError, ValueError):  # no fault of the paper that is shown
+                folder = self.paper_dir(paper)
+                texts = (paper_files.read_text(folder, path, paper=paper.id) for path in folder.glob("sections/*.tex"))
+                if not (folder / "figures" / figure).exists() and any(include.search(code_view(text)) for text in texts):
+                    found.append(paper.id)
+        return found
 
     def _format_words(self, paper: Paper, facts: LayoutFacts) -> list[str | None]:
         """The caption or the first words of each issue, from the file that was built (``build/`` has the

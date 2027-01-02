@@ -1075,6 +1075,7 @@
   "web.paper.format.names_hint": "不印出时，姓名、单位和邮箱的位置印“匿名作者”，致谢也不印出。",
   "web.paper.format.short_title_set": "短标题…",
   "web.paper.format.redraw": "{width, select, none {重新绘制} other {按 {width} 毫米重新绘制}}",
+  "web.paper.format.redrawn": "{width, select, none {已重新绘制。} other {已按 {width} 毫米重新绘制。}}",
   "web.paper.format.short_title_no_place": "这份模板没有短标题的位置：不会印出。",
   "web.paper.new.template_auto": "自动：{name}",
   "web.templates.open": "论文模板…",

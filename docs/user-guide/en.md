@@ -2383,6 +2383,7 @@ orange table show main
   read there. When the runs and names do not fit, Orange says how wide the chart must be at least.
 - `figure redraw` draws a chart of Orange again with the values it shows; runs that you imported later stay out. Without
   `--width` the width stays. A chart whose file you changed, or that shows a run you marked void since, is not drawn again.
+- A chart that several papers show changes in all of them. When they show it at different widths, draw a second one under another name.
 - Charts have their font in the file. Those drawn by an older Orange do not; `orange figure redraw <name>.pdf` puts it in.
 - Chart labels are plain ASCII: metric names that are not are shown as m1, m2 …;
   write titles and captions in another language in the paper itself.
@@ -2605,7 +2606,9 @@ orange paper mark W1 submittable                # only when every check passes
   can be counted one page too long. Look through the PDF yourself before you submit.
   When the text in a chart that Orange drew is too small, or its font is missing, **Draw it 88 mm wide** on the paper's page
   (or the command that `orange paper show` prints) draws the chart again as wide as the paper shows it, with the same values; then build again.
-  A chart printed narrower than 52 mm stays too small: give it more room. After a finished self-check, a new drawing counts as a change of the paper: **Accept the round for the current text** (15.3) costs nothing.
+  For this the paper must give the chart a width, as in `\includegraphics[width=\linewidth]{…}`; for one with `scale=` or `height=` Orange says what to write first.
+  A chart printed narrower than 52 mm stays too small, and one with many runs needs more: give it more room (in a two-column paper across both columns, `figure*`), or draw it with fewer runs.
+  When other papers show the same chart, Orange names them: it changes there, too. After a finished self-check, a new drawing counts as a change of the paper: **Accept the round for the current text** (15.3) costs nothing.
 - **The page limit.** A limit counts pages in the venue's own format. Orange's two general templates set the text in
   another size and on another width, so with them it names the limit beside your pages and says "Not compared".
   It compares once the paper uses the venue's official template, which you add yourself (next point).

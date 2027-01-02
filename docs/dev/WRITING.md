@@ -1016,11 +1016,20 @@ commands, about 10 s (drawings nested in each other can ask for hours of work in
 6 MB or nested deeper than 8; what was left out, and a PDF figure of the sources that is not found in the PDF, puts
 `figures` into `unchecked`.
 
-*A chart that Orange drew* (its `/Producer` says so) has its file in `chart`, and a `font_not_embedded` of it also the
-`width_mm` of its `small_text`. The view turns that into `chart: {name, state, width_mm?}` for a chart of
-`results/figures/`, and the clients offer `POST …/figures/{name}/redraw` with that width (§7): `redraw`, or `changed` once the
-file is not the one that was built, or `narrow` when the place is narrower than 52 mm (7 pt in the narrowest chart,
-60 mm, would be below 6 pt). A chart that the paper has in its own `figures/` is the user's: no `chart`.
+`scaled` on a `small_text`: an `\includegraphics` of the figure has no `width=`. Such a figure is printed narrower when its file is
+narrower, so drawing it again does not help before the paper gives it a width.
+
+*A chart that Orange drew* (its `/Producer` says so) has its file in `chart` and the SHA-256 of that file in `chart_sha256`, and a
+`font_not_embedded` of it also the `width_mm` of its `small_text`. The view turns that into `chart: {name, state, width_mm?,
+papers?}` for a chart of `results/figures/`:
+
+| `state` | |
+|---|---|
+| `redraw` | the clients offer `POST …/figures/{name}/redraw` with `width_mm` (§7): the printed width, or the least one that Orange can draw this chart in (`least_width_mm` in its `.chart.json`, 60 at least) when 7 pt there are still 6 pt in the paper. `papers`: the others whose sections show the chart; it changes there, too |
+| `changed` | the file is no longer the one that was built: build again. By its SHA-256, so it is right without `build/` (an imported project) and after a rollback |
+| `scaled`, `narrow` | no button: the paper must first show it with `[width=…]`, or wider; `width_mm` is the width to write there (52 mm at least, more for a chart with many runs) |
+
+A chart that the paper has in its own `figures/` is the user's: no `chart`.
 
 **The page head.** `title_suppressed`: Springer's class prints "Title Suppressed Due to Excessive Length" there when the title is too
 long. It is looked for on pages 2 and 3; a `short_title` helps.
@@ -1175,21 +1184,23 @@ values are selected from the ledger (`results/select.py`: explicit runs must not
 otherwise —, without runs every citable run that has a metric; several splits for one run and metric without a
 chosen split → `results.ambiguous_values` with `details.splits`; several seeds → mean ± sample standard
 deviation; at most 6 metrics, 40 runs). `width_mm` (60 to 200, absent: 127) is the width in the paper: letters, lines and
-margins keep their size, the plot takes what is left, long titles and names of axes are broken into lines, and a chart
-that has no room for its runs or names is refused (`results.chart_too_narrow`, `details.min`). Without a width a chart
-looks as in version 1, except where its title or names were cut off (golden files in `tests/results/golden/`). The drawing is Orange's own (`results/draw.py`: a few vector primitives
+margins keep their size, the plot takes what is left (`charts._frame`), titles and names of axes that are longer than their side of
+the chart are broken into lines, and a chart that has no room for its runs or names is refused (`results.chart_too_narrow`,
+`details.min`). Without a width a chart looks as in version 1 apart from such titles and names (golden files in
+`tests/results/golden/`), and it is never refused: about 40 runs with a long y name make it some millimetres wider. The drawing is Orange's own (`results/draw.py`: a few vector primitives
 to PDF 1.4 and SVG, Okabe–Ito colours, no new dependency). The PDF embeds `content/fonts/OrangeChartSans.pfb` whole, 29 KB
 in each chart: the ASCII characters of TeX Gyre Heros, which has the widths of Helvetica (GUST Font License, a new name as
 the license requests; `scripts/build_chart_font.py`, `--check`). It writes no author into the PDF. Text is printable ASCII
 (metric names / label values that are not become `m1` … / `v1` … with the warning `label_ascii_fallback`; a
 non-ASCII title or axis label is refused — captions belong in the paper). Same spec and entries → byte-identical
-PDF and SVG. Written: `results/figures/<name>.pdf` + `.svg` (preview) + `.chart.json` (spec and the plotted
-values with their entry ids) + `.pdf.provenance.json` through `figures.write_provenance` (`generator: code`,
+PDF and SVG. Written, by one request at a time: `results/figures/<name>.pdf` + `.svg` (preview) + `.chart.json` (spec, the least
+width the chart can have, and the plotted values with their entry ids) + `.pdf.provenance.json` through `figures.write_provenance` (`generator: code`,
 `script: "orange:chart@2"` — a built-in name, the spec being in `.chart.json`; 1 had no embedded font —, the runs and entries), so the
 build checks it like any code figure. *Drawing a chart again* (`redraw_chart(name, width_mm=)`, `orange figure redraw`): from
 the spec in `.chart.json` and exactly the ledger entries of the provenance, so a run imported later does not change what the
 paper says about the chart; refused (`results.chart_not_redrawn`) unless the provenance is `ok`. The bytes of the figure are part
-of the paper's sources (`sources_sha256`), so a finished self-check asks again. *Registration*
+of the paper's sources (`sources_sha256`), so a finished self-check asks again, also in other papers that show it. If Orange is
+stopped between the picture and its provenance, the chart is a `mismatch`: it is drawn anew with `overwrite`. *Registration*
 (`register_figure`): the user's own image under `results/figures/` (PDF, PNG, JPEG, ≤ 200 MB) gets a provenance
 file — `code` with a workspace-relative script (its SHA-256 is recorded; `list_figures` reports
 `script_changed`) and runs / entries, or `author`; a generative generator is refused as before. *Tables*

@@ -18,6 +18,7 @@ user's own figure or table is never overwritten; an Orange chart / table only wi
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Collection
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -43,6 +44,7 @@ from orange_core.results.charts import (
     MAX_CHART_RUNS,
     ChartSpec,
     draw_chart,
+    least_width_mm,
 )
 from orange_core.results.errors import (
     ChartNotRedrawn,
@@ -95,6 +97,9 @@ _STATUS = {
     "figure_generated": "generated",
 }
 _MEDIA = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".pdf": "application/pdf"}
+
+_DRAWING = threading.RLock()
+"""Held while a chart is drawn: its four files belong together (two requests could mix theirs)."""
 
 
 def _json_bytes(data: Any) -> bytes:
@@ -282,17 +287,18 @@ class ResultsService:
         """Draw an Orange chart again, ``width_mm`` wide (``None``: as wide as it is), from the ledger entries it
         shows: runs and values that were added since stay out, so the paper's text about it stays true."""
         self._writable()
-        name = check_name(name if name.endswith(".pdf") else f"{name}.pdf")
-        info = self._figure_info(name)
-        try:
-            if info["status"] != "ok":
-                raise ValueError(info["status"])
-            changes = {"name": Path(name).stem} | ({"width_mm": width_mm} if width_mm is not None else {})
-            spec = ChartSpec.model_validate((info["chart"] or {}) | changes)
-            entries = set(info["provenance"]["ledger_entries"])
-        except (ValueError, TypeError) as exc:  # a spec that only a newer Orange can read, too
-            raise ChartNotRedrawn(f"{name} cannot be drawn again", details={"name": name}) from exc
-        return self.generate_chart(spec, overwrite=True, entries=entries)
+        name = check_name(name if "." in name else f"{name}.pdf", extensions=FIGURE_EXTENSIONS)
+        with _DRAWING:
+            info = self._figure_info(name)
+            try:
+                if info["status"] != "ok":
+                    raise ValueError(info["status"])
+                changes = {"name": Path(name).stem} | ({"width_mm": width_mm} if width_mm is not None else {})
+                spec = ChartSpec.model_validate((info["chart"] or {}) | changes)
+                entries = set(info["provenance"]["ledger_entries"])
+            except (ValueError, TypeError) as exc:  # a spec that only a newer Orange can read, too
+                raise ChartNotRedrawn(f"{name} cannot be drawn again", details={"name": name}) from exc
+            return self.generate_chart(spec, overwrite=True, entries=entries)
 
     def generate_chart(
         self, spec: ChartSpec, *, overwrite: bool = False, entries: Collection[str] | None = None
@@ -315,29 +321,31 @@ class ResultsService:
             "version": CHART_TOOL_VERSION,
             "orange_version": __version__,
             "spec": spec_json,
+            "least_width_mm": least_width_mm(spec, selection),
             "data": selection.rows(),
             "warnings": warnings,
         }
-        folder = self.figures_dir(create=True)
-        self._check_chart_target(folder, spec.name, overwrite=overwrite)
-        image = folder / f"{spec.name}.pdf"
-        write_bytes(folder, folder / f"{spec.name}.chart.json", _json_bytes(chart))
-        write_bytes(folder, folder / f"{spec.name}.svg", svg)
-        write_bytes(folder, image, pdf)
-        write_provenance(
-            image,
-            script=CHART_SCRIPT,
-            ledger_entries=selection.entry_ids,
-            runs=selection.run_ids,
-            inputs=self._inputs(),
-            extra={
-                "tool": CHART_TOOL,
-                "tool_version": CHART_TOOL_VERSION,
-                "spec": f"{FIGURES_REL}/{spec.name}.chart.json",
-                "preview": f"{spec.name}.svg",
-            },
-        )
-        info = self._figure_info(image.name)
+        with _DRAWING:
+            folder = self.figures_dir(create=True)
+            self._check_chart_target(folder, spec.name, overwrite=overwrite)
+            image = folder / f"{spec.name}.pdf"
+            write_bytes(folder, folder / f"{spec.name}.chart.json", _json_bytes(chart))
+            write_bytes(folder, folder / f"{spec.name}.svg", svg)
+            write_bytes(folder, image, pdf)
+            write_provenance(
+                image,
+                script=CHART_SCRIPT,
+                ledger_entries=selection.entry_ids,
+                runs=selection.run_ids,
+                inputs=self._inputs(),
+                extra={
+                    "tool": CHART_TOOL,
+                    "tool_version": CHART_TOOL_VERSION,
+                    "spec": f"{FIGURES_REL}/{spec.name}.chart.json",
+                    "preview": f"{spec.name}.svg",
+                },
+            )
+            info = self._figure_info(image.name)
         info["warnings"] = warnings
         return info
 

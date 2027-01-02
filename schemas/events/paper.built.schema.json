@@ -561,8 +561,21 @@
             }
           ],
           "default": null,
-          "description": "``small_text``: the printed width of the figure; on ``font_not_embedded`` only of a ``chart`` that has both.",
+          "description": "``small_text``: the printed width of the figure; on a finding about its fonts when it has both.",
           "title": "Width Mm"
+        },
+        "scaled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With ``width_mm``: the paper does not give the figure a width (``scale=``, ``height=``), so one that is drawn\nnarrower is also printed narrower, with text as small as before.",
+          "title": "Scaled"
         },
         "dpi": {
           "anyOf": [
@@ -600,6 +613,19 @@
           "default": null,
           "description": "The file of a chart that Orange drew, as the paper includes it (``small_text``, ``font_not_embedded``).",
           "title": "Chart"
+        },
+        "chart_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "That file when the paper was built.",
+          "title": "Chart Sha256"
         }
       },
       "required": [

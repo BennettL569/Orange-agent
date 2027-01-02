@@ -270,7 +270,7 @@ describe('paper page: sections, build, checks', () => {
         { code: 'font_type3', kind: 'document', font: 'F1' },
         { code: 'low_resolution', kind: 'picture', key: 'figures/a.png, figures/b.png', page: 2, dpi: 90 },
         { code: 'too_wide', kind: 'reference', key: 'smith2020', mm: 4 },
-        { code: 'small_text', kind: 'figure', number: '3', what: 'Loss', file, line: 9, pt: 4.9, width_mm: 88 },
+        { code: 'small_text', kind: 'figure', number: '3', what: 'Loss', file, line: 9, pt: 4.9, width_mm: 88, scaled: true },
         { code: 'font_not_embedded', kind: 'figure', file, line: 30, font: 'Helvetica', chart: { name: 'loss.pdf', state: 'changed' } },
       ],
       more: 3,
@@ -291,7 +291,7 @@ describe('paper page: sections, build, checks', () => {
     expect(within(found).getByRole('link', { name: 'Open the reference library' }).getAttribute('href')).toBe(wsPath('/references'));
     expect(within(box).queryByText(/3 more are not listed/)).toBeNull();
     await user.click(within(box).getByRole('button', { name: 'Show 2 more' }));
-    expect(within(found).getByText(/^Figure 3 “Loss”: the text in the figure is printed at 4\.9 pt; .* draw it at that width\./)).toBeTruthy();
+    expect(within(found).getByText(/^Figure 3 “Loss”: the text in the figure is printed at 4\.9 pt; .* printed 88 mm wide: draw it at that width, and write \[width=88mm\] in the paper/)).toBeTruthy();
     expect(within(found).getByText(/^A figure: the font Helvetica is not embedded; .* The chart has changed since this build/)).toBeTruthy();
     expect(within(box).getByText(/^3 more are not listed/)).toBeTruthy();
     expect(within(box).getByText(/^Not all figures could be read/)).toBeTruthy();
@@ -304,24 +304,33 @@ describe('paper page: sections, build, checks', () => {
     const withChart = (chart: NonNullable<PaperFormatIssue['chart']>) => {
       detail.format = { ...detail.format!, issues: [{ ...small, chart }], more: 0, unchecked: [] };
     };
-    withChart({ name: 'accuracy.pdf', state: 'redraw', width_mm: 88 });
+    withChart({ name: 'accuracy.pdf', state: 'redraw', width_mm: 88, papers: ['W0002', 'W0004'] });
     const { user, queryClient } = renderApp(wsPath('/papers/W0001'), { backend });
     const box = await screen.findByRole('region', { name: 'Format' });
     const found = within(box).getByRole('list', { name: 'What to look at' });
-    expect(within(found).getByText(/Orange drew this chart and can draw it 88 mm wide, with text of a normal size\./)).toBeTruthy();
-    withChart({ name: 'accuracy.pdf', state: 'changed', width_mm: 88 }); // what the server says after it
+    expect(within(found).getByText(/Orange drew this chart and can draw it 88 mm wide; its text is then large enough\./)).toBeTruthy();
+    expect(within(found).getByText(/^Also shown in W0002, W0004: it changes there, too\./)).toBeTruthy();
+    withChart({ name: 'accuracy.pdf', state: 'changed' }); // what the server says after it
     await user.click(within(found).getByRole('button', { name: 'Draw it 88 mm wide' }));
     await within(found).findByText(/The chart has changed since this build: build the paper again\.$/);
     expect(within(found).queryByRole('button')).toBeNull();
+    expect(within(found).queryByText(/Also shown in/)).toBeNull();
+    const said = within(found).getByRole('status'); // the button is gone: the focus goes to what it did
+    expect(said.textContent).toBe('Drawn again, 88 mm wide.');
+    expect(document.activeElement).toBe(said);
     expect(requestsTo(backend, 'POST', /\/figures\/accuracy\.pdf\/redraw$/).map((r) => r.body)).toEqual([{ width_mm: 88 }]);
 
     withChart({ name: 'pipeline.pdf', state: 'redraw' });
     await queryClient.invalidateQueries();
     await user.click(await within(found).findByRole('button', { name: 'Draw it again' }));
     expect((await within(found).findByRole('alert')).textContent).toContain('Orange cannot draw pipeline.pdf again as it is');
-    withChart({ name: 'accuracy.pdf', state: 'narrow' });
+    withChart({ name: 'accuracy.pdf', state: 'narrow', width_mm: 52 });
     await queryClient.invalidateQueries();
-    await within(found).findByText(/draws none narrower than 60 mm: show it at least 52 mm wide\.$/);
+    await within(found).findByText(/cannot draw it narrow enough for this place: show it at least 52 mm wide\.$/);
+    expect(within(found).queryByRole('button')).toBeNull();
+    withChart({ name: 'accuracy.pdf', state: 'scaled', width_mm: 76 });
+    await queryClient.invalidateQueries();
+    await within(found).findByText(/write \[width=76mm\] instead of scale= or height=, and build again\.$/);
     expect(within(found).queryByRole('button')).toBeNull();
   });
 

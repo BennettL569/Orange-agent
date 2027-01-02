@@ -235,6 +235,8 @@ _LABEL_RE = re.compile(r"\\label\s*\{([^{}]*)\}")
 _NUMBER_RE = re.compile(r"(?:[A-Za-z]{1,2}[.\-]?)?\d{1,4}(?:[.\-]\d{1,4}){0,4}[A-Za-z]?|[IVXLC]{1,8}|[A-Za-z]")
 _INPUT_LINE_RE = re.compile(r"^\\input\{(sections/[^{}]+)\}")
 _DISPLAY_END_RE = re.compile(r"\s*(?:\\end\s*\{[^{}]*\}|\\\])\s*")
+#: In the options of ``\includegraphics``: a figure with another width in its file is printed as wide as before.
+_WIDTH_RE = re.compile(r"(?:^|,)\s*(?:max\s+)?width\s*=")
 _TABULAR_RE = re.compile(r"\\begin\s*\{(?:tabular|longtable|array)")
 
 
@@ -264,9 +266,9 @@ class _Sources:
         self._environments: dict[str, list[Environment]] = {}
 
     @cached_property
-    def uses(self) -> list[tuple[str, int, str, str]]:
-        """``(file, line, command, path)`` of every ``\\input`` and ``\\includegraphics``."""
-        found: list[tuple[str, int, str, str]] = []
+    def uses(self) -> list[tuple[str, int, str, str, str]]:
+        """``(file, line, command, path, options)`` of every ``\\input`` and ``\\includegraphics``."""
+        found: list[tuple[str, int, str, str, str]] = []
         for rel, text in self.texts.items():
             code, index = code_view(text), LineIndex.of(text)
             for offset, name in control_words(code):
@@ -277,7 +279,7 @@ class _Sources:
                 if (option := read_group(code, i, "[")) is not None:
                     i = skip_space(code, option[1])
                 if (group := read_group(code, i)) is not None:
-                    found.append((rel, index.position(offset)[0], name, group[0].strip()))
+                    found.append((rel, index.position(offset)[0], name, group[0].strip(), option[0] if option else ""))
         return found
 
     def around(self, rel: str, line: int, text: bool, depth: int = 0) -> tuple[str, str, Environment] | None:
@@ -296,7 +298,7 @@ class _Sources:
                 parts = (e for e in inside if e.name in _PARTS and _CAPTION_RE.search(code, e.start, e.end))
                 env = next((e for e in parts if env.start < e.start), env)
             return kind, rel, env
-        for parent, at, command, path in self.uses if depth < 8 else ():
+        for parent, at, command, path, _ in self.uses if depth < 8 else ():
             if command != "includegraphics" and path.removesuffix(".tex") + ".tex" == rel:
                 if (found := self.around(parent, at, text, depth + 1)) is not None:
                     return found
@@ -318,7 +320,7 @@ class _Sources:
             return LayoutIssue(code=code, kind=kind, number=number, file=f"{self.rel_dir}/{rel}", line=env.first, **amounts)
         line, block = _block(self.texts[rel], start, end)
         last = line + block.count("\n")
-        for parent, at, command, path in self.uses:
+        for parent, at, command, path, _ in self.uses:
             inner = path.removesuffix(".tex") + ".tex"
             if (parent, at) == (rel, last) and command != "includegraphics" and inner in self.texts and depth < 8:
                 # the paragraph is that of the file read there, which ended without an empty line
@@ -367,7 +369,7 @@ def _boxes(prepared: Prepared, report: LogReport, aux: str, bbl: str) -> Iterato
                 yield box, LayoutIssue(code=code, kind="reference", key=_entry(bbl, start if start <= end else end), mm=mm)
             elif rel not in sources.texts:  # a file of the template or a class: not the user's
                 yield box, LayoutIssue(code=code, kind="paragraph", mm=mm)
-            elif end < start and not any(f == rel and at <= end and cmd != "includegraphics" for f, at, cmd, _ in sources.uses):
+            elif end < start and not any(f == rel and at <= end and cmd != "includegraphics" for f, at, cmd, *_ in sources.uses):
                 yield box, LayoutIssue(code=code, kind="title", mm=mm)  # it began before the first section
             else:
                 yield box, sources.issue(code, rel, start, end, text=box.in_paragraph, mm=mm, inner=box.has_text or None)
@@ -588,9 +590,9 @@ def _pictures(prepared: Prepared, pdf: bytes, aux: str) -> tuple[list[LayoutIssu
     found: list[LayoutIssue] = []
 
     def add(code: str, paths: Sequence[str], page: int, **amounts: Any) -> None:
-        if code in ("small_text", "font_not_embedded") and b"/Producer (Orange chart" in prepared.figure_data[paths[0]]:
-            amounts["chart"] = paths[0]
-        places = [(rel, line) for rel, line, _, target in sources.uses if target in paths]
+        if code in ("small_text", "font_not_embedded") and b"/Producer (Orange chart" in (data := prepared.figure_data[paths[0]]):
+            amounts |= {"chart": paths[0], "chart_sha256": hashlib.sha256(data).hexdigest()}
+        places = [(rel, line) for rel, line, _, target, _ in sources.uses if target in paths]
         if len(places) == 1:
             found.append(sources.issue(code, *places[0], places[0][1], **amounts))
         else:  # the PDF does not say which of the places it is
@@ -606,6 +608,8 @@ def _pictures(prepared: Prepared, pdf: bytes, aux: str) -> tuple[list[LayoutIssu
         small = {}
         if (size := figure.text_size) is not None and round(size, 1) < MIN_TEXT_PT:
             small = {"width_mm": round(figure.width * 25.4 / 72)}
+            if not all(_WIDTH_RE.search(options) for *_, target, options in sources.uses if target in figure.paths):
+                small["scaled"] = True
             add("small_text", figure.paths, figure.page, pt=round(size, 1), **small)
         fonts(figure.fonts, lambda code, figure=figure, small=small, **a: add(code, figure.paths, figure.page, **a, **small))
     fonts(read.fonts, lambda code, **a: found.append(LayoutIssue(code=code, kind="document", **a)))
@@ -617,7 +621,7 @@ def _pictures(prepared: Prepared, pdf: bytes, aux: str) -> tuple[list[LayoutIssu
         if pixels in files and width > 0 and (dpi := round(pixels[0] * 72 / width)) < MIN_DPI:
             add("low_resolution", files[pixels], page, dpi=dpi)
     known = {path for figure in read.shown for path in figure.paths}
-    unseen = [p for _, _, _, p in sources.uses if p in prepared.figure_data and p.lower().endswith(".pdf") and p not in known]
+    unseen = [p for *_, p, _ in sources.uses if p in prepared.figure_data and p.lower().endswith(".pdf") and p not in known]
     return found, read.complete and not unseen
 
 

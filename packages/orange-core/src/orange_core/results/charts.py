@@ -31,7 +31,7 @@ from orange_core.results.draw import BLACK, GREY, OKABE_ITO, Canvas, is_printabl
 from orange_core.results.errors import ChartTooNarrow, ResultsInvalid
 from orange_core.results.select import Cell, Selection
 
-__all__ = ["CHART_NAME_RE", "CHART_SCRIPT", "CHART_TOOL", "ChartSpec", "draw_chart"]
+__all__ = ["CHART_NAME_RE", "CHART_SCRIPT", "CHART_TOOL", "ChartSpec", "draw_chart", "least_width_mm"]
 
 CHART_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 CHART_TOOL = "orange-chart"
@@ -41,10 +41,12 @@ CHART_SCRIPT = f"orange:chart@{CHART_TOOL_VERSION}"
 MAX_CHART_METRICS = 6
 MAX_CHART_RUNS = 40
 WIDTH_MM = 127
-"""Of a chart that names no width."""
+"""Of a chart that names no width; it is wider when its runs and names need it."""
 MAX_HEIGHT = 252.0
-_MIN_PLOT = 80.0
-"""Height left for the bars and lines, whatever stands above and below them."""
+_MIN_PLOT = (40.0, 80.0)
+"""Width and height left for the bars and lines, whatever stands around them."""
+_RUN = 7.0
+"""Width of a run in a bar chart: its name can stand upright there."""
 _TEXT_MAX = 120
 
 
@@ -225,44 +227,88 @@ def _wrap(text: str, size: float, width: float) -> list[str]:
     return lines
 
 
-def draw_chart(spec: ChartSpec, selection: Selection) -> tuple[Canvas, list[str]]:
-    """The chart as a canvas, plus warnings (``label_ascii_fallback``, ``no_numeric_label:<run>`` …)."""
-    labels = _labels(spec, selection)
-    series = [labels.metrics[m] for m in selection.metrics]
-    width = (spec.width_mm or WIDTH_MM) * 72 / 25.4
+@dataclass
+class _Frame:
+    """Where the parts of a chart stand at one width. Each name has the room that the others leave it."""
+
+    width: float
+    height: float
+    left: float
+    right: float
+    bottom: float
+    top: float
+    title: list[str]
+    legend: list[list[str]]
+    legend_x: float
+    legend_top: float
+    x_label: list[str]
+    y_label: list[str]
+    upright: bool
+    """The names of the runs do not fit side by side."""
+    needed: float
+    """The chart fits when this is not more than ``width``."""
+
+
+def _frame(spec: ChartSpec, labels: _Labels, width_mm: int) -> _Frame:
+    series = list(labels.metrics.values())
+    width = width_mm * 72 / 25.4
     height = min(MAX_HEIGHT, 0.7 * width)
-    left, right, bottom, top = 58.0, 14.0, 44.0, 12.0
+    left, right, top = 58.0, 14.0, 12.0
     longest = max(14 + text_width(name, 7.5) + 10 for name in series) if len(series) > 1 else 0.0
-    needed = max(longest + 16, left + right + 7 * len(selection.runs) if spec.kind == "bar" else 0.0)
-    if needed > width:
-        raise ChartTooNarrow(
-            "the chart needs more width",
-            details={"width": spec.width_mm or WIDTH_MM, "min": math.ceil(needed / 72 * 25.4)},
-        )
     title = _wrap(spec.title or "", 10.0, width - 16)
     top += 16 + 12 * (len(title) - 1) if title else 0
     legend_x = left if longest <= width - left - right else 8.0
     legend = _legend_rows(series, width - legend_x - min(legend_x, right)) if longest else []
     legend_top = top
     top += 11 * len(legend) + 4 if legend else 0
-    y_label = _wrap(spec.y_label or (series[0] if len(series) == 1 else ""), 8.0, max(_MIN_PLOT, height - top - bottom))
-    left += 9 * max(0, len(y_label) - 1)
-    plot_x0, plot_x1 = left, width - right
+    names = [text_width(name, 7.0) for name in labels.categories.values()]
+    y_text = spec.y_label or (series[0] if len(series) == 1 else "")
+    y_label: list[str] = []
+    while True:  # more lines of the y name leave the runs less width, and names that stand upright the y name less height
+        plot = width - left - right
+        upright = any(name > plot / len(names) - 2 for name in names)
+        x_label = _wrap(spec.label_key() or "", 8.0, plot)
+        bottom = max(44.0, max(names) + 8 + (16 if x_label else 0) if upright else 0) + 9 * max(0, len(x_label) - 1)
+        before, y_label = len(y_label), _wrap(y_text, 8.0, max(_MIN_PLOT[1], height - top - bottom))
+        if len(y_label) <= max(before, 1):
+            break
+        left = 58.0 + 9 * (len(y_label) - 1)
+    needed = max(longest + 16, left + right + max(_MIN_PLOT[0], _RUN * len(names)))
+    return _Frame(
+        width=width, height=max(height, top + bottom + _MIN_PLOT[1]), left=left, right=right, bottom=bottom, top=top, title=title,
+        legend=legend, legend_x=legend_x, legend_top=legend_top, x_label=x_label, y_label=y_label, upright=upright, needed=needed,
+    )  # fmt: skip
+
+
+def least_width_mm(spec: ChartSpec, selection: Selection) -> int:
+    """The chart has room for its runs and names at this width and at every larger one."""
+    labels, width = _labels(spec, selection), CHART_WIDTHS_MM[1]
+    while width > CHART_WIDTHS_MM[0] and (frame := _frame(spec, labels, width - 1)).needed <= frame.width:
+        width -= 1
+    return width
+
+
+def draw_chart(spec: ChartSpec, selection: Selection) -> tuple[Canvas, list[str]]:
+    """The chart as a canvas, plus warnings (``label_ascii_fallback``, ``no_numeric_label:<run>`` …)."""
+    labels = _labels(spec, selection)
+    series = [labels.metrics[m] for m in selection.metrics]
+    width_mm = spec.width_mm or max(WIDTH_MM, least_width_mm(spec, selection))
+    frame = _frame(spec, labels, width_mm)
+    width, height = frame.width, frame.height
+    if frame.needed > width:
+        raise ChartTooNarrow(
+            "the chart needs more width", details={"width": width_mm, "min": least_width_mm(spec, selection)}
+        )
+    plot_x0, plot_x1 = frame.left, width - frame.right
+    plot_y0, plot_y1 = frame.bottom, height - frame.top
     slot = (plot_x1 - plot_x0) / max(len(selection.runs), 1)
-    names = [text_width(labels.categories[r.id], 7.0) for r in selection.runs] if spec.kind == "bar" else []
-    rotate = any(name > slot - 2 for name in names)
-    x_label = _wrap(spec.label_key() or "", 8.0, plot_x1 - plot_x0)
-    below = 9 * max(0, len(x_label) - 1)
-    bottom = max(bottom, max(names) + 8 + (16 if x_label else 0) if rotate else 0) + below
-    height = max(height, top + bottom + _MIN_PLOT)
-    plot_y0, plot_y1 = bottom, height - top
 
     canvas = Canvas(width, height)
-    for n, line in enumerate(title):
+    for n, line in enumerate(frame.title):
         canvas.text(width / 2, height - 16 - 12 * n, line, 10.0, anchor="middle")
-    y = height - legend_top - 8
-    for row in legend:
-        x = legend_x
+    y = height - frame.legend_top - 8
+    for row in frame.legend:
+        x = frame.legend_x
         for name in row:
             color = OKABE_ITO[series.index(name) % len(OKABE_ITO)]
             canvas.rect(x, y - 1, 8, 8, color, BLACK)
@@ -290,10 +336,10 @@ def draw_chart(spec: ChartSpec, selection: Selection) -> tuple[Canvas, list[str]
         canvas.text(plot_x0 - 5, y - 2.5, _tick_label(t, y_step), 7.0, anchor="end")
     canvas.line([(plot_x0, plot_y0), (plot_x0, plot_y1)], BLACK, 0.8)
     canvas.line([(plot_x0, plot_y0), (plot_x1, plot_y0)], BLACK, 0.8)
-    for n, line in enumerate(y_label):
+    for n, line in enumerate(frame.y_label):
         canvas.text(14 + 9 * n, (plot_y0 + plot_y1) / 2, line, 8.0, anchor="middle", rotate=True)
-    for n, line in enumerate(x_label):
-        y = (10 if spec.kind == "bar" else 14) + below - 9 * n
+    for n, line in enumerate(frame.x_label):
+        y = (10 if spec.kind == "bar" else 14) + 9 * (len(frame.x_label) - 1 - n)
         canvas.text((plot_x0 + plot_x1) / 2, y, line, 8.0, anchor="middle")
 
     def error_bar(x: float, cell: Cell, half: float) -> None:
@@ -319,7 +365,7 @@ def draw_chart(spec: ChartSpec, selection: Selection) -> tuple[Canvas, list[str]
                 canvas.rect(x, base, bar_w, sy(cell.mean) - base, OKABE_ITO[j % len(OKABE_ITO)], BLACK)
                 error_bar(x + bar_w / 2, cell, min(2.5, 0.4 * bar_w))
             label = labels.categories[run.id]
-            if rotate:
+            if frame.upright:
                 canvas.text(center + 2.5, plot_y0 - 4, label, 7.0, anchor="end", rotate=True)
             else:
                 canvas.text(center, plot_y0 - 11, label, 7.0, anchor="middle")

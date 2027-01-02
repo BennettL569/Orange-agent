@@ -3,6 +3,7 @@ what sticks out and its name, figures and fonts, the recorded facts and what the
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import re
@@ -706,9 +707,11 @@ def _chart(width: float = 360, *, size: float = 7, small: float = 4) -> bytes:
 
 def _old_chart(width: float) -> bytes:
     """The same of an Orange that could not embed the font yet."""
-    data, name, font = _chart(width), b"/BaseFont /OrangeChartSans", b"/FontDescriptor 7 0 R"
-    assert data.count(name) == data.count(font) == 1
-    return data.replace(name, b"/BaseFont /Helvetica".ljust(len(name))).replace(font, b" " * len(font))
+    data = _chart(width)
+    for new, old in ((b"(Orange chart 2)", b"(Orange chart 1)"), (b"/BaseFont /OrangeChartSans", b"/BaseFont /Helvetica"), (b"/FontDescriptor 7 0 R", b"")):
+        assert data.count(new) == 1
+        data = data.replace(new, old.ljust(len(new)))
+    return data
 
 
 def _type3_figure() -> bytes:
@@ -765,7 +768,9 @@ def test_figures_as_they_are_printed(sheet: Callable[..., Sheet], language: str)
     )
     facts = s.build().format
     assert facts is not None and facts.unchecked == ()
-    dump = [i.model_dump(exclude_none=True, exclude={"file", "line"}) for i in facts.issues]
+    dump = [i.model_dump(exclude_none=True, exclude={"file", "line", "chart_sha256"}) for i in facts.issues]
+    drawn = {i.chart: i.chart_sha256 for i in facts.issues if i.chart}
+    assert drawn == {name: hashlib.sha256((s.folder / name).read_bytes()).hexdigest() for name in ("figures/small.pdf", "figures/large.pdf")}
     page = next(i.page for i in facts.issues if i.kind == "picture")
     helvetica = {"code": "font_not_embedded", "kind": "figure", "font": "Helvetica"}
     assert dump == [

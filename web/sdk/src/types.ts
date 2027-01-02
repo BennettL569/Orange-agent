@@ -2945,15 +2945,20 @@ export interface PaperFormatIssue {
   inner?: boolean;
   pt?: number;
   width_mm?: number;
+  /** With `width_mm`: the paper gives the figure no width (`scale=`, `height=`); drawn narrower, it is printed narrower. */
+  scaled?: boolean;
   dpi?: number;
   font?: string;
   /** `small_text`, `font_not_embedded`: a chart in `results/figures/` that Orange drew. */
   chart?: {
     name: string;
-    /** `redraw`: `POST …/figures/{name}/redraw` helps, with `width_mm` when it is there; `changed`: done, build again;
-     * `narrow`: the paper prints it narrower than any chart that Orange draws. */
-    state: 'redraw' | 'changed' | 'narrow';
+    /** `redraw`: `POST …/figures/{name}/redraw` helps, with `width_mm` when it is there; `changed`: done, build again.
+     * Else the paper must first give it a width, at least `width_mm`: `scaled` (see above) or `narrow` (Orange cannot
+     * draw it narrow enough for its place). */
+    state: 'redraw' | 'changed' | 'scaled' | 'narrow';
     width_mm?: number;
+    /** The other papers that show it: it changes there, too. */
+    papers?: string[];
   };
 }
 

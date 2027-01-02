@@ -344,7 +344,12 @@ FORMAT = {
         {"code": "too_wide", "kind": "reference", "key": "smith2020", "mm": 2.5},
         {"code": "too_tall", "kind": "page", "page": 3, "mm": 9.0},
         {"code": "small_text", "kind": "figure", "number": "1", "pt": 4.8, "width_mm": 88,
-         "chart": {"name": "acc.pdf", "state": "redraw", "width_mm": 88}},
+         "chart": {"name": "acc.pdf", "state": "redraw", "width_mm": 88, "papers": ["W0002", "W0004"]}},
+        {"code": "small_text", "kind": "figure", "number": "2", "pt": 4.2, "width_mm": 76, "scaled": True,
+         "chart": {"name": "scaled.pdf", "state": "scaled", "width_mm": 76}},
+        {"code": "small_text", "kind": "figure", "number": "3", "pt": 3.1, "width_mm": 40,
+         "chart": {"name": "narrow.pdf", "state": "narrow", "width_mm": 52}},
+        {"code": "small_text", "kind": "figure", "number": "6", "pt": 4.1, "width_mm": 70, "scaled": True},
         {"code": "font_not_embedded", "kind": "figure", "number": "4", "font": "Helvetica",
          "chart": {"name": "old.pdf", "state": "redraw"}},
         {"code": "font_not_embedded", "kind": "figure", "number": "5", "font": "Helvetica",
@@ -386,6 +391,10 @@ def test_the_format_of_the_last_build(server: FakeServer, lang: str, command: st
         issue("too_tall", what=what("page", page="3"), mm=9.0),
         issue("small_text_orange", what=what("figure", number="1"), pt=4.8, chart="redraw", drawn=88),
         "orange figure redraw acc.pdf --width 88\n",
+        t("papers.format.chart_papers", lang, papers="W0002, W0004"),
+        issue("small_text_orange", what=what("figure", number="2"), pt=4.2, chart="scaled", drawn=76),
+        issue("small_text_orange", what=what("figure", number="3"), pt=3.1, chart="narrow", drawn=52),
+        issue("small_text", what=what("figure", number="6"), pt=4.1, width=70, scaled=True),
         issue("font_not_embedded_orange", what=what("figure", number="4"), font="Helvetica", chart="redraw"),
         "orange figure redraw old.pdf\n",
         issue("font_not_embedded_orange", what=what("figure", number="5"), font="Helvetica", chart="changed"),
@@ -396,6 +405,7 @@ def test_the_format_of_the_last_build(server: FakeServer, lang: str, command: st
         t("papers.format.not_checked", lang),
     ):
         assert line in text, line
+    assert text.count("orange figure redraw") == 2 and "[width=76mm]" in text and "[width=70mm]" in text
     shown = text[text.index(t("papers.format.no_venue", lang, main=11)) :]
     assert "papers.format." not in shown and "none" not in shown and t("papers.format.clean", lang) not in shown
 

@@ -675,6 +675,8 @@ def _print_format(state: CliState, view: Any) -> None:
         if (chart := item.get("chart") or {}).get("state") == "redraw":
             width = str(chart.get("width_mm") or "none")
             state.text("  " + msg("cli.figure.redraw_hint", name=render.s(chart.get("name")), width=width), style="dim")
+            if papers := chart.get("papers"):
+                state.text("  " + msg("papers.format.chart_papers", papers=render.s(", ".join(papers))), style="dim")
     if view.get("more"):
         state.text(msg("papers.format.more", count=view["more"]), style="dim")
     unchecked = view.get("unchecked") or []
@@ -697,7 +699,7 @@ def _format_text(item: dict[str, Any]) -> str:
     chart = item.get("chart") or {}
     code = f"{item.get('code')}{'_inside' if item.get('inner') else '_orange' if chart else ''}"
     amounts = {"mm": item.get("mm"), "pt": item.get("pt"), "dpi": item.get("dpi"), "width": item.get("width_mm")}
-    drawn = {"chart": render.s(chart.get("state")), "drawn": chart.get("width_mm") or 0}
+    drawn = {"chart": render.s(chart.get("state")), "drawn": chart.get("width_mm") or 0, "scaled": bool(item.get("scaled"))}
     return msg(f"papers.format.issue.{code}", what=what, font=render.s(item.get("font") or "?"), **amounts, **drawn)
 
 
