@@ -1067,7 +1067,7 @@
   "cli.opt.paper.format.counts": "What the page limit counts: main_text, with_references or all (default: as the profile says, else main_text).",
   "cli.opt.paper.format.short_title": "Short title for the page head (at most 100 characters), or none. Printed only when the template has a place for it.",
   "cli.opt.paper.format.names": "Author names in the PDF: auto (as the venue asks), print or omit.",
-  "cli.help.paper.accept-format": "Accept one thing that keeps the paper from being ready to submit, with your reason (recorded with the paper): that the names are printed, or the places that show who you are.",
+  "cli.help.paper.accept-format": "Accept one thing that keeps the paper from being ready to submit, with your reason (recorded with the paper): that the names are printed, or the places that may show who you are.",
   "cli.opt.paper.accept-format.paper": "Paper id (W0001 or 1).",
   "cli.opt.paper.accept-format.gate": "names_printed: the names are printed although the venue reviews blind; not_anonymous: every place that the last build found.",
   "cli.opt.paper.accept-format.reason": "Why you accept it (recorded with the paper).",

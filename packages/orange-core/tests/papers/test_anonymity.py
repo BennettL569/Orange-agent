@@ -19,11 +19,12 @@ from orange_core.papers import PaperService
 from orange_core.papers.anonymity import Names, Person, SourceText, _Text
 from orange_core.papers.build import BuildResult
 from orange_core.papers.figures import write_provenance
-from orange_core.papers.model import PaperAuthor
+from orange_core.papers.model import NAME_PLACES_KEPT, PaperAuthor
 from orange_core.paths import home_paths
 from orange_core.resources import content_root
 from orange_core.workspace import Workspace
 from pypdf import PdfReader, PdfWriter
+from pypdf.generic import DecodedStreamObject, NameObject
 
 from .conftest import record, work
 
@@ -57,6 +58,12 @@ def _found(source: str, people: list[str | PaperAuthor]) -> list[tuple[str, bool
         ("作者高峰与欧阳修远", [3, 4]),
         ("高峰、李雷", [3]),
         ("由欧阳修远完成", [4]),
+        ("A.\\,Lovelace", [1]),
+        ("Ada Love\\-lace", [1]),
+        ("Ada\\\\Lovelace", [1]),
+        ("Lovelace Ada", [1]),
+        ("\\begin{tabular}{@{}lp{2cm}}Ada Lovelace & x", [1]),
+        ("\\begin{theorem}[Ada Lovelace]", [1]),
         # not printed, or not the name
         ("% Ada Lovelace", []),
         ("\\label{sec:Ada Lovelace} \\ref{x}", []),
@@ -72,6 +79,8 @@ def test_the_spellings_of_a_name_in_latex_source(source: str, found: list[int]) 
 def test_a_chinese_name_that_is_also_a_word_is_a_question() -> None:
     assert _found("在高峰流量下", PEOPLE) == [("name3", False)]
     assert _found("峰 值 高", PEOPLE) == []
+    (alone, inside, longer) = (hit for text in ("。高峰 (3)", "在高峰流量下", "由欧阳修远") for p in [PaperAuthor(name=n) for n in PEOPLE[2:]] for hit in Person(1, p).hits(text))
+    assert [(h.sure, h.word) for h in (alone, inside, longer)] == [(True, True), (False, True), (True, False)]
 
 
 @pytest.mark.parametrize(
@@ -81,6 +90,22 @@ def test_a_chinese_name_that_is_also_a_word_is_a_question() -> None:
         ("van der Berg, Ludwig", "Ludwig van der Berg showed", True),
         ("Jean-Pierre Serre", "J.-P. Serre showed", True),
         ("Robert King Jr.", "R. King showed", True),
+        # suffixes, titles, degrees and marks are no part of the name
+        *((name, "Robert King showed", True) for name in (
+            "Robert King, Jr.", "King, Robert, Jr.", "King Jr., Robert", "Robert King, III", "Robert King, MD, PhD", "Dr. Robert King",
+            "Prof. Dr. Robert King", "Robert King*", "Robert King †", "Robert King (MIT)",
+        )),
+        ("Hossain, Md", "Md Hossain showed", True),  # a given name there
+        ("李伟（通讯作者）", "作者：李伟，清华大学", True),
+        # the same name, written in another way
+        ("Ada Lovelace", "Ada B. Lovelace showed", True),
+        ("J. Robert Oppenheimer", "Robert Oppenheimer showed", True),
+        ("J. Robert Oppenheimer", "J. Oppenheimer showed", True),
+        ("Øystein Ore", "Oystein Ore showed", True),
+        ("Łukasz Kaiser", "L. Kaiser and Lukasz Kaiser", True),
+        # the family name of one person and the initial of the next
+        ("Yanhan Li", "as F. Li, Y. Wu and others", False),
+        ("Yanhan Li", "so it is. Li, Y. showed", True),
         ("Augusta Ada King", "Augusta King showed", True),
         ("Augusta Ada King", "A. A. King showed", True),
         ("Li Wei (李伟)", "see 李伟 and others", True),
@@ -90,7 +115,7 @@ def test_a_chinese_name_that_is_also_a_word_is_a_question() -> None:
     ],
 )
 def test_the_orders_and_the_initials_of_a_name(name: str, text: str, found: bool) -> None:
-    assert _found(text, [name]) == ([("name1", True)] if found else [])
+    assert set(_found(text, [name])) == ({("name1", True)} if found else set())
 
 
 def test_a_name_of_one_word_is_a_question_and_an_address_is_one_place() -> None:
@@ -112,14 +137,6 @@ def test_an_accepted_sentence_is_the_same_wherever_it_stands(before: str) -> Non
     text = SourceText(before + "Ada Lovelace did\nit. And more.")
     (hit,) = Person(1, PaperAuthor(name="Ada Lovelace")).hits(text.text)
     assert text.sentence(hit.start, hit.end).split() == ["ada", "lovelace", "did", "it."]
-
-
-def test_who_wrote_a_cited_work() -> None:
-    ada, gao = Person(1, PaperAuthor(name="Ada Lovelace")), Person(2, PaperAuthor(name="高峰"))
-    assert ada.wrote({"author": [{"family": "Lovelace", "given": "A."}]})
-    assert ada.wrote({"author": [{"literal": "Ada Lovelace"}]})
-    assert not ada.wrote({"author": [{"family": "Lovelace", "given": "Byron"}]})
-    assert gao.wrote({"author": [{"family": "高", "given": "峰"}]}) and not gao.wrote({"author": [{"family": "高"}]})
 
 
 def test_the_setting_goes_before_the_venue() -> None:
@@ -179,6 +196,12 @@ class Blind:
         assert result.ok, [(e.code, e.message) for e in result.errors]
         assert result.format is not None and "names" not in result.format.unchecked
         return result
+
+    def setting(self, key: str, value: Any) -> None:
+        """A top-level list of ``paper.toml``."""
+        text = (self.folder / "paper.toml").read_text("utf-8")
+        line = f"{key} = {json.dumps(value)}\n"
+        (self.folder / "paper.toml").write_text(line + re.sub(rf"(?ms)^{key} = \[.*?\]\n", "", text), encoding="utf-8")
 
     def places(self) -> list[tuple[Any, ...]]:
         """``(code, file, line, page)`` of each place of a new build."""
@@ -242,20 +265,22 @@ def test_places_in_the_text_have_a_file_and_a_line(blind: Callable[..., Blind]) 
         "Code: \\url{https://github.com/engines/code}; data: \\url{https://example.org/~ada/data}.\n"
         "No account: \\url{https://example.org/paper}. My ORCID is 0000-0002-1825-0097.",
     )
-    d.toml("keywords = []", 'keywords = ["Lovelace, Ada"]')
+    d.toml("keywords = []", 'keywords = ["Lovelace, Ada", "engines"]')
     settings = (d.folder / "paper.toml").read_text("utf-8").splitlines()
     line = next(n for n, text in enumerate(settings, 1) if text.startswith("keywords"))
     assert sorted(d.places(), key=str) == [
         ("email_in_text", "introduction.tex", 5, None),
         ("link_may_identify", "introduction.tex", 7, None),
         ("link_may_identify", "introduction.tex", 7, None),
+        ("name_in_text", "introduction.tex", 4, None),  # two authors in one sentence
         ("name_in_text", "introduction.tex", 4, None),
         ("name_in_text", "paper.toml", line, None),
         ("orcid_in_text", "introduction.tex", 8, None),
     ]
-    assert d.gates() == [{"gate": "not_anonymous", "count": 4}]
+    assert d.gates() == [{"gate": "not_anonymous", "count": 5}]
     view = d.svc.detail(d.id)["format"]["places"]
-    assert [p["blocking"] for p in view] == [True] * 4 + [False] * 2
+    assert [p["blocking"] for p in view] == [True] * 5 + [False] * 2
+    assert [p.get("name") for p in view] == ["Ada Lovelace", "Jörg Müller"] + ["Ada Lovelace"] * 3 + [None] * 2
     assert {p.get("host") for p in view if p["code"] == "link_may_identify"} == {"github.com", None}
     # no event holds a name
     for event in d.ws.events.iter_events():
@@ -290,12 +315,16 @@ def test_the_template_s_own_text_and_the_statement_on_ai_use(blind: Callable[...
     assert found[0][1] == "paper.toml" and [place[3] for place in found] == [None, 1, 1]
 
 
+def _cite(ws: Workspace, key: str, *authors: str, **more: Any) -> None:
+    """A work of these authors ("Ada Lovelace") in the library of the project."""
+    people = [Author(family=name.rpartition(" ")[2], given=name.rpartition(" ")[0]) for name in authors]
+    entry = work(f"10.1000/{key}", "Notes on engines", retracted=False).model_copy(update={"authors": people, **more})
+    Library.for_workspace(ws).add(entry, citekey=key, verification=record(f"doi:10.1000/{key}"))
+
+
 @needs_tex
 def test_citing_one_s_own_work_is_allowed(blind: Callable[..., Blind], workspace: Workspace) -> None:
-    library = Library.for_workspace(workspace)
-    own = work("10.1000/own", "Notes on engines", retracted=False)
-    own = own.model_copy(update={"authors": [Author(family="Müller", given="J."), Author(family="Lovelace", given="Ada")]})
-    library.add(own, citekey="own2024", verification=record("doi:10.1000/own"))
+    _cite(workspace, "own2024", "J. Müller", "Ada Lovelace", url="https://github.com/adalovelace/notes")
     d = blind()
     d.write("introduction", "As is known [@own2024].")
     assert d.places() == []
@@ -305,6 +334,140 @@ def test_citing_one_s_own_work_is_allowed(blind: Callable[..., Blind], workspace
     # the name of somebody who is cited, but not in the reference list
     d.write("introduction", "\\newcommand{\\us}{Ada Love\\relax lace}As \\us\\ knows [@own2024].\\clearpage")
     assert d.places() == [("name_on_page", None, None, 1)]
+    # also above the references on their page, and behind them, where the appendix begins
+    d.write("introduction", "\\newcommand{\\us}{Ada Love\\relax lace}As \\us\\ knows [@own2024].")
+    assert d.places() == [("name_on_page", None, None, 1)]
+    d.write("introduction", "As is known [@own2024].")
+    d.write("proofs", "\\newcommand{\\us}{Ada Love\\relax lace}A proof of \\us.")
+    d.setting("appendix", ["proofs"])
+    assert d.places() == [("name_on_page", None, None, 1)]
+    text = d.pdf()[0]
+    assert text.index("References") < text.index("Proofs") < text.index("A proof of Ada Lovelace")
+    (d.folder / "sections/proofs.tex").write_text("\\clearpage\\newcommand{\\us}{Ada Love\\relax lace}No heading, by \\us.", encoding="utf-8")
+    assert d.places() == [("name_on_page", None, None, 2)]
+
+
+@needs_tex
+def test_other_people_in_the_reference_list_are_not_the_authors(workspace: Workspace) -> None:
+    _cite(workspace, "li2024", "Xin Li", "Wen Zhang", "Yang Chen")
+    d = Blind(workspace, authors=["Wen Li"])
+    d.write("introduction", "As is known [@li2024].")
+    assert d.places() == []
+    assert "Xin Li, Wen Zhang" in d.pdf()[0]
+
+
+@needs_tex
+@pytest.mark.parametrize("name", ["acknowledgements", "acknowledgments", "acknowledgement"])
+def test_the_acknowledgements_are_left_out_by_each_of_their_names(blind: Callable[..., Blind], name: str) -> None:
+    d = blind()
+    d.write(name, "We thank Charles Babbage and Ada Lovelace.")
+    for key, value in (("sections", ["introduction", name]), ("sections", []), ("appendix", [name])):
+        d.setting("sections", ["introduction"])
+        d.setting(key, value)
+        assert d.places() == [] and "Babbage" not in d.pdf()[0], key
+        assert d.svc.detail(d.id)["author_names"]["acknowledgements_left_out"]
+    d.svc.set_format(d.id, {"names": "print"})
+    d.build()
+    assert "We thank Charles Babbage" in d.pdf()[0]
+
+
+@needs_tex
+def test_acknowledgements_that_are_printed_all_the_same_are_pointed_out(blind: Callable[..., Blind]) -> None:
+    d = blind()
+    d.write("introduction", "Plain words.\n\\section*{Acknowledgments}\nWe thank Charles Babbage.")
+    assert d.places() == [("thanks_printed", "introduction.tex", 3, None)] and d.gates() == []
+    # the file is read by another section: it is printed, and searched
+    d.write("introduction", "Plain words.\n\\input{sections/acknowledgements}")
+    (d.folder / "sections/acknowledgements.tex").write_text("We thank Charles Babbage\nand Ada Lovelace.\n", encoding="utf-8")
+    assert d.places() == [("name_in_text", "acknowledgements.tex", 2, None), ("thanks_printed", "acknowledgements.tex", 1, None)]
+
+
+@needs_tex
+def test_a_keyword_that_is_a_name_hides_no_other_place(blind: Callable[..., Blind]) -> None:
+    d = blind()
+    d.toml("keywords = []", 'keywords = ["Ada Lovelace", "engines"]')
+    assert [place[:2] for place in d.places()] == [("name_in_text", "paper.toml")]
+    d.svc.accept_format(d.id, "not_anonymous", reason="a historical person")
+    assert d.gates() == []
+    d.write("introduction", "\\newcommand{\\us}{Ada Love\\relax lace}Drawn by \\us.")
+    assert [place[:2] for place in d.places()] == [("name_in_text", "paper.toml"), ("name_on_page", None)]
+    assert d.gates() == [{"gate": "not_anonymous", "count": 1}]
+    d.setting("keywords", ["Ada Lovelace"])  # nothing beside it
+    assert ("name_on_page", None) in [place[:2] for place in d.places()]
+
+
+@needs_tex
+def test_a_number_beside_a_name_makes_no_second_place(blind: Callable[..., Blind]) -> None:
+    d = blind()
+    d.write("introduction", "\\label{s}See Section~\\ref{s} Ada Lovelace, \\ref{s} too.")
+    assert d.places() == [("name_in_text", "introduction.tex", 2, None)]
+
+
+@needs_tex
+def test_the_title_and_the_hidden_text_are_searched(blind: Callable[..., Blind]) -> None:
+    d = blind(title="On the engines of Ada Lovelace")
+    d.svc.set_format(d.id, {"short_title": "Engines of A. Lovelace"})
+    d.write("introduction", "\\newcommand{\\us}{Jörg Mül\\relax ler}Words {\\color{white}by \\us}.")
+    assert [(code, file, page) for code, file, _, page in d.places()] == [
+        ("name_in_text", "paper.toml", None), ("name_in_text", "paper.toml", None), ("name_on_page", None, 1),
+    ]  # fmt: skip
+
+
+@needs_tex
+def test_without_authors_nothing_is_said_to_be_searched(blind: Callable[..., Blind]) -> None:
+    d = blind(authors=[])
+    d.write("introduction", "We, Ada Lovelace, did it.")
+    assert d.build().format.unchecked == ("authors",)  # type: ignore[union-attr]
+    d.svc.set_format(d.id, {"names": None})
+    assert d.build().format.unchecked == ()  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("name", ["高峰", "Ada Lovelace"])
+def test_an_english_paper_without_the_names_needs_no_chinese_font_for_them(blind: Callable[..., Blind], name: str) -> None:
+    d = blind(authors=[name])
+    prepared = d.svc._prepare(d.svc.get(d.id), d.svc.read_toml(d.id))
+    assert "CJKutf8" not in prepared.generated["main.tex"]
+
+
+@needs_tex("xelatex")
+def test_a_name_that_is_a_word_is_one_place_and_accepted_once(workspace: Workspace) -> None:
+    d = Blind(workspace, authors=["方程"], paper_language="zh-CN", title="关于一类问题的解")
+    words = [f"考虑第 {n} 种情形。方程 ({n}) 的解存在，方程组有界。" for n in range(1, 61)]
+    d.write("introduction", "\n\n".join(words))
+    assert d.places() == [("name_alone", "introduction.tex", 2, None), ("name_maybe", "introduction.tex", 2, None)]
+    view = d.svc.detail(d.id)["format"]["places"]
+    assert [(p["name"], p["count"], p["blocking"]) for p in view] == [("方程", 60, True), ("方程", 60, False)]
+    assert d.gates() == [{"gate": "not_anonymous", "count": 1}]
+    d.svc.accept_format(d.id, "not_anonymous", reason="这里是普通词语")
+    d.write("introduction", "\n\n".join([*words, "由方程组，方程 (61) 也成立。"]))
+    d.build()
+    assert d.gates() == []
+    # but not where the sources do not have it
+    d.write("introduction", "\\newcommand{\\us}{方\\relax 程}\n\n作者：\\us。\n\n" + "\n\n".join(words))
+    assert [(place[0], place[3]) for place in d.places()] == [("name_alone", None), ("name_alone", 1), ("name_maybe", None)]
+    assert d.gates() == [{"gate": "not_anonymous", "count": 1}]
+
+
+@needs_tex
+def test_more_places_than_are_recorded_are_accepted_by_their_number(blind: Callable[..., Blind]) -> None:
+    d = blind()
+    lines = [f"Ada Lovelace wrote part {n}." for n in range(NAME_PLACES_KEPT + 3)]
+    d.write("introduction", "\n".join(lines[:-1]))
+    facts = d.build().format
+    assert facts is not None and (len(facts.places), facts.more_places) == (NAME_PLACES_KEPT, 2)
+    d.svc.accept_format(d.id, "not_anonymous", reason="a biography")
+    assert d.gates() == []
+    d.write("introduction", "\n".join(lines))
+    d.build()
+    assert d.gates() == [{"gate": "not_anonymous", "count": 1}]
+
+
+@needs_tex
+@pytest.mark.parametrize("title", ["Closures for the Flow in the Largest of the Industrial Engines: An Introduction", "Engines: An Introduction"])
+def test_a_title_that_ends_like_the_first_heading_hides_no_names(blind: Callable[..., Blind], title: str) -> None:
+    d = blind(title=title)
+    d.svc.set_format(d.id, {"names": "print"})
+    assert d.build().format.names_in_pdf is True  # type: ignore[union-attr]
 
 
 @needs_tex
@@ -330,10 +493,14 @@ _JPEG = base64.b64decode(
 )
 
 
-def _pdf_figure(author: str) -> bytes:
+def _pdf_figure(author: str, xmp: str = "") -> bytes:
     writer = PdfWriter()
     writer.add_blank_page(200, 100)
     writer.add_metadata({"/Author": author, "/Creator": "a plot program"})
+    if xmp:
+        stream = DecodedStreamObject()
+        stream.set_data(xmp.encode())
+        writer.root_object[NameObject("/Metadata")] = writer._add_object(stream)
     out = io.BytesIO()
     writer.write(out)
     return out.getvalue()
@@ -348,6 +515,15 @@ def test_the_properties_of_a_figure_travel_in_the_pdf(blind: Callable[..., Blind
     assert d.places() == []
     d.figure("photo.jpg", _JPEG[:2] + b"\xff\xfe\x00\x12By Ada Lovelace." + _JPEG[2:])
     assert d.places() == [("name_in_metadata", "photo.jpg", None, None)]
+    for shift in (b"", b"\x00"):  # the fields of Windows
+        note = shift + "Jörg Müller".encode("utf-16-le")
+        d.figure("photo.jpg", _JPEG[:2] + b"\xff\xfe" + (len(note) + 2).to_bytes(2, "big") + note + _JPEG[2:])
+        assert d.places() == [("name_in_metadata", "photo.jpg", None, None)]
+    # pdfTeX writes the name of the file into the PDF, and the XMP is read too
+    d.figure("ada-lovelace_plot.pdf", _pdf_figure("A plot program"))
+    assert d.places() == [("name_in_metadata", "ada-lovelace_plot.pdf", None, None)]
+    d.figure("plot.pdf", _pdf_figure("A plot program", xmp="<dc:creator>Ada Lovelace</dc:creator>"))
+    assert d.places() == [("name_in_metadata", "plot.pdf", None, None)]
 
 
 @needs_tex

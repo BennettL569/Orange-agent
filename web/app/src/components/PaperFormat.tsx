@@ -117,7 +117,7 @@ export function PaperFormat({ ws, paper, canChange }: { ws: string; paper: Paper
               </p>
             ))}
             {issues.length === 0 && unchecked.length === 0 && <p>{t('papers.format.clean')}</p>}
-            {searched && places.length === 0 && !unchecked.includes('names') && <p>{t('papers.names.clean')}</p>}
+            {searched && places.length === 0 && !unchecked.some((name) => name === 'names' || name === 'authors') && <p>{t('papers.names.clean')}</p>}
             <p className="muted text-xs">{t('papers.format.not_checked')}</p>
             {searched && <p className="muted text-xs">{t('papers.names.not_checked')}</p>}
           </>

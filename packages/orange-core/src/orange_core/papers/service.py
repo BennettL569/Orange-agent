@@ -58,6 +58,7 @@ from orange_core.papers.build import (
     DEFAULT_SOURCE_DATE_EPOCH,
     BuildResult,
     Prepared,
+    body_files,
     compile_build,
     materialize,
     prepare,
@@ -696,8 +697,6 @@ class PaperService:
         without recording. When the body cannot be read (a linked section, a broken template), the
         values are still returned with ``keys_used: null``, ``unknown_keys: null`` and
         ``keys_error: {code, message, details}``. An invalid ``paper.toml`` raises as for the POST."""
-        from orange_core.papers.build import body_files
-
         toml = self.read_toml(paper_id, sync=False)
         paper = self.get(paper_id)
         result = self._collect(toml)
@@ -729,8 +728,6 @@ class PaperService:
     # --- body files ----------------------------------------------------------------------------
     def _sanitize_body(self, paper: Paper, toml: PaperToml) -> SanitizeReport:
         """Sanitize every present body file (sections and what they ``\\input``)."""
-        from orange_core.papers.build import body_files
-
         folder = self.paper_dir(paper)
         present, _missing = body_files(folder, toml)
         try:
@@ -1400,8 +1397,10 @@ class PaperService:
         return [{"gate": "names_printed", "items": [self._venue_name(toml.venue or "")]}]
 
     @staticmethod
-    def _accepted_places(paper: Paper) -> set[str]:
-        return set(((paper.format_accepted or {}).get("not_anonymous") or {}).get("places") or [])
+    def _accepted_places(paper: Paper) -> tuple[set[str], int]:
+        """The hashes that the user accepted, and how many places more, which were only counted."""
+        accepted = (paper.format_accepted or {}).get("not_anonymous") or {}
+        return set(accepted.get("places") or []), accepted.get("more") or 0
 
     @staticmethod
     def _blocking(facts: LayoutFacts) -> tuple[list[str], int]:
@@ -1411,8 +1410,8 @@ class PaperService:
 
     def _not_anonymous(self, paper: Paper, facts: LayoutFacts) -> list[dict[str, Any]]:
         """The gate for the places that show who the authors are and that the user has not accepted."""
-        hashes, more = self._blocking(facts)
-        still = len(set(hashes) - self._accepted_places(paper)) + more
+        (hashes, more), (accepted, accepted_more) = self._blocking(facts), self._accepted_places(paper)
+        still = len(set(hashes) - accepted) + max(0, more - accepted_more)
         return [{"gate": "not_anonymous", "count": still}] if still else []
 
     def accept_format(
@@ -1420,7 +1419,7 @@ class PaperService:
     ) -> Paper:
         """The user accepts an open gate about the author names, with a reason (``paper.format_accepted``):
         ``names_printed`` for the venue and the setting of now, ``not_anonymous`` for every place the last build
-        found. ``expected_revision``: of the paper whose places the user saw."""
+        found (those that it only counted, by their number). ``expected_revision``: of the paper whose places the user saw."""
         from orange_core.errors import ConflictError, ValidationFailed
 
         text = " ".join((reason or "").split())[:2000]
@@ -1445,11 +1444,7 @@ class PaperService:
                 and self._verdict(toml, build, self.page_limit(toml)) != "outdated" and self._not_anonymous(paper, facts)
             ):  # fmt: skip
                 hashes, more = self._blocking(facts)
-                if more:
-                    raise FormatNothingToAccept(
-                        "more places than a build records", details={"gate": gate, "reason": "too_many", "count": len(hashes)}
-                    )
-                data = {"places": hashes}
+                data = {"places": hashes} | ({"more": more} if more else {})
             if data is None:
                 raise FormatNothingToAccept(f"{gate} is not open", details={"gate": gate, "reason": "not_open"})
             self.ws.commit(
@@ -1474,7 +1469,7 @@ class PaperService:
             "accepted": names.blind and not names.omit and not self._names_printed(paper, toml),
             # the last PDF is from before the setting or the venue's rule changed
             "outdated": build is not None and build.ok and ((facts.names if facts else None) == "omit") != names.omit,
-            "acknowledgements_left_out": names.omit and "acknowledgements" in toml.sections,
+            "acknowledgements_left_out": names.omit and any(anonymity.thanks(Path(rel).stem) for rel in body_files(self.paper_dir(paper), toml)[0]),
         }
         if names.omit:
             return view | {"case": "omitted_own" if names.setting == "omit" else "omitted_venue"}
@@ -1491,7 +1486,7 @@ class PaperService:
 
     def _places_view(self, paper: Paper, toml: PaperToml, facts: LayoutFacts) -> list[dict[str, Any]]:
         """The places with what the clients show: the name instead of its number, and whether the user accepted it."""
-        accepted, authors = self._accepted_places(paper), toml.authors
+        (accepted, _), authors = self._accepted_places(paper), toml.authors
         return [
             place.model_dump(mode="json", exclude_none=True)
             | {"blocking": place.code in anonymity.BLOCKING, "accepted": place.hash in accepted}
@@ -2170,8 +2165,6 @@ class PaperService:
         every ``sections/*.tex`` when paper.toml lists none (as the build does)."""
         if toml.sections or toml.appendix:
             return [*((n, "section") for n in toml.sections), *((n, "appendix") for n in toml.appendix)]
-        from orange_core.papers.build import body_files
-
         present, _missing = body_files(self.paper_dir(paper), toml)
         return [(Path(rel).stem, "section") for rel in present]
 

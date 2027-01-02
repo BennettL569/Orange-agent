@@ -1067,7 +1067,7 @@
   "cli.opt.paper.format.counts": "页数上限包括哪些部分：main_text（仅正文）、with_references（正文和参考文献）或 all（全部页面）；默认按画像，画像没有说明时为仅正文。",
   "cli.opt.paper.format.short_title": "页眉用的短标题（最多 100 个字符）；none 表示不设。模板有这个位置时才会印出。",
   "cli.opt.paper.format.names": "PDF 中的作者署名：auto（按投稿目标的要求）、print（印出）或 omit（不印出）。",
-  "cli.help.paper.accept-format": "说明理由，接受一项阻止标为可投稿的内容（理由会记录在论文中）：印出署名，或会暴露作者身份的地方。",
+  "cli.help.paper.accept-format": "说明理由，接受一项阻止标为可投稿的内容（理由会记录在论文中）：印出署名，或可能暴露作者身份的地方。",
   "cli.opt.paper.accept-format.paper": "论文编号（W0001 或 1）。",
   "cli.opt.paper.accept-format.gate": "names_printed：投稿目标匿名评审，但仍印出署名；not_anonymous：上次编译发现的全部位置。",
   "cli.opt.paper.accept-format.reason": "接受的理由（会记录在论文中）。",

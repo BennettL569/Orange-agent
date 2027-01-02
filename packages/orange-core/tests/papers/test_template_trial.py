@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from orange_core.literature import Library
 from orange_core.papers import PaperService, templatestore
 from orange_core.papers.errors import TemplateNotReady
 from orange_core.papers.model import PaperAuthor
@@ -20,6 +21,8 @@ from orange_core.papers.templatefiles import Source, read_files
 from orange_core.papers.templates import SAMPLE_PDF, Template
 from orange_core.paths import home_paths
 from orange_core.workspace import Workspace
+
+from .conftest import record, work
 
 pytestmark = pytest.mark.needs_tex
 
@@ -307,6 +310,14 @@ def test_no_official_class_prints_the_names_that_are_left_out(workspace: Workspa
     service.set_format(paper.id, {"names": "print"})
     printed = service.build(paper.id)
     assert printed.format is not None and printed.format.names_in_pdf and "Lovelace" in pdf_text(service.pdf_path(paper.id))
+
+
+@pytest.mark.skipif(not on_computer("gbt7714-numerical.bst"), reason="gbt7714 is not installed")
+def test_a_reference_with_a_doi_where_the_class_has_no_links(workspace: Workspace) -> None:
+    template, _ = added(kit(SAMPLE.replace("plainnat", "gbt7714-numerical")))
+    Library.for_workspace(workspace).add(work("10.1000/notes", "Notes", retracted=False), citekey="notes", verification=record("doi:10.1000/notes"))
+    text = paper_with(PaperService(workspace), template, [PaperAuthor(name="Ada Lovelace")], "As is known [@notes].")
+    assert "10.1000/notes" in text.replace(" ", "")
 
 
 @pytest.mark.parametrize("marked", [0, 1, 2])

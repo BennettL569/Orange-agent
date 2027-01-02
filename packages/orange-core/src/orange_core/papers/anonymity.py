@@ -8,8 +8,11 @@
 * the **sources** that are printed, so that a place has a file and a line: names in the usual orders, e-mail
   addresses, ORCIDs and links;
 * the **PDF** as a net below them: its text, its links and its properties, those of its figures too. It finds a
-  name that comes from a macro, a figure or the template. What the sources explain is left out, and so is a name
-  in the reference list whose owner wrote a cited work: citing one's own work is allowed.
+  name that comes from a macro, a figure or the template. What the sources explain is left out. The reference list
+  is not searched: citing one's own work is allowed, and in "F. Li, Y. Wu" nobody is called Li, Y.
+
+Two Chinese characters (方程), or one Latin word, are often no name: all places of such a word are one place, so the
+user says once that it is a word.
 
 Not found, and said so in the guides: a family name alone ("Lovelace showed"), a name inside a pixel picture,
 another spelling of the name (李伟 as Wei Li) and sentences such as "our earlier work [3]".
@@ -20,10 +23,12 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
+import posixpath
 import re
 import unicodedata
 from bisect import bisect_right
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections import Counter
+from collections.abc import Container, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal
@@ -33,15 +38,15 @@ from orange_core.literature.bibtex import unescape_latex
 from orange_core.papers.cjk import CJK_RE
 from orange_core.papers.model import NamePlace, PaperAuthor
 from orange_core.papers.review import _norm
-from orange_core.papers.texscan import control_words, printed_text, read_group, regions, skip_space
+from orange_core.papers.texscan import code_view, control_words, printed_text, read_group, regions, skip_space
 
 if TYPE_CHECKING:
     from orange_core.papers.build import Prepared
 
-__all__ = ["BLOCKING", "Names", "Person", "SourceText", "check"]
+__all__ = ["BLOCKING", "Names", "Person", "SourceText", "check", "thanks"]
 
 #: Places that keep a paper from being ready to submit, in the order in which they are shown; the others are hints.
-BLOCKING = ("name_in_text", "email_in_text", "orcid_in_text", "name_on_page", "name_in_metadata")
+BLOCKING = ("name_in_text", "email_in_text", "orcid_in_text", "name_on_page", "name_in_metadata", "name_alone")
 
 
 @dataclass(frozen=True)
@@ -57,10 +62,17 @@ class Names:
         return self.setting == "omit" or (self.setting == "auto" and self.blind)
 
 
+def thanks(section: str) -> bool:
+    """Whether a section of ``paper.toml`` is the acknowledgements (``acknowledgments``, ``acknowledgement`` …), which
+    are left out with the names."""
+    return section.startswith("acknowledg")
+
+
 # ---- texts as they are searched
 
-# An accent that TeX sets as a character of its own: ``J¨org`` in the text of a PDF with OT1 fonts.
-_LOOSE = {ord(c): None for c in "`´¨ˆ˜¯˘˙¸˚ˇ"} | {ord("ı"): "i"}
+# An accent that TeX sets as a character of its own (``J¨org`` in the text of a PDF with OT1 fonts), and letters that
+# Unicode does not take apart (Øystein, Łukasz).
+_LOOSE = {ord(c): None for c in "`´¨ˆ˜¯˘˙¸˚ˇ"} | dict(zip(map(ord, "ıøØłŁđĐ"), "ioolldd", strict=True)) | {ord(c): "ae" for c in "æÆ"}
 
 
 def _fold(text: str) -> str:
@@ -71,6 +83,10 @@ def _fold(text: str) -> str:
 
 def _squash(text: str) -> str:
     return "".join(c for c in text if c.isalnum())
+
+
+def _letters(text: str) -> str:
+    return "".join(c for c in text if c.isalpha())
 
 
 # The end of a sentence; not behind a single letter, the initial of a name.
@@ -115,12 +131,17 @@ class _Text:
         return self.text[max(first, start - reach) : min(last, end + reach)]
 
     def beside(self, start: int, end: int) -> tuple[str, str]:
-        """Up to eight letters and digits on each side: whether two texts hold the same words there."""
-        return _squash(self.text[max(0, start - 40) : start])[-8:], _squash(self.text[end : end + 40])[:8]
+        """Up to eight letters on each side: whether two texts hold the same words there (the number that a ``\\ref``
+        prints is not in the source)."""
+        return _letters(self.text[max(0, start - 40) : start])[-8:], _letters(self.text[end : end + 40])[:8]
 
 
 _CITE_RE = re.compile(r"\[@[^\]]*\]")
 _COMMAND_RE = re.compile(r"\\[A-Za-z@]+\*?")
+# ``\begin{tabular}{ll}``: the columns are not printed, the name of a theorem in ``[…]`` is (group 1)
+_ENVIRONMENT_RE = re.compile(r"\\(?:begin|end)\s*\{[^{}]*\}((?:\[[^\]]*\])?)(?:\{(?:[^{}]|\{[^{}]*\})*\})*")
+# a hyphen or a ligature that may break (group 1); spaces and line breaks: ``A.\,Lovelace``
+_SPACE_RE = re.compile(r"\\([-/])|\\[\\,;: ]")
 # A line that is no part of the sentence before it, and one that ends by itself (group 1).
 _BLOCK_RE = re.compile(r"\s*\\(?:(chapter|(?:sub)*(?:section|paragraph)|begin|end)\b|item\b|caption\b)")
 
@@ -134,7 +155,8 @@ class SourceText(_Text):
                 block = _BLOCK_RE.match(written)
                 if block:
                     yield number, None
-                words = unescape_latex(_CITE_RE.sub(" ", line).replace("}{", "} {").replace("\\ ", " "))
+                line = _ENVIRONMENT_RE.sub(r" \1 ", _CITE_RE.sub(" ", line))
+                words = unescape_latex(_SPACE_RE.sub(lambda m: "" if m[1] else " ", line).replace("}{", "} {"))
                 yield number, re.sub(r"[{}~]", " ", _COMMAND_RE.sub(" ", words)) if written.strip() else None
                 if block and block[1]:
                     yield number, None
@@ -153,21 +175,34 @@ class Hit:
     start: int
     end: int
     sure: bool = True
+    word: bool = False
+    """It is often an ordinary word: two Chinese characters, or one Latin word."""
 
 
-_SUFFIXES = frozenset({"jr", "jr.", "sr", "sr.", "ii", "iii", "iv"})
+_TITLES = frozenset({"dr", "prof", "professor", "mr", "mrs", "ms"})
+_SUFFIXES = frozenset({"jr", "sr", "ii", "iii", "iv", "phd", "md", "msc", "bsc", "dphil", "mba", "esq"})
 _BETWEEN = r"(?:\s+|(?<=\.)\s*)"  # two words of a name; "A.B. Lovelace" has no space
 _BESIDE = ("作者", "与", "和", "及")
 
 
+def _is(words: Container[str], word: str) -> bool:
+    return word.replace(".", "").casefold() in words
+
+
 def _parts(name: str) -> tuple[list[str], list[str]]:
-    """Given names and family name (with "van der" and the like) of a name in Latin letters, folded."""
-    family, comma, given = name.partition(",")
-    if comma:
-        return _fold(given).split(), _fold(family).split()
-    words = name.split()
-    while len(words) > 2 and words[-1].casefold() in _SUFFIXES:
+    """Given names and family name (with "van der" and the like) of a name in Latin letters, folded, without marks
+    ("Ada Lovelace*"), titles, suffixes and degrees ("Robert King, Jr.", "Dr. Ada Lovelace, MD")."""
+    name = "".join(" " if c in "*†‡§¶" or unicodedata.category(c)[0] == "S" else c for c in name)
+    words, *rest = [part.split() for part in name.split(",") if part.strip()] or [[]]
+    given = [part for part in rest if not all(_is(_SUFFIXES, word) for word in part)]
+    if not given and len(words) == 1:  # "Hossain, Md": then it is the given name
+        given = rest[:1]
+    while len(words) > 2 and _is(_TITLES, words[0]):
+        words.pop(0)
+    while len(words) > (1 if given else 2) and _is(_SUFFIXES, words[-1]):
         words.pop()
+    if given:
+        return _fold(" ".join(given[0])).split(), _fold(" ".join(words)).split()
     first = next((i for i, word in enumerate(words) if i and word[0].islower()), len(words) - 1)
     return _fold(" ".join(words[:first])).split(), _fold(" ".join(words[first:])).split()
 
@@ -189,25 +224,27 @@ class Person:
     """An author as the texts are searched for them (``number``: the place in ``paper.toml``, from 1)."""
 
     def __init__(self, number: int, author: PaperAuthor) -> None:
-        self.number = number
         name = unicodedata.normalize("NFKC", author.name)
-        self.chinese = _fold("".join(CJK_RE.findall(name)))
-        # without what stands in brackets: "Li Wei (李伟)", "Robert (Bob) Smith"
-        latin = " ".join(re.sub(r"\([^)]*\)", " ", CJK_RE.sub(" ", name)).split())
-        given, family = _parts(latin) if re.search(r"[^\W\d_]", latin) else ([], [])
+        # without what stands in brackets: "Robert (Bob) Smith", "李伟（通讯作者）"; but "Li Wei (李伟)"
+        plain = re.sub(r"\([^)]*\)", " ", name)
+        self.chinese = _fold("".join(CJK_RE.findall(plain) or CJK_RE.findall(name)))
+        latin = CJK_RE.sub(" ", plain)
+        given, family = _parts(latin) if _letters(latin) else ([], [])
+        self.number = number
+        self.name = self.chinese or " ".join([*given, *family])
         self.one_word = bool(family) and not given
-        self.plain = {p for p in (_squash(_fold(name)), _squash(_fold(latin)), self.chinese) if len(p) > 1}
-        # the same person as an author of a cited work: family name and first letter, in either order
-        self.keys = {self.chinese} - {""}
-        if given:
-            self.keys |= {f"{' '.join(family)} {given[0][0]}", f"{' '.join(given)} {family[0][0]}"}
+        self.plain = {p for p in (_squash(_fold(name)), _squash("".join([*given, *family])), self.chinese) if len(p) > 1}
         patterns: list[tuple[str, str]] = []
         if len(self.chinese) > 1:
             patterns.append(("name", r"[\s·•]*".join(map(re.escape, self.chinese))))
         if family:
             last = r"\s+".join(map(_word, family))
             first = "".join(_given(w) if not i else f"(?:{_BETWEEN}{_given(w)})?" for i, w in enumerate(given))
-            whole = f"(?:{first}{_BETWEEN}{last}|{last},?\\s+{first})" if given else last
+            if len(given) > 1 and len(given[0].rstrip(".")) == 1:  # "J. Robert Oppenheimer" as Robert Oppenheimer
+                first = f"(?:{first}|{_word(given[1])})"
+            first += rf"(?:{_BETWEEN}[a-z]\.)?"  # "Ada B. Lovelace"
+            # not across two people: "F. Li, Y. Wu"
+            whole = f"(?:{first}{_BETWEEN}{last}|(?<!\\b[a-z]\\.\\s){last},?\\s+{first})" if given else last
             patterns.append(("name", rf"(?<![a-z0-9]){whole}(?![a-z])"))
         if author.email:
             patterns.append(("email", r"(?<![\w.+-])" + re.escape(_fold(author.email)) + r"(?![\w-])"))
@@ -217,31 +254,21 @@ class Person:
 
     def hits(self, text: str) -> list[Hit]:
         """Where ``text`` (folded) names the author; a name that is part of the e-mail address does not count twice."""
-        found = [Hit(k, self.number, m.start(), m.end(), k != "name" or self._sure(text, m)) for k, p in self._patterns for m in p.finditer(text)]
+        found = [self._hit(kind, text, m) for kind, pattern in self._patterns for m in pattern.finditer(text)]
         mails = [h for h in found if h.kind == "email"]
         return [h for h in found if h.kind != "name" or not any(h.start < m.end and m.start < h.end for m in mails)]
 
-    def _sure(self, text: str, match: re.Match[str]) -> bool:
-        """Two Chinese characters are often an ordinary word (高峰): they are the name only where they stand alone. One
-        Latin word never is for sure."""
-        if not CJK_RE.match(match[0]):
-            return not self.one_word
-        before, after = text[max(0, match.start() - 2) : match.start()], text[match.end() : match.end() + 2]
-        return len(self.chinese) > 2 or (
-            (_apart(before[-1:]) or before.endswith(_BESIDE)) and (_apart(after[:1]) or after.startswith(_BESIDE))
-        )
-
-    def wrote(self, work: Mapping[str, Any]) -> bool:
-        """Whether a cited work (CSL) names them among its authors."""
-        for author in work.get("author") or []:
-            last_name = f"{author.get('non-dropping-particle') or ''} {author.get('family') or ''}"
-            family, given = (" ".join(_fold(part).split()) for part in (last_name, str(author.get("given") or "")))
-            if not family and (literal := str(author.get("literal") or "").strip()):
-                first, last = _parts(literal)
-                family, given = " ".join(last), " ".join(first)
-            if f"{family} {given[:1]}" in self.keys or (family + given).replace(" ", "") in self.keys:
-                return True
-        return False
+    def _hit(self, kind: str, text: str, match: re.Match[str]) -> Hit:
+        """Two Chinese characters are the name only where they stand alone (高峰、李雷, not 高峰流量), and may be a word
+        even there. One Latin word never is for sure."""
+        sure, word = True, False
+        if kind == "name" and CJK_RE.match(match[0]):
+            before, after = text[max(0, match.start() - 2) : match.start()], text[match.end() : match.end() + 2]
+            word = len(self.chinese) == 2
+            sure = not word or ((_apart(before[-1:]) or before.endswith(_BESIDE)) and (_apart(after[:1]) or after.startswith(_BESIDE)))
+        elif kind == "name":
+            sure, word = not self.one_word, self.one_word
+        return Hit(kind, self.number, match.start(), match.end(), sure, word)
 
 
 # ---- links
@@ -273,14 +300,34 @@ class _Places:
     def __init__(self, people: Sequence[Person]) -> None:
         self.people = people
         self.found: dict[str, NamePlace] = {}
+        self.count: Counter[str] = Counter()
 
-    def add(self, code: str, words: str, file: str | None = None, **at: Any) -> None:
-        """``words``: the sentence, which goes into the hash only."""
-        digest = hashlib.sha256("\0".join((code, file or "pdf", "".join(words.split()))).encode()).hexdigest()
-        self.found.setdefault(digest, NamePlace(code=code, file=file, hash=digest, **at))
+    def add(self, code: str, *what: str | None, **at: Any) -> None:
+        """``what``: the words that make it this place, which go into the hash only."""
+        digest = hashlib.sha256("\0".join((code, *("".join((w or "pdf").split()) for w in what))).encode()).hexdigest()
+        self.count[digest] += 1
+        self.found.setdefault(digest, NamePlace(code=code, hash=digest, **at))
+
+    def sorted(self) -> list[NamePlace]:
+        """Those that block first; one that stands for all places of a word says how many there are."""
+        order = {code: n for n, code in enumerate(BLOCKING)}
+        counted = (
+            place.model_copy(update={"count": self.count[place.hash]}) if place.code in ("name_alone", "name_maybe") else place
+            for place in self.found.values()
+        )
+        return sorted(counted, key=lambda place: order.get(place.code, len(order)))
 
     def hits(self, text: str) -> list[Hit]:
         return [hit for person in self.people for hit in person.hits(text)]
+
+    def hit(self, hit: Hit, sentence: str, file: str | None = None, **at: Any) -> None:
+        """An author who is named in the sources (``file``) or only in the PDF."""
+        name = self.people[hit.author - 1].name
+        if hit.word:
+            self.add("name_alone" if hit.sure else "name_maybe", "text" if file else None, name, file=file, author=hit.author, **at)
+        else:
+            code = "name_on_page" if hit.kind == "name" and not file else f"{hit.kind}_in_text"
+            self.add(code, file, name, sentence, file=file, author=hit.author, **at)
 
     def link(self, url: str, file: str | None = None, *, known: Sequence[Hit] = (), **at: Any) -> None:
         """``known``: what the line of the link shows already."""
@@ -289,31 +336,47 @@ class _Places:
         hits = [hit for hit in self.hits(text) if hit.kind != "name"]
         for hit in hits:
             if (hit.kind, hit.author) not in {(k.kind, k.author) for k in known}:
-                self.add(f"{hit.kind}_in_text", text, file, **at)
+                self.hit(hit, text, file, **at)
         person, site = _site(url)
         named = any(len(plain) > 5 and plain in _squash(text) for p in self.people for plain in p.plain)
         if not hits and (person or named):
-            self.add("link_may_identify", text, file, host=site, **at)
+            self.add("link_may_identify", file, text, file=file, host=site, **at)
+
+
+_INPUT_RE = re.compile(r"\\(?:input|include)\s*\{\s*([^{}]+?)\s*\}")
+_THANKS_RE = re.compile(r"\\(?:(?:sub)*(?:section|paragraph)\*?|textbf|begin)\s*\{\s*(?:acknowledg|acks\b|致[\s~]*谢|鸣谢)", re.IGNORECASE)
+
+
+def _printed(prepared: Prepared) -> list[str]:
+    """The section files that TeX reads. The acknowledgements are not among them, unless another file reads theirs."""
+    found: set[str] = set()
+    texts = [prepared.generated["main.tex"]]
+    while texts:
+        for path in _INPUT_RE.findall(code_view(texts.pop())):
+            rel = posixpath.normpath(path.removesuffix(".tex") + ".tex")
+            if rel in prepared.sources and rel not in found:
+                found.add(rel)
+                texts.append(prepared.sources[rel])
+    return [rel for rel in prepared.sources if rel in found]
 
 
 def _sources(prepared: Prepared) -> Iterator[tuple[str, int | None, str]]:
-    """``(file, line, text)`` of what is printed, without the acknowledgements: they are left out. ``line``: of a
-    setting in ``paper.toml``; ``None`` for a section, whose text has its own."""
+    """``(file, line, text)`` of what is printed. ``line``: of a setting in ``paper.toml``; ``None`` for a section, whose
+    text has its own."""
     toml, statement = prepared.toml, prepared.disclosure.text if prepared.disclosure.include else None
-    for rel, text in prepared.sources.items():
-        if rel != "sections/acknowledgements.tex":
-            yield rel, None, text
+    for rel in _printed(prepared):
+        yield rel, None, prepared.sources[rel]
     settings = ""
     with contextlib.suppress(OSError, UnicodeDecodeError):
         settings = (prepared.paper_dir / "paper.toml").read_text("utf-8")
-    for key, texts in (("title", [toml.title]), ("short_title", [toml.format.short_title]), ("keywords", toml.keywords), ("statement", [statement])):
+    # the keywords as one text, as they are printed: each has words beside it
+    for key, value in (("title", toml.title), ("short_title", toml.format.short_title), ("keywords", ", ".join(toml.keywords)), ("statement", statement)):
         at = re.search(rf"(?m)^[ \t]*{key}[ \t]*=", settings)
-        for value in texts:
-            if value:
-                yield "paper.toml", settings.count("\n", 0, at.start()) + 1 if at else 1, value
+        if value:
+            yield "paper.toml", settings.count("\n", 0, at.start()) + 1 if at else 1, value
 
 
-def check(prepared: Prepared, pdf: bytes, pages_of_references: Sequence[int]) -> tuple[bool | None, list[NamePlace]]:
+def check(prepared: Prepared, pdf: bytes, pages_of_references: Container[int]) -> tuple[bool | None, list[NamePlace]]:
     """``(whether an author stands on the title page, the places)`` of a successful build; places only when the names
     are left out: those that block first."""
     from orange_core.papers.visible import extract_visible_text
@@ -338,44 +401,42 @@ def check(prepared: Prepared, pdf: bytes, pages_of_references: Sequence[int]) ->
             line = text.number(hit.start)
             by_line.setdefault(line, []).append(hit)
             explained.setdefault((hit.kind, hit.author), []).append(text.beside(hit.start, hit.end))
-            places.add(
-                f"{hit.kind}_in_text" if hit.sure else "name_maybe", text.sentence(hit.start, hit.end), file,
-                line=line, author=None if hit.sure else hit.author,
-            )  # fmt: skip
-        for region in regions(source) if setting is None else ():
+            places.hit(hit, text.sentence(hit.start, hit.end), file, line=line)
+        if setting is not None:
+            continue
+        for region in regions(source):
             if region.kind == "url":
                 url, line = source[region.start : region.end], source.count("\n", 0, region.start) + 1
                 links.add(_bare(url))
                 places.link(url, file, known=by_line.get(line, ()), line=line)
-
-    cited = {p.number for p in people if any(p.wrote(entry.csl) for entry in prepared.library)}
+        heading = _THANKS_RE.search(code_view(source))
+        if heading or thanks(posixpath.basename(rel)):
+            places.add("thanks_printed", file, file=file, line=source.count("\n", 0, heading.start()) + 1 if heading else 1)
 
     def is_explained(text: _Text, hit: Hit) -> bool:
         left, right = text.beside(hit.start, hit.end)
         return any(
-            not (before or after) or _ends_alike(before, left) or _ends_alike(after[::-1], right[::-1])
+            _ends_alike(before, left) or _ends_alike(after[::-1], right[::-1])
             for before, after in explained.get((hit.kind, hit.author), ())
         )
 
-    text = _Text(lines)
+    text = _Text(enumerate(line for _, line in lines))
+    references = _reference_list(prepared, lines, pages_of_references)
     for hit in places.hits(text.text):
-        page = text.number(hit.start)
-        if is_explained(text, hit) or (hit.author in cited and page in pages_of_references):
-            continue
-        code = ("name_on_page" if hit.kind == "name" else f"{hit.kind}_in_text") if hit.sure else "name_maybe"
-        # not the whole sentence: the words of a figure or a page head have no end
-        words = text.sentence(hit.start, hit.end, reach=60)
-        places.add(code, words, page=page, author=None if hit.sure else hit.author)
-    references = _bare(prepared.generated.get("library.bib", ""))
+        line = text.number(hit.start)
+        if line not in references and not is_explained(text, hit):
+            # not the whole sentence: the words of a figure or a page head have no end
+            places.hit(hit, text.sentence(hit.start, hit.end, reach=60), page=lines[line][0])
+    cited = _bare(prepared.generated.get("library.bib", ""))
     for page, url in _links(pdf):
-        if _bare(url) not in links and _bare(url) not in references:
+        if _bare(url) not in links and _bare(url) not in cited:
             places.link(url, page=page)
     for file, value in _properties(prepared, pdf):
         text = _Text([(1, value)])
-        if any(hit.sure and not is_explained(text, hit) for hit in places.hits(text.text)):
-            places.add("name_in_metadata", text.text, file)
-    order = {code: n for n, code in enumerate(BLOCKING)}
-    return shown, sorted(places.found.values(), key=lambda place: order.get(place.code, len(order)))
+        for hit in places.hits(text.text):
+            if hit.sure and not is_explained(text, hit):
+                places.add("name_in_metadata", file, people[hit.author - 1].name, text.text, file=file, author=hit.author)
+    return shown, places.sorted()
 
 
 def _ends_alike(a: str, b: str) -> bool:
@@ -383,20 +444,47 @@ def _ends_alike(a: str, b: str) -> bool:
     return size > 2 and a[-size:] == b[-size:]
 
 
-def _on_the_title_page(prepared: Prepared, people: Sequence[Person], lines: Sequence[str]) -> bool | None:
-    """Whether the PDF names an author before its first section. ``None``: its text cannot be read well enough to
-    say no (not even the title is found)."""
-    first = next((n for n in prepared.toml.sections if n not in ("abstract", "acknowledgements")), "")
+def _heading(prepared: Prepared, names: Sequence[str]) -> str:
+    """The first heading in the first of these sections, as letters and digits."""
+    first = next((name for name in names if name != "abstract" and not thanks(name)), "")
     source = prepared.sources.get(f"sections/{first}.tex", "")
-    heading = ""
     for offset, name in control_words(source):
         group = read_group(source, skip_space(source, offset + 1 + len(name))) if name in ("section", "chapter") else None
         if group is not None:
-            heading = _squash(SourceText(group[0]).text)
-            break
+            return _squash(SourceText(group[0]).text)
+    return ""
+
+
+def _is_heading(line: str, heading: str) -> bool:
+    """With its own number before it, and the line number of a review version behind it."""
+    return bool(heading) and heading in line and len(line) <= len(heading) + 9
+
+
+# The heading of the reference list, alone on its line ("7 References").
+_REFERENCES_RE = re.compile(r"references(?:andnotes|cited)?|bibliography|literature(?:cited)?|参考文献")
+_APPENDIX_RE = re.compile(r"(?:appendix|附录)[a-z]?")
+
+
+def _reference_list(prepared: Prepared, lines: Sequence[tuple[int, str]], pages: Container[int]) -> range:
+    """Which lines of the PDF are the reference list: from its heading (when none is known, from the top of its first
+    page) to the appendix."""
+    words = {n: _squash(_fold(line)) for n, (page, line) in enumerate(lines) if page in pages}
+    if not prepared.library or not words:
+        return range(0)
+    start = next((n for n, line in words.items() if _REFERENCES_RE.fullmatch(_letters(line))), min(words))
+    appendix = _heading(prepared, prepared.toml.appendix)
+    ends = (n for n, line in words.items() if n > start and appendix and (_is_heading(line, appendix) or _APPENDIX_RE.fullmatch(_letters(line))))
+    return range(start, next(ends, max(words) + 1))
+
+
+def _on_the_title_page(prepared: Prepared, people: Sequence[Person], lines: Sequence[str]) -> bool | None:
+    """Whether the PDF names an author before its first section. ``None``: its text cannot be read well enough to
+    say no (not even the title is found)."""
+    heading, title = _heading(prepared, prepared.toml.sections), _letters(_fold(prepared.toml.title))
     page = [_squash(_fold(line)) for line in lines]
-    # its own number before it, and the line number of a review version behind it
-    end = next((n for n, line in enumerate(page) if heading and heading in line and len(line) <= len(heading) + 9), len(page))
+    # behind the title, whose last line may be "An Introduction"
+    start = next((n for n in range(1, len(page) + 1) if title in _letters("".join(page[:n]))), 0)
+    end = next((n for n, line in enumerate(page) if n >= start and _is_heading(line, heading)), len(page))
     text = "".join(page[:end])
     if any(plain in text for person in people for plain in person.plain):
         return True
@@ -427,7 +515,8 @@ def _links(pdf: bytes) -> Iterator[tuple[int, str]]:
 
 def _properties(prepared: Prepared, pdf: bytes) -> Iterator[tuple[str | None, str]]:
     """``(figure, text)`` of what the PDF and the figures in it say about themselves. pdfTeX copies the properties of a
-    PDF figure, and every engine keeps the head of a JPEG picture (camera, author, comment)."""
+    PDF figure and writes the name of its file, and every engine keeps the head of a JPEG picture (camera, author,
+    comment; Windows writes them as UTF-16)."""
     from pypdf import PdfReader
 
     def of(data: bytes) -> Iterator[str]:
@@ -442,7 +531,9 @@ def _properties(prepared: Prepared, pdf: bytes) -> Iterator[tuple[str | None, st
     for written, data in prepared.figure_data.items():
         file = f"{prepared.rel_dir}/{written}"
         if written.lower().endswith(".pdf") and prepared.template.spec.engine == "pdflatex":
+            yield file, re.sub(r"[\W_]+", " ", written)
             yield from ((file, value) for value in of(data))
         elif written.lower().endswith((".jpg", ".jpeg")):
             head = data[: max(0, data.find(b"\xff\xda"))]  # the picture itself begins there
-            yield file, re.sub(r"[^\w.,@ -]+", " ", head.decode("utf-8", "ignore"))
+            for text in (head.decode("utf-8", "ignore"), head.decode("utf-16-le", "ignore"), head[1:].decode("utf-16-le", "ignore")):
+                yield file, re.sub(r"[^\w.,@ -]+", " ", text)

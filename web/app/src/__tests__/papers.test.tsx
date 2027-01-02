@@ -472,8 +472,9 @@ describe('paper page: sections, build, checks', () => {
     paper.detail.format = {
       ...paper.detail.format!,
       places: [
-        ...Array.from({ length: 6 }, (_, n) => ({ code: 'name_in_text', ...at(n + 1), hash: `h${n}` })),
-        { code: 'name_maybe', file: 'papers/W0001/sections/method.tex', line: 9, name: '高峰', blocking: false, accepted: false, hash: 'm' },
+        ...Array.from({ length: 5 }, (_, n) => ({ code: 'name_in_text', name: 'Ada Lovelace', ...at(n + 1), hash: `h${n}` })),
+        { code: 'name_alone', name: '高峰', count: 62, ...at(7), hash: 'w' },
+        { code: 'name_maybe', file: 'papers/W0001/sections/method.tex', line: 9, name: '高峰', count: 1, blocking: false, accepted: false, hash: 'm' },
         { code: 'link_may_identify', page: 2, host: 'github.com', blocking: false, accepted: false, hash: 'l' },
       ],
     };
@@ -481,7 +482,9 @@ describe('paper page: sections, build, checks', () => {
     const { user } = renderApp(wsPath('/papers/W0001'), { backend });
     const box = await screen.findByTestId('paper-format');
     expect(within(box).getByText('Author names: left out (ICLR reviews blind)')).toBeTruthy();
-    const list = within(box).getByRole('list', { name: 'Places that show who you are' });
+    const list = within(box).getByRole('list', { name: 'Places that may show who you are' });
+    expect(list.textContent).toContain('An author’s name is in the text: Ada Lovelace');
+    expect(list.textContent).toContain('“高峰” stands alone here (the first of 62 places): an author’s name, or an ordinary word?');
     expect(within(list).getAllByRole('listitem')).toHaveLength(6); // what blocks is never folded away
     await user.click(within(box).getByRole('button', { name: 'Show 2 more' }));
     expect(list.textContent).toContain('“高峰” here may be an author’s name or an ordinary word');
@@ -489,9 +492,10 @@ describe('paper page: sections, build, checks', () => {
     expect(box.textContent).not.toContain('No author’s name, e-mail address or ORCID was found');
 
     const row = screen.getByTestId('gate-format');
-    await waitFor(() => expect(row.textContent).toContain('6 places in the paper show who you are'));
+    await waitFor(() => expect(row.textContent).toContain('6 places in the paper may show who you are'));
     await user.click(within(row).getByRole('button', { name: 'Accept…' })); // one button: the pages cannot be accepted
-    const dialog = await screen.findByRole('dialog', { name: 'Places that show who you are' });
+    const dialog = await screen.findByRole('dialog', { name: 'Places that may show who you are' });
+    expect(within(dialog).getByText(/^You accept these 6 places\. When/)).toBeTruthy();
     expect(within(dialog).getAllByRole('listitem')).toHaveLength(6);
     const accept = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Accept with this reason' });
     expect(accept.disabled).toBe(true);
@@ -499,10 +503,37 @@ describe('paper page: sections, build, checks', () => {
     await user.click(accept);
     await screen.findByText('Accepted. Your reason is kept with the paper.');
     expect(requestsTo(backend, 'POST', /\/format\/accept$/)[0]?.body).toEqual({ gate: 'not_anonymous', reason: 'a historical person', revision: paper.detail.revision - 1 });
-    await waitFor(() => expect(row.textContent).not.toContain('show who you are'));
+    await waitFor(() => expect(row.textContent).not.toContain('may show who you are'));
     expect(row.textContent).toContain('the main text ends on page 11, ICLR allows 9');
-    await waitFor(() => expect(list.textContent).toContain('An author’s name is in the text (accepted)'));
-    expect((await screen.findByTestId('paper-timeline')).textContent).toContain('Accepted: 6 places that show who the authors are');
+    await waitFor(() => expect(list.textContent).toContain('An author’s name is in the text: Ada Lovelace (accepted)'));
+    expect((await screen.findByTestId('paper-timeline')).textContent).toContain('Accepted: 6 places that may show who the authors are');
+  });
+
+  it('accepts places that were only counted, and says when the names were not searched for', async () => {
+    const backend = createMockBackend();
+    const paper = backend.state.papers[0]!;
+    paper.detail.author_names = { ...AUTHOR_NAMES, venue: 'ICLR', blind: true, case: 'omitted_venue' };
+    const place = { code: 'name_in_text', file: 'papers/W0001/sections/method.tex', line: 1, name: 'Ada Lovelace', blocking: true, accepted: true, hash: 'a' };
+    paper.detail.format = { ...paper.detail.format!, places: [place], more_places: 3 };
+    paper.gates = [{ gate: 'not_anonymous', count: 1 }];
+    const { user, queryClient } = renderApp(wsPath('/papers/W0001'), { backend });
+    const row = await screen.findByTestId('gate-format');
+    await user.click(await within(row).findByRole('button', { name: 'Accept…' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/^You accept 3 places that are not listed\. When/)).toBeTruthy();
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+    paper.detail = { ...paper.detail, format: { ...paper.detail.format, places: [{ ...place, accepted: false }] } };
+    await act(() => queryClient.invalidateQueries());
+    await user.click(await within(row).findByRole('button', { name: 'Accept…' }));
+    expect(await screen.findByText(/^You accept this place and 3 more that are not listed\. When/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    paper.detail = { ...paper.detail, format: { ...paper.detail.format!, places: [], more_places: 0, unchecked: ['authors'] } };
+    await act(() => queryClient.invalidateQueries());
+    const box = screen.getByTestId('paper-format');
+    await waitFor(() => expect(box.textContent).toContain('paper.toml lists no authors'));
+    expect(box.textContent).not.toContain('No author’s name, e-mail address or ORCID was found');
   });
 
   it('asks about names that are printed for a venue that reviews blind, and names the switch of a template', async () => {

@@ -61,7 +61,7 @@ export function WordPanel({ ws, paper, canExport }: { ws: WorkspaceId; paper: Pa
         {t('web.paper.word.one_way')}
       </p>
       {paper.author_names?.case.startsWith('omitted') && (
-        <p className={`mb-3 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`}>{t('web.paper.word.names')}</p>
+        <p className={`mb-3 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`}>{t('papers.word.names')}</p>
       )}
       <div className="grid min-w-0 gap-3 text-sm">
         <div>

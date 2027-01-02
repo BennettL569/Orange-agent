@@ -619,9 +619,9 @@ def _print_names(state: CliState, names: Any) -> None:
 
 def _place_text(place: dict[str, Any]) -> str:
     """A place of the last build that shows who the authors are, or may do so, and where it is."""
-    args = {"page": render.s(place.get("page") or "none"), "host": render.s(place.get("host") or "none")}
-    figure = "yes" if place.get("file") else "none"
-    text = msg(f"papers.names.place.{place.get('code')}", name=render.s(place.get("name")), figure=figure, **args)
+    args = {"page": render.s(place.get("page") or "none"), "host": render.s(place.get("host") or "none"),
+            "name": render.s(place.get("name") or "?"), "figure": "yes" if place.get("file") else "none"}  # fmt: skip
+    text = msg(f"papers.names.place.{place.get('code')}", count=int(place.get("count") or 1), **args)
     text = msg("papers.names.accepted", text=text) if place.get("accepted") else text
     return text + (f" ({where})" if (where := _where(place)) else "")
 
@@ -680,7 +680,7 @@ def _print_format(state: CliState, view: Any) -> None:
     if not view["issues"] and not unchecked:
         state.text(msg("papers.format.clean"), style="green")
     searched = str((view.get("author_names") or {}).get("case")).startswith("omitted")
-    if searched and not view.get("places") and "names" not in unchecked:
+    if searched and not view.get("places") and not {"names", "authors"} & set(unchecked):
         state.text(msg("papers.names.clean"), style="green")
     state.text(msg("papers.format.not_checked"), style="dim")
     if searched:
@@ -783,17 +783,21 @@ def paper_accept_format(
     pid = paper_id(paper)
     client = state.client()
     places: list[dict[str, Any]] = []
-    revision = None
+    revision, more = None, 0
     if gate is NamesGate.not_anonymous:  # say what is accepted, and accept nothing that came after it
         seen = state.ws_call(client.get_paper, pid)
         view = seen.get("format") if isinstance(seen.get("format"), dict) else {}
         places = [p for p in view.get("places") or [] if p.get("blocking") and not p.get("accepted")]
         revision = seen.get("revision")
+        if all(p.get("blocking") for p in view.get("places") or []):  # what blocks comes first: else the rest are hints
+            more = view.get("more_places") or 0
     data = state.ws_call(client.accept_format, pid, gate=gate.value, reason=reason, revision=revision)
 
     def show() -> None:
         for place in places:
             state.text("· " + _place_text(place))
+        if more:
+            state.text(msg("papers.names.more_places", count=more), style="dim")
         state.text(msg("cli.paper.accept_format.done", id=pid), style="green")
 
     state.result(data, show)
@@ -886,6 +890,7 @@ def paper_export_word(
     reference = str(reference_doc.expanduser().absolute()) if reference_doc is not None else None
     if not state.json_output:
         state.note(msg("cli.paper.word.exporting", id=pid))
+        names = state.ws_call(state.client().get_paper, pid).get("author_names") or {}
     result = state.ws_call(
         state.client().export_paper_word, pid, csl=style, reference_doc=reference, timeout_s=timeout
     )
@@ -916,6 +921,8 @@ def paper_export_word(
         if len(warnings) > 15 and result.get("file"):
             report = str(result["file"]).rpartition("/")[0] + "/word-report.json"
             state.text(msg("cli.paper.word.report", path=render.s(report)), style="dim")
+        if result.get("ok") and str(names.get("case")).startswith("omitted"):
+            state.text(msg("papers.word.names"), style="yellow")
         state.text(msg("cli.paper.word.one_way"), style="dim")
 
     state.result(result, show)

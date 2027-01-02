@@ -685,6 +685,8 @@ def examine(prepared: Prepared, build: Path, report: LogReport) -> tuple[LayoutF
         _log.warning("the author names in %s were not checked: %s", prepared.paper_id, type(exc).__name__)
         if prepared.omit_names:
             unchecked.append("names")
+    if prepared.omit_names and not prepared.toml.authors:
+        unchecked.append("authors")
     issues = _once(issues)
     facts = LayoutFacts(
         pages=page_facts(aux, report.pages).model_copy(update={"uncounted": prepared.uncounted}), issues=tuple(issues[:LAYOUT_ISSUES_KEPT]),

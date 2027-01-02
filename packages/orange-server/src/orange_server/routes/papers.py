@@ -39,14 +39,14 @@ Paper projects (``orange_core.papers.PaperService``):
   template_language | template_not_ready``, and ``problem`` (``{reason, file?, line?, …}``) or ``detail`` (the language) says why);
   ``author_names`` (also in ``format``): ``{setting: auto | print | omit, venue, blind, case: printed | omitted_venue |
   omitted_own | printed_blind | hidden | not_written, accepted, outdated, acknowledgements_left_out, switches?, main?}``;
-  when they are left out, ``format.places`` (``[{code, file?, line?, page?, name?, host?, blocking, accepted, hash}]``, and
-  ``more_places``) says where the paper still shows who the authors are;
+  when they are left out, ``format.places`` (``[{code, file?, line?, page?, name?, count?, host?, blocking, accepted, hash}]``,
+  and ``more_places``) says where the paper still shows who the authors are;
 * ``PUT …/papers/{pid}/format`` ``{venue?, template?, page_limit?, page_limit_counts?, short_title?, names?: auto | print |
   omit, toml_sha256?}`` → the paper: changes only these lines of paper.toml (``null`` removes one, a missing key stays as it is).
   ``toml_sha256`` is the file the client saw (a changed one → 409 ``conflict``); a file that Orange cannot
   change safely → 422 ``papers.toml_not_editable`` with the line to write by hand;
 * ``POST …/papers/{pid}/format/accept`` ``{gate: names_printed | not_anonymous, reason, revision?}`` → the paper: the user
-  accepts this open gate (``not_anonymous``: every place of ``format.places`` that blocks); not open → 409
+  accepts this open gate (``not_anonymous``: every place of ``format.places`` that blocks, and as many more as were only counted); not open → 409
   ``papers.format_nothing_to_accept``; ``revision``: of the paper the client saw (a changed one → 409 ``conflict``);
 * ``POST …/papers/{pid}/values`` → regenerates ``orange-values.tex`` → ``{values, runs, excluded}``;
 * ``GET …/papers/{pid}/values`` → the same shape read-only (nothing written, no event) plus

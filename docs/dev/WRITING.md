@@ -219,7 +219,7 @@ read of `paper.toml`. Author data stays on this computer: it is typeset into the
 | `paper.review_started` | `round, job_id?` (part 3) |
 | `paper.reviewed` | `round, job_id?`, and either `aborted: true` (the job stopped while reviewing) or `blockers, majors, minors, open_blockers, dropped, downgraded, hidden_pieces, sources_sha256, pdf_sha256, path`; a panel round adds `panel` (number of reviewers), `disputed` (blocker ids), `set_aside` (count) |
 | `paper.review_accepted` | `round, items, reason` — the user accepts open blockers of the latest round; round `0` before any round: the self-check is waived; with `cause: "format_changed"` Orange (actor system) says that the round still stands after a new template or page limit (§6b) |
-| `paper.format_accepted` | `gate, reason`, and for `names_printed` the `venue` and the setting `names` it is accepted for, for `not_anonymous` the `places` (hashes) — the user accepts an open gate about the author names (§6c). Projected as `Paper.format_accepted[gate]`; the timeline has the number of places |
+| `paper.format_accepted` | `gate, reason`, and for `names_printed` the `venue` and the setting `names` it is accepted for, for `not_anonymous` the `places` (hashes) and how many `more` the build only counted — the user accepts an open gate about the author names (§6c). Projected as `Paper.format_accepted[gate]`; the timeline has the number of places |
 | `paper.ai_use_recorded` | `entry_id, target, ref, action, model` |
 | `paper.status_changed` | `from, to, action, status_before?, status_before_cancel?, sources_sha256?, reason?` |
 
@@ -1096,39 +1096,44 @@ say `hidden`. Without a venue, or when the profile does not say, the names are p
 **Left out** (`prepare(omit_names=…)`, `render_main`): TeX is never given a name, so no file it writes and no property of the PDF can
 hold one. `papers.tex.anonymous` ("Anonymous Authors", 匿名作者) stands in the author block of every style (§5a), without
 affiliation, e-mail, ORCID or `\thanks`; the page head has no short authors (the cas classes get an empty `\shortauthors{}`, else they print "First
-Author et al."). `acknowledgements` is not read by TeX (its file is still copied to `build/`); the AI-use statement stays and is searched like
-the text. The gate `authors` still wants the real authors, and the Word export always prints them, with the acknowledgements.
+Author et al."). The acknowledgements are not read by TeX (`thanks`: a section or appendix whose name begins with `acknowledg`; its file is still copied to
+`build/`), unless another section reads that file; the AI-use statement stays and is searched like the text. The gate `authors` still wants the real authors, and the Word export always prints them, with the acknowledgements.
 
 **The search** (`anonymity.check`, called by `layout.examine` after a successful build) returns places, each once:
 
 | Code | | What |
 |---|---|---|
-| `name_in_text`, `email_in_text`, `orcid_in_text` | blocks | in a section, or in the title, short title, keywords or statement of `paper.toml`: `file` and `line`. Only in the PDF (an e-mail address or an ORCID): `page` |
+| `name_in_text`, `email_in_text`, `orcid_in_text` | blocks | in a section that TeX reads, or in the title, short title, keywords or statement of `paper.toml`: `file` and `line`. Only in the PDF (an e-mail address or an ORCID): `page` |
 | `name_on_page` | blocks | in the PDF, and no place in the sources explains it: a macro, a figure, the template. `page` |
-| `name_in_metadata` | blocks | in the properties or the XMP of the PDF; with `file`: in those of a PDF figure, which pdfTeX copies, or in the head of a JPEG |
-| `name_maybe` | hint | two Chinese characters inside other words (高峰), or a name of one word; `author`: which one of `paper.toml` |
+| `name_in_metadata` | blocks | in the properties or the XMP of the PDF; with `file`: in those of a PDF figure or in its file name, which pdfTeX copies, or in the head of a JPEG (UTF-8 or UTF-16) |
+| `name_alone` | blocks | a name of two Chinese characters that stands alone (`方程 (3)`, `高峰和低谷`): a name or a word, the user says it once. One place for the whole text, and one for what only the PDF has; `count` |
+| `name_maybe` | hint | such a name inside other words (高峰流量), or a name of one Latin word; `count` as above |
+| `thanks_printed` | hint | acknowledgements that are printed all the same: a heading in another section, or a file that another section reads |
 | `link_may_identify` | hint | a link to GitHub, GitLab, Bitbucket, Hugging Face, ORCID or Google Scholar (`host`), to a page `/~name`, or with the full name in it |
 
 A name is found in the usual orders (`Ada Lovelace`, `Lovelace, Ada`, `A. Lovelace`, `Lovelace, A.`), with accents, particles,
-suffixes and initials, also across a line end and through `\textbf{…}`. The sources come first, because they give a line; the PDF is the net
-below. A name in the PDF is explained when the letters next to it are those next to one in the sources, and in
-the reference list when its owner wrote a cited work: citing your own work is allowed. Not found, and said on the page: a
+initials (also a middle one that `paper.toml` does not have), also across a line end and through `\textbf{…}`. Titles, degrees, suffixes and marks in `paper.toml` ("Dr.", ", MD", ", Jr.", `*`) are
+no part of the name. The sources come first, because they give a line; the PDF is the net below. A name in the PDF is explained when the letters next to it
+are those next to one in the sources. **The reference list is not searched** (`_reference_list`: from its heading, or from the top of its first page
+when no heading is known, to the appendix): citing your own work is allowed, and in "F. Li, Y. Wu" nobody is called Y. Li. So a figure that TeX puts
+between the references is not searched either. Not found, and said on the page: names in that list, a
 family name alone, another spelling (李伟 as Wei Li), names in pixel pictures, "our earlier work [3]".
 
 **What is recorded** (`LayoutFacts`): `names` (`print` / `omit`), `names_in_pdf` and at most 50 `places` (`NAME_PLACES_KEPT`, those that
-block first; `more_places`). A place has no word of the paper and no name: `hash` is the SHA-256 of its code, file and sentence. When
-the search fails, `names` is in `unchecked`. `names_in_pdf` is false when the names are to be printed and the first two pages do not have
+block first; `more_places`). A place has no word of the paper and no name: `author` is the number of the author in `paper.toml`, `hash` the SHA-256 of its code,
+file, name and sentence (`name_alone`, `name_maybe`: of code and name). When the search fails, `names` is in `unchecked`; without authors in `paper.toml` there is nothing to search for (`authors`). `names_in_pdf` is false when the names are to be printed and the first two pages do not have
 them before the first heading: the template hides them (ICML, ACL); `null` when not even the title can be read there.
 
 **The gates** (§8). `names_printed` looks only at the setting and the venue, not at the build. `not_anonymous` counts the blocking places that were not
 accepted. Both are accepted with a reason (`accept_format`, `POST …/format/accept`): the first for this venue and this setting,
 the second for exactly the places of the last build, by hash. A place that moves to another line stays accepted; a new sentence does
-not. More blocking places than are recorded cannot be accepted (409 `papers.format_nothing_to_accept`, `reason: too_many`). `revision` makes the
+not, but a word that was accepted (`name_alone`) is, wherever it stands. Blocking places that were only counted are accepted by their number (`more`): one more asks again. `revision` makes the
 acceptance one of what the client showed.
 
 **The view** (`author_names` of the paper and of `format`): `setting`, `venue`, `blind`, `case`, `accepted`, `outdated` (the last PDF has the
 other choice), `acknowledgements_left_out`; for `hidden`, `switches` and `main`: the lines of the template that decide, and its
-file on this computer. Orange never changes them. `format.places` adds `blocking`, `accepted` and, for `name_maybe`, the `name`, read from `paper.toml`.
+file on this computer. Orange never changes them. `format.places` adds `blocking`, `accepted` and the `name` of the author, read from `paper.toml`. `orange paper export-word`
+and the box Word say that the Word file prints the names when the PDF does not.
 
 ## 7. AI-use ledger, disclosure, figures
 

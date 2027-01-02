@@ -393,8 +393,7 @@ class ReviewNothingToAccept(ConflictError):
 
 
 class FormatNothingToAccept(ConflictError):
-    """A gate about the author names that is not open now, or cannot be accepted (``details``: ``gate``, ``reason``:
-    ``not_open``, or ``too_many``: more places than a build records)."""
+    """A gate about the author names that is not open now (``details``: ``gate``, ``reason``: ``not_open``)."""
 
     code = "papers.format_nothing_to_accept"
 

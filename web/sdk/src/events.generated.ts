@@ -287,7 +287,7 @@ export interface LayoutFacts {
   issues?: LayoutIssue[];
   /** Further issues that are not listed. */
   more?: number;
-  /** Checks that could not run: ``boxes``, ``figures``, ``names``. */
+  /** Checks that could not run: ``boxes``, ``figures``, ``names``, ``authors`` (``paper.toml`` lists none to search for). */
   unchecked?: string[];
   /** Whether the build was asked to print the authors; ``None``: a build from before that could be chosen (it did). */
   names?: 'print' | 'omit' | null;
@@ -346,17 +346,19 @@ export interface LayoutPages {
 
 /** A place that shows who the authors are, or may do so (:mod:`orange_core.papers.anonymity`): where it is, never what it says. In the log no one can read from it whom it names. */
 export interface NamePlace {
-  /** ``name_in_text``, ``email_in_text``, ``orcid_in_text``, ``name_on_page`` (only found in the PDF: from a macro, a figure or the template), ``name_in_metadata``; to look at only: ``name_maybe``, ``link_may_identify``. */
+  /** ``name_in_text``, ``email_in_text``, ``orcid_in_text``, ``name_on_page`` (only found in the PDF: from a macro, a figure or the template), ``name_in_metadata``, ``name_alone`` (two Chinese characters that stand alone: all places of the word are one); to look at only: ``name_maybe`` (the same inside other words, or a name of one word), ``link_may_identify``, ``thanks_printed`` (acknowledgements that are not a section of their own). */
   code: string;
   /** Relative to the workspace; ``None``: only found in the PDF. ``name_in_metadata``: the figure that brings it. */
   file?: string | null;
   line?: number | null;
   page?: number | null;
-  /** ``name_maybe``: which author of ``paper.toml`` (from 1). */
+  /** Which author of ``paper.toml`` (from 1). */
   author?: number | null;
+  /** ``name_alone``, ``name_maybe``: how often; ``file``, ``line`` and ``page`` are those of the first. */
+  count?: number | null;
   /** ``link_may_identify``: the site, when it is one of the well-known ones. */
   host?: string | null;
-  /** SHA-256 of code, file and the whole sentence: what the user accepts. */
+  /** SHA-256 of code, file, name and the whole sentence, or only of the name that is a word: what the user accepts. */
   hash: string;
   [key: string]: unknown;
 }
@@ -1391,6 +1393,8 @@ export interface PaperFormatAcceptedData {
   names?: string | null;
   /** ``not_anonymous``: hashes of the places (``format.places`` of ``paper.built``); a new one asks again. */
   places?: string[] | null;
+  /** ``not_anonymous``: how many places that build only counted (``more_places``); one more asks again. */
+  more?: number | null;
   [key: string]: unknown;
 }
 

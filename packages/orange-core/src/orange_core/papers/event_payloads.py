@@ -332,6 +332,8 @@ class PaperFormatAcceptedData(BaseModel):
     """``names_printed``: for this venue and this setting."""
     places: list[str] | None = None
     """``not_anonymous``: hashes of the places (``format.places`` of ``paper.built``); a new one asks again."""
+    more: int | None = None
+    """``not_anonymous``: how many places that build only counted (``more_places``); one more asks again."""
 
 
 class PaperAiUseRecordedData(BaseModel):

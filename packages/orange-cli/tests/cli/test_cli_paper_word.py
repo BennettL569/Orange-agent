@@ -55,6 +55,7 @@ def ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def server(orange_home: Path, ws: Path) -> Iterator[FakeServer]:
     with FakeServer(orange_home) as fake:
         fake.json("POST", "/workspaces", {"id": fake.ws, "name": "Demo project", "path": str(ws)})
+        fake.json("GET", fake.wpath("/papers/W0001"), {"id": "W0001", "author_names": {"case": "printed"}})
         yield fake
 
 
@@ -79,6 +80,11 @@ def test_export_word(server: FakeServer, ws: Path, lang: str) -> None:
     assert t("cli.paper.word.one_way", lang) in result.output
     assert t("papers.word.figure_option_ignored", lang, token="figures/a.pdf", detail="trim=1 2 3 4") in result.output
     assert "papers/W0001/sections/main.tex:7" in result.output
+    # the PDF leaves the author names out, the Word file never does
+    assert t("papers.word.names", lang) not in result.output
+    for case in ("omitted_venue", "omitted_own"):
+        server.json("GET", server.wpath("/papers/W0001"), {"id": "W0001", "author_names": {"case": case}})
+        assert t("papers.word.names", lang) in run_cli(["paper", "export-word", "W0001", "--lang", lang], env={"COLUMNS": "400"}).output
 
 
 def test_export_word_names_the_file_with_the_full_list(server: FakeServer) -> None:

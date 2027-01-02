@@ -26,7 +26,7 @@ from orange_core.papers.errors import (
     TomlNotEditable,
 )
 from orange_core.papers.model import LayoutFacts, LayoutPages, NamePlace
-from orange_core.papers.states import InvalidPaperTransition
+from orange_core.papers.states import InvalidPaperTransition, PaperAction
 from orange_core.papers.templates import (
     default_template_id,
     get_template,
@@ -524,20 +524,52 @@ def test_a_paper_that_was_ready_before_this_keeps_its_status_until_its_next_buil
     assert detail["author_names"]["outdated"] and detail["format"]["verdict"] == "outdated"
 
 
-def test_more_places_than_a_build_records_cannot_be_accepted_unseen(draft: Callable[..., Draft]) -> None:
+def test_accepting_one_gate_leaves_the_other_accepted(draft: Callable[..., Draft]) -> None:
+    d = draft(venue=ICLR)
+    d.reviewed()
+    for names, gate in (("print", "names_printed"), ("omit", "not_anonymous")):
+        d.svc.set_format(d.id, {"names": names})
+        d.built(places=(_place("name_in_text", 1),) if names == "omit" else ())
+        assert gate in d.gates()
+        d.svc.accept_format(d.id, gate, reason="a reason")
+    assert "not_anonymous" not in d.gates()
+    d.svc.set_format(d.id, {"names": "print"})
+    assert "names_printed" not in d.gates()
+    assert set(d.svc.get(d.id).format_accepted or {}) == {"names_printed", "not_anonymous"}
+
+
+def test_places_of_another_template_or_of_a_cancelled_paper_cannot_be_accepted(draft: Callable[..., Draft]) -> None:
+    _user_template("conf")
+    d = draft(venue=ICLR, template="article-en")
+    d.built(places=(_place("name_in_text", 1),))
+    d.svc.set_format(d.id, {"template": "conf"})  # the PDF is not that of this paper any more
+    with pytest.raises(ConflictError) as caught:
+        d.svc.accept_format(d.id, "not_anonymous", reason="of an old PDF")
+    assert caught.value.details["reason"] == "not_open"
+    d.svc.set_format(d.id, {"template": "article-en"})
+    d.svc.mark(d.id, PaperAction.CANCEL)
+    with pytest.raises(InvalidPaperTransition):
+        d.svc.accept_format(d.id, "not_anonymous", reason="of a cancelled paper")
+    assert d.events("paper.format_accepted") == []
+
+
+def test_places_that_a_build_only_counted_are_accepted_by_their_number(draft: Callable[..., Draft]) -> None:
     d = draft(venue=ICLR)
     d.reviewed()
     one = _place("name_in_text", 1)
     facts = LayoutFacts(pages=LayoutPages(total=14, main=7, with_references=12, text_end=7), names="omit", places=(one,), more_places=3)
     d.built(format=facts.model_dump(mode="json"))
     assert d.gate("not_anonymous")["count"] == 4
-    with pytest.raises(ConflictError) as caught:
-        d.svc.accept_format(d.id, "not_anonymous", reason="all of them")
-    assert caught.value.details["reason"] == "too_many"
+    d.svc.accept_format(d.id, "not_anonymous", reason="all of them")
+    assert d.gates() == [] and d.events("paper.format_accepted")[-1]["more"] == 3
+    assert d.svc.get(d.id).history[-1]["data"]["places"] == 4
+    d.built(format=facts.model_copy(update={"more_places": 5}).model_dump(mode="json"))
+    assert d.gate("not_anonymous")["count"] == 2
     # those that are not listed are hints only: the ones that block come first
-    hint = _place("name_maybe", 2)
-    d.built(format=facts.model_copy(update={"places": (one, hint)}).model_dump(mode="json"))
+    hint, new = _place("name_maybe", 2).model_copy(update={"author": 1, "count": 2}), _place("name_in_text", 3)
+    d.built(format=facts.model_copy(update={"places": (new, hint), "more_places": 9}).model_dump(mode="json"))
     assert d.gate("not_anonymous")["count"] == 1
+    assert [(p.get("name"), p.get("count")) for p in d.view()["places"]] == [(None, None), ("Ada Lovelace", 2)]
 
 
 def test_a_change_of_the_names_alone_keeps_the_self_check(draft: Callable[..., Draft]) -> None:

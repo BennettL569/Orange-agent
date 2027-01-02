@@ -614,17 +614,21 @@ class NamePlace(BaseModel):
 
     code: str
     """``name_in_text``, ``email_in_text``, ``orcid_in_text``, ``name_on_page`` (only found in the PDF: from a macro,
-    a figure or the template), ``name_in_metadata``; to look at only: ``name_maybe``, ``link_may_identify``."""
+    a figure or the template), ``name_in_metadata``, ``name_alone`` (two Chinese characters that stand alone: all
+    places of the word are one); to look at only: ``name_maybe`` (the same inside other words, or a name of one word),
+    ``link_may_identify``, ``thanks_printed`` (acknowledgements that are not a section of their own)."""
     file: str | None = None
     """Relative to the workspace; ``None``: only found in the PDF. ``name_in_metadata``: the figure that brings it."""
     line: int | None = None
     page: int | None = None
     author: int | None = None
-    """``name_maybe``: which author of ``paper.toml`` (from 1)."""
+    """Which author of ``paper.toml`` (from 1)."""
+    count: int | None = None
+    """``name_alone``, ``name_maybe``: how often; ``file``, ``line`` and ``page`` are those of the first."""
     host: str | None = None
     """``link_may_identify``: the site, when it is one of the well-known ones."""
     hash: str
-    """SHA-256 of code, file and the whole sentence: what the user accepts."""
+    """SHA-256 of code, file, name and the whole sentence, or only of the name that is a word: what the user accepts."""
 
 
 class LayoutFacts(BaseModel):
@@ -639,7 +643,7 @@ class LayoutFacts(BaseModel):
     more: int = 0
     """Further issues that are not listed."""
     unchecked: tuple[str, ...] = ()
-    """Checks that could not run: ``boxes``, ``figures``, ``names``."""
+    """Checks that could not run: ``boxes``, ``figures``, ``names``, ``authors`` (``paper.toml`` lists none to search for)."""
     names: Literal["print", "omit"] | None = None
     """Whether the build was asked to print the authors; ``None``: a build from before that could be chosen (it did)."""
     names_in_pdf: bool | None = None
@@ -755,7 +759,7 @@ class Paper(BaseModel):
     """The keys of ``[format]`` that are set."""
     format_accepted: dict[str, dict[str, Any]] | None = None
     """Gates about the author names that the user accepted (``paper.format_accepted``): for each the latest
-    ``{reason, at, venue?, names?, places?}``; it holds as long as what was accepted is all there is."""
+    ``{reason, at, venue?, names?, places?, more?}``; it holds as long as what was accepted is all there is."""
     status: str = "draft"
     status_before: str | None = None
     """Status before ``cancelled`` / ``archived`` (what ``resume`` / ``restore`` return to)."""

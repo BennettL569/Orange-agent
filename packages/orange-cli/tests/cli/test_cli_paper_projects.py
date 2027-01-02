@@ -443,11 +443,14 @@ def test_the_pages_and_the_limit_in_words(server: FakeServer, lang: str) -> None
 NAMES = {"setting": "auto", "venue": "ICLR", "blind": True, "case": "omitted_venue", "accepted": False, "outdated": False,
          "acknowledgements_left_out": True}  # fmt: skip
 PLACES = [
-    {"code": "name_in_text", "file": "papers/W0001/sections/a.tex", "line": 4, "blocking": True, "accepted": False, "hash": "1"},
-    {"code": "email_in_text", "page": 2, "blocking": True, "accepted": True, "hash": "2"},
-    {"code": "name_in_metadata", "blocking": True, "accepted": False, "hash": "3"},
-    {"code": "name_in_metadata", "file": "papers/W0001/figures/a.pdf", "blocking": True, "accepted": False, "hash": "4"},
-    {"code": "name_maybe", "file": "papers/W0001/sections/b.tex", "line": 9, "name": "高峰", "blocking": False, "accepted": False, "hash": "5"},
+    {"code": "name_in_text", "file": "papers/W0001/sections/a.tex", "line": 4, "name": "Ada Lovelace", "blocking": True, "accepted": False, "hash": "1"},
+    {"code": "email_in_text", "page": 2, "name": "Ada Lovelace", "blocking": True, "accepted": True, "hash": "2"},
+    {"code": "name_in_metadata", "name": "Ada Lovelace", "blocking": True, "accepted": False, "hash": "3"},
+    {"code": "name_in_metadata", "file": "papers/W0001/figures/a.pdf", "name": "Ada Lovelace", "blocking": True, "accepted": False, "hash": "4"},
+    {"code": "name_maybe", "file": "papers/W0001/sections/b.tex", "line": 9, "name": "高峰", "count": 1, "blocking": False, "accepted": False, "hash": "5"},
+    {"code": "name_alone", "file": "papers/W0001/sections/b.tex", "line": 2, "name": "高峰", "count": 62, "blocking": True, "accepted": True, "hash": "7"},
+    {"code": "name_on_page", "page": 5, "name": "Ada Lovelace", "blocking": True, "accepted": True, "hash": "8"},
+    {"code": "thanks_printed", "file": "papers/W0001/sections/b.tex", "line": 30, "blocking": False, "accepted": False, "hash": "9"},
     {"code": "link_may_identify", "page": 3, "host": "github.com", "blocking": False, "accepted": False, "hash": "6"},
 ]
 
@@ -470,21 +473,26 @@ def test_author_names_and_where_the_paper_shows_them(server: FakeServer, lang: s
     assert ("Author names: left out (ICLR reviews blind)" if en else "作者署名：未印出（ICLR 匿名评审）") in text
     assert ("The acknowledgements are left out" if en else "致谢也不印出") in text and clean in text and unsearched in text
     assert ("ICLR reviews blind, but the author names are set to be printed" if en else "ICLR 匿名评审，但作者署名设为印出") in text
-    assert ("3 places in the paper show who you are" if en else "论文中有 3 处会暴露作者身份") in text
+    assert ("3 places in the paper may show who you are" if en else "论文中有 3 处可能暴露作者身份") in text
     assert "orange paper accept-format W0001 --gate not_anonymous" in text and "--gate names_printed" in text
     text = output({}, places=PLACES, more_places=2)
     for line in (
-        "An author’s name is in the text (papers/W0001/sections/a.tex:4)" if en else "正文里出现了作者姓名 (papers/W0001/sections/a.tex:4)",
-        "An author’s e-mail address is on page 2 of the PDF (accepted)" if en else "PDF 第 2 页出现了作者的邮箱（已接受）",
+        "An author’s name is in the text: Ada Lovelace (papers/W0001/sections/a.tex:4)" if en else "正文里出现了作者姓名：Ada Lovelace (papers/W0001/sections/a.tex:4)",
+        "An author’s e-mail address is on page 2 of the PDF: that of Ada Lovelace (accepted)" if en else "PDF 第 2 页出现了作者的邮箱（Ada Lovelace）（已接受）",
         "in the properties of the PDF" if en else "PDF 的属性里有作者姓名",
-        "in the properties of this figure file (papers/W0001/figures/a.pdf)" if en else "这个图片文件的属性里有作者姓名",
-        "“高峰” here may be" if en else "这里的“高峰”可能是",
+        "in the file name or the properties of this figure: Ada Lovelace (papers/W0001/figures/a.pdf)" if en else "这个图片的文件名或属性里有作者姓名：Ada Lovelace",
+        "“高峰” here may be" if en else "这里的“高峰”可能是作者姓名，也可能是普通词语 (",
+        "“高峰” stands alone here (the first of 62 places): an author’s name" if en else "这里单独出现了“高峰”（共 62 处，这是第一处）：是作者姓名",
+        "on page 5 of the PDF: Ada Lovelace. Orange did not find" if en else "PDF 第 5 页里有作者姓名：Ada Lovelace。正文里没有找到",
+        "These acknowledgements are printed." if en else "这里的致谢会印出。",
         "A link on page 3 of the PDF may show who you are: github.com" if en else "PDF 第 3 页的链接可能暴露作者身份：github.com",
         t("papers.names.more_places", lang, count=2),
     ):
         assert line in text, line
     assert clean not in text
     assert clean not in output({}, unchecked=["names"])
+    text = output({}, unchecked=["authors"])
+    assert clean not in text and ("paper.toml lists no authors" if en else "paper.toml 里没有填写作者") in text
     text = output({"case": "printed", "blind": False, "acknowledgements_left_out": False})
     assert ("Author names: printed\n" if en else "作者署名：印出\n") in text and clean not in text and unsearched not in text
     text = output({"case": "hidden", "switches": ["3: %\\conffinal"], "main": "/home/me/t/main.tex", "outdated": True})
@@ -497,7 +505,7 @@ def test_author_names_and_where_the_paper_shows_them(server: FakeServer, lang: s
 @pytest.mark.parametrize("lang", LOCALES)
 def test_names_are_set_and_a_gate_is_accepted(server: FakeServer, lang: str) -> None:
     paper = {**PAPER, "toml_file_sha256": "a" * 64, "revision": 12, "author_names": NAMES,
-             "format": FORMAT | {"issues": [], "places": PLACES, "author_names": NAMES}}  # fmt: skip
+             "format": FORMAT | {"issues": [], "places": PLACES, "more_places": 3, "author_names": NAMES}}  # fmt: skip
     server.json("GET", server.wpath("/papers/W0001"), paper)
     put = server.json("PUT", server.wpath("/papers/W0001/format"), paper)
     post = server.json("POST", server.wpath("/papers/W0001/format/accept"), paper)
@@ -515,6 +523,11 @@ def test_names_are_set_and_a_gate_is_accepted(server: FakeServer, lang: str) -> 
     # what was accepted: those that block and were open
     assert "sections/a.tex:4" in result.output and "figures/a.pdf" in result.output and "sections/b.tex" not in result.output
     assert t("cli.paper.accept_format.done", lang, id="W0001") in result.output
+    more = t("papers.names.more_places", lang, count=3)
+    assert more not in result.output  # behind a hint there are only hints
+    paper["format"]["places"] = [place for place in PLACES if place["blocking"]]
+    server.json("GET", server.wpath("/papers/W0001"), paper)
+    assert more in run_cli(["paper", "accept-format", "1", "--gate", "not_anonymous", "--reason", "x", "--lang", lang]).output
     data = json.loads(run_cli(["--json", "paper", "accept-format", "W0001", "--gate", "names_printed", "--reason", "final"]).stdout)
     assert data["id"] == "W0001" and body(post) == {"gate": "names_printed", "reason": "final"}
     for wrong in (["--gate", "names_printed"], ["--gate", "authors", "--reason", "x"]):

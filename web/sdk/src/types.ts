@@ -3071,8 +3071,10 @@ export interface PaperNamePlace {
   line?: number;
   /** Found in the PDF only. */
   page?: number;
-  /** `name_maybe`: the author's name. */
+  /** Which author, as in `paper.toml`. */
   name?: string;
+  /** `name_alone`, `name_maybe`: how often the word is there; the place is the first. */
+  count?: number;
   /** `link_may_identify`: the site. */
   host?: string;
   blocking: boolean;
@@ -3150,7 +3152,7 @@ export interface PaperFormatView {
   issues?: PaperFormatIssue[];
   /** Further issues that are not listed. */
   more?: number;
-  unchecked?: ('boxes' | 'figures' | 'names')[];
+  unchecked?: ('boxes' | 'figures' | 'names' | 'authors')[];
   author_names?: PaperAuthorNames;
   /** Only when the names are left out; those that block come first. */
   places?: PaperNamePlace[];

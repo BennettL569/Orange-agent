@@ -78,6 +78,8 @@ export function AcceptFormatDialog({ ws, paper, gate, onClose }: { ws: string; p
   const [reason, setReason] = useState('');
   const id = useId();
   const places = gate === 'not_anonymous' ? (paper.format?.places ?? []).filter((p) => p.blocking && !p.accepted) : [];
+  // what blocks comes first: after a hint there are only hints
+  const more = (paper.format?.places ?? []).every((p) => p.blocking) ? (paper.format?.more_places ?? 0) : 0;
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!reason.trim()) return;
@@ -108,7 +110,7 @@ export function AcceptFormatDialog({ ws, paper, gate, onClose }: { ws: string; p
       }
     >
       <form id={`${id}-form`} onSubmit={submit}>
-        <p className="mb-3 text-sm">{t(`web.paper.gates.accept_${gate}_intro`, { venue: paper.author_names?.venue ?? '', count: places.length })}</p>
+        <p className="mb-3 text-sm">{t(`web.paper.gates.accept_${gate}_intro`, { venue: paper.author_names?.venue ?? '', count: places.length, more })}</p>
         {places.length > 0 && (
           <ul className="mb-3 grid max-h-60 gap-1 overflow-y-auto text-xs" aria-label={t('web.paper.gates.accept_not_anonymous')}>
             {places.map((place) => (

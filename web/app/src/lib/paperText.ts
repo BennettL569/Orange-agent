@@ -89,7 +89,7 @@ export function formatIssueText(tr: Pick<Translator, 't'>, i: PaperFormatIssue):
 
 /** A place of the last build that shows who the authors are, or may do so: `papers.names.place.<code>`. */
 export function placeText(tr: Pick<Translator, 't'>, p: PaperNamePlace): string {
-  const text = tr.t(`papers.names.place.${p.code}`, { page: p.page ?? 'none', name: p.name ?? '', host: p.host ?? 'none', figure: p.file ? 'yes' : 'none' });
+  const text = tr.t(`papers.names.place.${p.code}`, { page: p.page ?? 'none', name: p.name ?? '?', count: p.count ?? 1, host: p.host ?? 'none', figure: p.file ? 'yes' : 'none' });
   return p.accepted ? tr.t('papers.names.accepted', { text }) : text;
 }
 

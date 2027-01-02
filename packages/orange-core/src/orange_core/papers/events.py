@@ -27,8 +27,8 @@ Event types owned here (``subject`` is the paper id)::
                            (hidden_pieces: pieces of the hidden_text blocker, clipped_figure not counted)
     paper.review_accepted  {round, items, reason, cause?, sources_sha256?}   round 0: no self-check at all (a waiver)
                            (cause format_changed: only the format was changed, the round stands for the new paper.toml)
-    paper.format_accepted  {gate, reason, venue?, names?, places?: [hash]}   by the user: names_printed for this venue
-                           and setting, not_anonymous for these places
+    paper.format_accepted  {gate, reason, venue?, names?, places?: [hash], more?}   by the user: names_printed for this
+                           venue and setting, not_anonymous for these places (``more``: that were only counted)
     paper.ai_use_recorded  {entry_id, target, ref, action, model}
     paper.status_changed   {from, to, action, status_before?, status_before_cancel?, sources_sha256?,
                             reason?}
@@ -340,7 +340,7 @@ def _history_entry(event: Event) -> dict[str, Any] | None:
         data["page_limit"] = _int(event.data["format"].get("page_limit"))
     for name, key in (("paper.review_accepted", "items"), ("paper.format_accepted", "places")):
         if event.type == name and isinstance(event.data.get(key), list):
-            data[key] = len(event.data[key])
+            data[key] = len(event.data[key]) + (_int(event.data.get("more")) or 0)
     return {
         "seq": event.seq,
         "ts": event.ts.isoformat(),
@@ -630,6 +630,7 @@ def _on_format_accepted(state: PapersState, event: Event) -> None:
         "venue": _str(event.data.get("venue")),
         "names": _str(event.data.get("names")),
         "places": _strs(event.data.get("places")),
+        "more": _int(event.data.get("more")),
         "at": event.ts.isoformat(),
     }
     _touch(state, event, {"format_accepted": {**(paper.format_accepted or {}), gate: accepted}})

@@ -69,6 +69,19 @@
           "default": null,
           "description": "``not_anonymous``: hashes of the places (``format.places`` of ``paper.built``); a new one asks again.",
           "title": "Places"
+        },
+        "more": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "``not_anonymous``: how many places that build only counted (``more_places``); one more asks again.",
+          "title": "More"
         }
       },
       "required": [

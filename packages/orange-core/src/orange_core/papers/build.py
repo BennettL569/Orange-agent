@@ -46,7 +46,7 @@ from pydantic import BaseModel, Field
 from orange_core.i18n import t
 from orange_core.literature.bibtex import escape_latex
 from orange_core.literature.library import LibraryEntry
-from orange_core.papers import aiuse, layout, recorder
+from orange_core.papers import aiuse, anonymity, layout, recorder
 from orange_core.papers import files as paper_files
 from orange_core.papers.cite import BIB_FILE, CiteReport, check_citations, convert_citations, render_bib
 from orange_core.papers.cjk import (
@@ -356,8 +356,8 @@ def _running_tex(toml: PaperToml, front: Front, authors: Sequence[PaperAuthor]) 
 
 
 #: For a template whose class or preamble brings its own citations (``package = "class"``): what Orange's own text and
-#: the sections need, when the class has not loaded it. ``\\href`` prints its text only where the class has no links
-#: (some conferences forbid hyperref), and a ``\\todo`` of the kit gives way to Orange's.
+#: the sections need, when the class has not loaded it. ``\\href`` prints its text only, and ``\\nolinkurl`` the
+#: address, where the class has no links (some conferences forbid hyperref), and a ``\\todo`` of the kit gives way to Orange's.
 CLASS_PREAMBLE = r"""\makeatletter
 \@ifpackageloaded{graphicx}{}{\usepackage{graphicx}}
 \@ifpackageloaded{xcolor}{}{\usepackage{xcolor}}
@@ -366,7 +366,7 @@ CLASS_PREAMBLE = r"""\makeatletter
 \@ifpackageloaded{booktabs}{}{\usepackage{booktabs}}
 \@ifpackageloaded{url}{}{\usepackage{url}}
 \newcommand\orange@href[2]{#2}
-\AtBeginDocument{\@ifundefined{href}{\let\href\orange@href}{}\@ifundefined{citep}{\let\orangecite\cite}{\let\orangecite\citep}}
+\AtBeginDocument{\@ifundefined{nolinkurl}{\let\nolinkurl\url}{}\@ifundefined{href}{\let\href\orange@href}{}\@ifundefined{citep}{\let\orangecite\cite}{\let\orangecite\citep}}
 \let\todo\relax
 \makeatother
 """
@@ -408,10 +408,6 @@ def pdf_id_tex(pdf_id: str) -> str:
     )
 
 
-#: Left out of a PDF that does not name the authors.
-_ACKNOWLEDGEMENTS = "sections/acknowledgements.tex"
-
-
 def render_main(
     template_text: str,
     *,
@@ -448,7 +444,8 @@ def render_main(
     have = set(present)
 
     def inp(name: str) -> str:
-        return f"\\input{{sections/{name}}}\n" if f"sections/{name}.tex" in have else ""
+        left_out = omit_names and anonymity.thanks(name)
+        return f"\\input{{sections/{name}}}\n" if f"sections/{name}.tex" in have and not left_out else ""
 
     todo_label = escape_latex(t("papers.tex.todo_label", lang))
     todo_body = f"\\textcolor{{red}}{{[\\textbf{{{todo_label}:}} #2]}}"
@@ -495,10 +492,10 @@ def render_main(
     after = set(uncounted)
     body = "".join(inp(name) for name in toml.sections if name not in SPECIAL_SECTIONS and name not in after)
     if not toml.sections:
-        body = "".join(f"\\input{{{rel.removesuffix('.tex')}}}\n" for rel in sorted(have) if not (omit_names and rel == _ACKNOWLEDGEMENTS))
+        body = "".join(inp(rel.removeprefix("sections/").removesuffix(".tex")) for rel in sorted(have))
     body += part("back") + "".join(inp(name) for name in toml.sections if name in after)
     back: list[str] = []
-    ack_listed = "acknowledgements" in toml.sections and _ACKNOWLEDGEMENTS in have and not omit_names
+    ack_listed = "acknowledgements" in toml.sections and inp("acknowledgements") != ""
     ack_disclosure = disclosure.include and "acknowledgements" in disclosure.in_paper
     if ack_listed or ack_disclosure:
         back.append("\\section*{" + escape_latex(t("papers.tex.acknowledgements", lang)) + "}\n")

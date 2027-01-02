@@ -2641,7 +2641,8 @@ orange paper mark W1 submittable                # only when every check passes
   publisher's sample shows a place for one.
 - **Author names, for venues that review blind.** When the venue's profile says that its reviewers do not see the author names (ICLR and
   NeurIPS do), Orange leaves them out of the PDF: "Anonymous Authors" stands in their place, without affiliations and e-mail
-  addresses, and the acknowledgements are not printed. Without a venue, or when its profile does not say, the names are printed. You decide for
+  addresses, and the acknowledgements are not printed: a section of their own, listed in `paper.toml` as `acknowledgements` or
+  `acknowledgments`. Those that you write inside another section are printed; Orange points them out. Without a venue, or when its profile does not say, the names are printed. You decide for
   each paper, with **Change…** or:
   ```sh
   orange paper format W1 --names omit             # leave them out, also without a venue; print: print them; auto: as the venue asks
@@ -2650,9 +2651,12 @@ orange paper mark W1 submittable                # only when every check passes
   When the names are left out, each build also searches the paper for them: full names in the usual forms ("A. Lovelace", "Lovelace, Ada"), e-mail addresses and
   ORCIDs in the text and the AI-use statement, in the PDF with its figures, and in the properties of the PDF and its figures. Every place is listed with
   its file and line, or the page. These keep the paper from being ready to submit, until you change them or accept them with a reason;
-  a place that comes later is asked about again. Links to an account (GitHub, for example) and Chinese names that are also ordinary words
-  are only pointed out. Citing your own work is fine. **Not searched for**: a family name alone, other spellings of a name, names inside
-  PNG and JPEG pictures, and sentences such as "our earlier work [3]". Read the paper for these yourself, and remember what you
+  a place that comes later is asked about again. Links to an account (GitHub, for example) are only pointed out.
+  A Chinese name of two characters is often an ordinary word as well (高峰, 方程). Inside other words it is only pointed out. Where it stands
+  alone, next to a punctuation mark, a space or 和, 与, 及, Orange asks once whether it is the name or the word; your answer holds for the whole paper. In English text
+  a sentence can look like a name: "… in Appendix B. Long sequences …" in a paper by Ben Long. Accept such a place.
+  Citing your own work is fine. **Not searched for**: names in the reference list (nor in a figure that stands between the references), a family name alone,
+  other spellings of a name, names inside PNG and JPEG pictures, and sentences such as "our earlier work [3]". Read the paper for these yourself, and remember what you
   upload next to the PDF: supplementary files, and your LaTeX files with their comments.
   If you print the names although the venue reviews blind, for the final version say, Orange asks for your reason once.
   Some official templates hide the names by themselves until a line in the template is changed. Orange then says so and names the line

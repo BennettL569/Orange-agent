@@ -946,7 +946,7 @@ Ada Lovelace wrote {WIDE} herself.
     facts = event.data["format"]
     assert sorted(i["kind"] for i in facts["issues"]) == ["paragraph", "table"]
     assert [(p["code"], p["line"], sorted(k for k, v in p.items() if v is not None)) for p in facts["places"]] == [
-        ("name_in_text", 2, ["code", "file", "hash", "line"])
+        ("name_in_text", 2, ["author", "code", "file", "hash", "line"])
     ]
     assert not re.search(r"Ada|Lovelace|wrote|runs|incomprehens", json.dumps(event.data))
     view = s.view()
