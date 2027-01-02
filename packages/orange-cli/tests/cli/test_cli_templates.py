@@ -25,7 +25,7 @@ TEMPLATE = {
 }  # fmt: skip
 REPORT = {
     "sample": "sample.tex", "licence": "LPPL", "supported": True, "main": "/home/ada/.orange/templates/conf-2027/main.tex", "pdf": True,
-    "notes": [{"code": "switches", "items": ["4: %\\conffinal"]}], "unused": [{"why": "font", "count": 7, "files": [f"f{n}.otf" for n in range(7)]}],
+    "notes": [{"code": "switches", "items": ["4: %\\conffinal"], "main": "/home/ada/.orange/templates/conf-2027/main.tex"}], "unused": [{"why": "font", "count": 7, "files": [f"f{n}.otf" for n in range(7)]}],
     "trial": {"ok": True, "pages": 3, "columns": 2, "found": ["title", "abstract"], "missing": ["keywords"]},
 }  # fmt: skip
 
@@ -64,7 +64,8 @@ def test_add_sends_the_zip_and_shows_the_report(server: FakeServer, tmp_path: Pa
         "papers.template.ok": {"pages": 3, "columns": "2"},
         "papers.template.compare": {},
         "papers.template.missing": {"items": t("papers.template.part.keywords", lang)},
-        "papers.template.note.switches": {"items": "4: %\\conffinal"},
+        "papers.template.note.switches": {"items": "4: %\\conffinal", "main": REPORT["main"]},  # the file to change
+        "cli.template.use_hint": {"id": "conf-2027"},
         "papers.template.owner": {},
         "papers.template.licence": {"text": "LPPL"},
     }.items():
@@ -117,7 +118,7 @@ def test_several_samples_are_listed_and_a_taken_name_is_explained(server: FakeSe
     server.error("POST", server.wpath("/papers:templates"), "papers.template_choose_sample", 409, candidates=candidates)
     result = run_cli(["template", "add", str(path), "--lang", lang], env=WIDE)
     assert result.exit_code == 1
-    for text in ("a.tex", "conf[review]", t("papers.template.anonymous", lang), t("papers.template.unusable", lang, reason="biblatex"), "--sample"):
+    for text in ("a.tex", "conf[review]", "plain", t("papers.template.anonymous", lang), t("papers.template.unusable", lang, reason="biblatex"), "--sample"):
         assert text in result.output
     failed = run_cli(["template", "add", str(path), "--json"])
     assert failed.exit_code == 1 and "template_choose_sample" in failed.output
@@ -125,6 +126,24 @@ def test_several_samples_are_listed_and_a_taken_name_is_explained(server: FakeSe
     result = run_cli(["template", "add", str(path), "--lang", lang], env=WIDE)
     assert result.exit_code == 1 and t("errors.papers.template_exists", lang, name="会议 2027", layer="user", papers="W0001") in result.output
     assert "会议 2027" in result.output
+
+
+def test_a_template_is_found_by_the_name_it_was_added_with(server: FakeServer) -> None:
+    named = {**TEMPLATE, "id": "09ea4957-2027", "name": "计算工程学报 2027"}
+    found = server.json("GET", server.wpath("/papers:templates"), {"items": [TEMPLATE, named]})
+    server.json("GET", server.wpath("/papers:templates/09ea4957-2027"), {"template": named, "report": REPORT})
+    for command in (["list", named["name"]], ["list", named["id"]]):
+        assert json.loads(run_cli(["template", *command, "--json"]).stdout)["template"] == named
+    assert len(found.calls) == 1  # an id needs no list
+    server.json("DELETE", server.wpath("/papers:templates/09ea4957-2027"), {"papers": []})
+    assert run_cli(["template", "remove", named["name"], "--yes"]).exit_code == 0
+    server.json("PATCH", server.wpath("/papers:templates/09ea4957-2027"), named)
+    assert run_cli(["template", "update", named["name"], "--no-venue"]).exit_code == 0
+    created = server.json("POST", server.wpath("/papers"), {"id": "W0001", "dir": "papers/W0001", "authors": ["A"]}, 201)
+    assert run_cli(["paper", "new", "On limits", "--template", named["name"]]).exit_code == 0 and sent(created)["template"] == named["id"]
+    # a name that several have, or none, goes to the server as it is: it says that there is no such template
+    server.json("GET", server.wpath("/papers:templates"), {"items": [named, {**named, "id": "other"}]})
+    assert run_cli(["paper", "new", "On limits", "--template", named["name"]]).exit_code == 0 and sent(created)["template"] == named["name"]
 
 
 @pytest.mark.parametrize("lang", LOCALES)

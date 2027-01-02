@@ -872,7 +872,7 @@ def test_a_section_that_does_not_count_is_not_in_the_main_text(draft: Callable[.
     [
         (
             {"gate": "pages_over_limit", "count": 11, "limit": 9, "counts": "main_text", "own": False, "items": ["ICLR"]},
-            "the main text ends on page 11, ICLR allows 9",
+            "the main text (with figures and tables) has 11 pages, ICLR allows 9",
             "ICLR 最多 9 页",
         ),
         (

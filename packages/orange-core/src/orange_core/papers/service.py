@@ -71,6 +71,7 @@ from orange_core.papers.engine import DEFAULT_TIMEOUT_S, discover_engine
 from orange_core.papers.errors import (
     AiAuthorForbidden,
     AiUseInvalid,
+    AnonymousCopyFailed,
     BuildRunning,
     FormatNothingToAccept,
     GeneratedFigureForbidden,
@@ -996,7 +997,9 @@ class PaperService:
                 return [{"gate": "ai_text_prohibited", "items": affected}]
         return []
 
-    def _prepare(self, paper: Paper, toml: PaperToml, *, engine: Any = None, template: Template | None = None) -> Prepared:
+    def _prepare(
+        self, paper: Paper, toml: PaperToml, *, engine: Any = None, template: Template | None = None, omit_names: bool = False
+    ) -> Prepared:
         policy, _ = self.venue_policy(toml)
         folder = self.paper_dir(paper)
         return prepare(
@@ -1015,7 +1018,7 @@ class PaperService:
             engine=engine,
             source_date_epoch=_source_date_epoch(paper),
             uncounted=self._uncounted(toml),
-            omit_names=self._names(toml).omit,
+            omit_names=omit_names or self._names(toml).omit,
         )
 
     def build(
@@ -1272,6 +1275,31 @@ class PaperService:
             )
         return data
 
+    def anonymous_pdf(self, paper_id: str, *, engine: str = "auto", timeout_s: float = DEFAULT_TIMEOUT_S) -> bytes:
+        """The PDF of the last build as it is without the author names: what the self-check shows the models. The
+        names never get into it, so nobody has to find them in the author block of some class. Built in a
+        temporary folder, unless the last build leaves the names out itself."""
+        pdf, paper = self.pdf_bytes(paper_id), self.get(paper_id)
+        last = paper.last_build
+        if last is None or (last.format is not None and last.format.names == "omit"):
+            return pdf
+        toml = self.read_toml(paper_id, sync=False)
+        tex = discover_engine(engine, program=self._template(toml).spec.engine, bib_backend=None)
+        prepared = self._prepare(paper, toml, engine=tex, omit_names=True)
+        detail = "its sources are not those of the last build"
+        if prepared.ok and prepared.sources_sha256 == last.sources_sha256:
+            self.ws.paths.cache_dir.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix="paper-copy-", dir=self.ws.paths.cache_dir) as folder:
+                copy = replace(prepared, paper_dir=Path(folder))
+                result = compile_build(copy, tex, materialize(copy), timeout_s=timeout_s)
+                if result.ok:
+                    return (Path(folder) / BUILD_DIR / "main.pdf").read_bytes()
+                detail = next((issue.message or issue.code for issue in result.errors), "TeX failed")
+        raise AnonymousCopyFailed(
+            f"the copy of {paper.id} without the author names was not built: {detail}",
+            details={"paper": paper.id, "detail": detail},
+        )
+
     def pdf_path(self, paper_id: str) -> Path:
         """``build/main.pdf`` of the last successful build (404 otherwise; see :meth:`pdf_bytes`, which a
         caller that reads the file uses: the file may change after this check)."""
@@ -1378,7 +1406,15 @@ class PaperService:
         current = facts is not None and (facts.pages.uncounted, build.template, facts.names == "omit") == (
             self._uncounted(toml), self._template_id(toml), self._names(toml).omit
         )  # fmt: skip
-        return layout.verdict(facts, limit, current=current)
+        return layout.verdict(facts, limit, current=current and not self._template_changed(toml, build))
+
+    def _template_changed(self, toml: PaperToml, build: BuildRecord) -> bool:
+        """Whether the template can build and has other files than the last build. With one that cannot, that build is
+        all there is to show."""
+        try:
+            return build.template_sha256 not in (None, self._template(toml).check().sha256)
+        except _TEMPLATE_ERRORS:
+            return False
 
     def _format_gates(self, paper: Paper, toml: PaperToml, last: BuildRecord, *, outdated: bool) -> list[dict[str, Any]]:
         """Whether the pages of the last build keep to the limit: a gate only where the two can be compared; and
@@ -1474,18 +1510,19 @@ class PaperService:
         decide), ``not_written`` (Orange cannot fill in the author block of the template)."""
         names, build = self._names(toml), paper.last_build
         facts = build.format if build is not None and build.ok else None
+        changed = build is not None and build.ok and self._template_changed(toml, build)
         view: dict[str, Any] = {
             "setting": names.setting,
             "venue": self._venue_name(toml.venue) if toml.venue else None,
             "blind": names.blind,
             "accepted": names.blind and not names.omit and not self._names_printed(paper, toml),
-            # the last PDF is from before the setting or the venue's rule changed
-            "outdated": build is not None and build.ok and ((facts.names if facts else None) == "omit") != names.omit,
+            # the last PDF is from before the setting, the venue's rule or the template changed
+            "outdated": changed or (build is not None and build.ok and ((facts.names if facts else None) == "omit") != names.omit),
             "acknowledgements_left_out": names.omit and any(anonymity.thanks(Path(rel).stem) for rel in body_files(self.paper_dir(paper), toml)[0]),
         }
         if names.omit:
             return view | {"case": "omitted_own" if names.setting == "omit" else "omitted_venue"}
-        if facts is not None and facts.names == "print" and facts.names_in_pdf is False:
+        if facts is not None and not changed and facts.names == "print" and facts.names_in_pdf is False:
             template = next((t for t in list_templates(self.ws) if t.id == self._template_id(toml)), None)
             if template is not None and template.layer != "builtin" and build is not None and build.template == template.id:
                 front, notes = template.spec.front, (template.report or {}).get("notes") or []
@@ -1497,12 +1534,21 @@ class PaperService:
         return view | {"case": "printed_blind" if names.blind else "printed"}
 
     def _places_view(self, paper: Paper, toml: PaperToml, facts: LayoutFacts) -> list[dict[str, Any]]:
-        """The places with what the clients show: the name instead of its number, and whether the user accepted it."""
-        (accepted, _), authors = self._accepted_places(paper), toml.authors
+        """The places with what the clients show: the name instead of its number, the ``words`` around it, and whether
+        the user accepted it (a word that is accepted for the whole paper also where it may be a name)."""
+        (accepted, _), authors, folder = self._accepted_places(paper), toml.authors, self.paper_dir(paper)
+        words: dict[str, str] = {}
+        for file in {place.file for place in facts.places if place.author and place.file and place.file.endswith(".tex")}:
+            with contextlib.suppress(PaperFileLink, OSError, ValueError):
+                rel = file.removeprefix(f"{paper.dir}/")
+                words |= anonymity.words_at(authors, file, paper_files.read_text(folder, folder / rel, paper=paper.id))
+        alone = {place.author for place in facts.places if place.code == "name_alone" and place.hash in accepted}
         return [
             place.model_dump(mode="json", exclude_none=True)
-            | {"blocking": place.code in anonymity.BLOCKING, "accepted": place.hash in accepted}
+            | {"blocking": place.code in anonymity.BLOCKING}
+            | {"accepted": place.hash in accepted or (place.code == "name_maybe" and place.author in alone)}
             | ({"name": authors[place.author - 1].name} if place.author and place.author <= len(authors) else {})
+            | ({"words": words[place.hash]} if place.hash in words else {})
             for place in facts.places
         ]
 

@@ -232,9 +232,9 @@ class Blind:
         assert old in text
         (self.folder / "paper.toml").write_text(text.replace(old, new, 1), encoding="utf-8")
 
-    def figure(self, name: str, data: bytes) -> None:
-        path = self.folder / "figures" / name
-        path.parent.mkdir(exist_ok=True)
+    def figure(self, name: str, data: bytes, folder: str = "") -> None:
+        path = (self.ws.root / folder if folder else self.folder / "figures") / name
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         write_provenance(path, script="", ledger_entries=[], runs=[], inputs=self.svc.figure_inputs(), generator="author")
         self.write("introduction", f"\\begin{{figure}}[t]\\includegraphics[width=3cm]{{figures/{name}}}\\caption{{An engine}}\\end{{figure}}")
@@ -483,6 +483,21 @@ def test_an_english_paper_without_the_names_needs_no_chinese_font_for_them(blind
     assert "CJKutf8" not in prepared.generated["main.tex"]
 
 
+@needs_tex
+def test_two_places_in_one_line_are_told_apart_by_the_words_around_them(blind: Callable[..., Blind]) -> None:
+    d = blind()
+    long = "The first engine was described in much detail by Ada Lovelace long before anybody could build one of them. There were many, and A.~Lovelace knew it."
+    d.write("introduction", long)
+    assert d.places() == [("name_in_text", "introduction.tex", 2, None)] * 2
+    assert [p["words"] for p in d.svc.detail(d.id)["format"]["places"]] == [
+        "…described in much detail by Ada Lovelace long before anybody could…", "…them. There were many, and A. Lovelace knew it.",
+    ]  # fmt: skip
+    # what is recorded stays without them, and a changed text has none to show
+    assert not [e for e in d.ws.events.iter_events() if "much detail" in str(e.data)]
+    d.write("introduction", "Plain words.")
+    assert all("words" not in p for p in d.svc.detail(d.id)["format"]["places"])
+
+
 @needs_tex("xelatex")
 def test_a_name_that_is_a_word_is_one_place_and_accepted_once(workspace: Workspace) -> None:
     d = Blind(workspace, authors=["方程"], paper_language="zh-CN", title="关于一类问题的解")
@@ -493,6 +508,7 @@ def test_a_name_that_is_a_word_is_one_place_and_accepted_once(workspace: Workspa
     assert [(p["name"], p["count"], p["blocking"]) for p in view] == [("方程", 60, True), ("方程", 60, False)]
     assert d.gates() == [{"gate": "not_anonymous", "count": 1}]
     d.svc.accept_format(d.id, "not_anonymous", reason="这里是普通词语")
+    assert [p["accepted"] for p in d.svc.detail(d.id)["format"]["places"]] == [True, True]  # the same word inside other words, too
     d.write("introduction", "\n\n".join([*words, "由方程组，方程 (61) 也成立。"]))
     d.build()
     assert d.gates() == []
@@ -582,19 +598,37 @@ def _pdf_figure(author: str, hidden: str = "", at: str = "") -> bytes:
 @needs_tex
 def test_the_properties_of_a_figure_travel_in_the_pdf(blind: Callable[..., Blind]) -> None:
     d = blind()
-    d.figure("plot.pdf", _pdf_figure("A. Lovelace"))
-    assert d.places() == [("name_in_metadata", "plot.pdf", None, None)]
-    d.figure("plot.pdf", _pdf_figure("A plot program"))
-    assert d.places() == []
     d.figure("photo.jpg", _JPEG[:2] + b"\xff\xfe\x00\x12By Ada Lovelace." + _JPEG[2:])
     assert d.places() == [("name_in_metadata", "photo.jpg", None, None)]
     for shift in (b"", b"\x00"):  # the fields of Windows
         note = shift + "Jörg Müller".encode("utf-16-le")
         d.figure("photo.jpg", _JPEG[:2] + b"\xff\xfe" + (len(note) + 2).to_bytes(2, "big") + note + _JPEG[2:])
         assert d.places() == [("name_in_metadata", "photo.jpg", None, None)]
-    # pdfTeX writes the name of the file into the PDF
-    d.figure("ada-lovelace_plot.pdf", _pdf_figure("A plot program"))
-    assert d.places() == [("name_in_metadata", "ada-lovelace_plot.pdf", None, None)]
+    # the place is the file that the user has to repair: this one is no copy in the folder of the paper
+    for name, data in (("shot.jpg", _JPEG[:2] + b"\xff\xfe\x00\x12By Ada Lovelace." + _JPEG[2:]), ("shot.pdf", _pdf_figure("x", "Ada Lovelace", "page"))):
+        d.figure(name, data, "results/figures")
+        d.build()
+        assert [p["file"] for p in d.svc.detail(d.id)["format"]["places"]] == [f"results/figures/{name}"]
+
+
+@needs_tex
+@pytest.mark.parametrize("engine", ["pdflatex", "xelatex"])
+def test_who_drew_a_figure_and_the_name_of_its_file_stay_out_of_the_pdf(blind: Callable[..., Blind], engine: str) -> None:
+    """pdfTeX writes both into the PDF, unless the names are left out."""
+    if not shutil.which(engine):
+        pytest.skip(f"no {engine}")
+    d = blind()
+    folder = d.ws.paths.dot_orange / "templates" / "own"
+    shutil.copytree(content_root() / "templates" / "article-en", folder)
+    spec = (folder / "template.toml").read_text("utf-8")
+    (folder / "template.toml").write_text(spec.replace('id = "article-en"', 'id = "own"').replace('"pdflatex"', f'"{engine}"'), encoding="utf-8")
+    d.svc.set_format(d.id, {"template": "own"})
+    d.figure("QuenbyFjordhaven_loss.pdf", _pdf_figure("A. Lovelace", "x", "picture"))
+    assert d.places() == []
+    assert not re.search("Lovelace|Fjordhaven", d.everything())
+    d.svc.set_format(d.id, {"names": "print"})
+    d.build()
+    assert ("Fjordhaven" in d.everything()) is (engine != "xelatex")
 
 
 @needs_tex

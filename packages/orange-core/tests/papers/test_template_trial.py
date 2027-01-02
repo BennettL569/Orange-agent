@@ -65,7 +65,7 @@ def added(source: Source, **options: Any) -> tuple[Template, dict[str, Any]]:
     return template, template.report["trial"]
 
 
-def pdf_text(pdf: Path) -> str:
+def pdf_text(pdf: Path | bytes) -> str:
     from orange_core.papers.visible import extract_visible_text
 
     return " ".join(line for _, line in extract_visible_text(pdf).lines())
@@ -115,13 +115,30 @@ def test_a_class_that_hides_the_names_is_ready_and_says_so(workspace: Workspace)
     main = (template.root / "main.tex").read_text("utf-8")
     (template.root / "main.tex").write_text(main.replace("%\\conffinal", "\\conffinal"), encoding="utf-8")
     assert service.try_template(template.id).state == "ready"
-    assert service.build(paper.id).ok and service.detail(paper.id)["author_names"]["case"] == "printed"
+    # until the next build the old PDF says nothing about the template as it is now
+    view = service.detail(paper.id)
+    assert view["author_names"]["case"] == "printed" and view["author_names"]["outdated"] and "main" not in view["author_names"]
+    assert view["format"]["verdict"] == "outdated"
+    assert service.build(paper.id).ok and service.detail(paper.id)["author_names"] == view["author_names"] | {"outdated": False}
 
 
 def test_a_style_file_that_sets_the_reference_style_keeps_it() -> None:
     template, trial = added(kit(SAMPLE.replace("\\bibliographystyle{plainnat}\n", ""), conf_cls=CLASS + "\\bibliographystyle{abbrvnat}\n"))
     assert template.spec.bibliography.style == "-"
     assert trial["ok"] and trial["undefined_citations"] == 0
+
+
+def test_a_class_that_has_no_room_for_a_long_title_in_its_page_head_says_so() -> None:
+    head = (
+        "\\AtBeginDocument{\\setbox0\\hbox{\\@title}\\ifdim\\wd0>.5\\textwidth\\gdef\\inhead{Title Suppressed Due to Excessive Length}"
+        "\\else\\global\\let\\inhead\\@title\\fi\\markright{\\inhead}}\n\\pagestyle{myheadings}\n"
+    )
+    title = SAMPLE.replace("%\\conffinal\n\\begin{document}\n\\title{The Made Up Study of Nothing}", "%\\conffinal\n\\title{The Made Up Study of Nothing}\n\\begin{document}")
+    template, trial = added(kit(title, conf_cls=CLASS + head))
+    assert trial["ok"], trial
+    assert "title_suppressed" in [n["code"] for n in template.report["notes"]]
+    template, _ = added(kit(title), name="Plain")
+    assert "title_suppressed" not in [n["code"] for n in template.report["notes"]]
 
 
 def test_a_class_that_drops_the_abstract_is_not_ready(workspace: Workspace) -> None:
@@ -253,6 +270,12 @@ TEX_LIVE = {
 \author{Janet Roebling\inst{1}}\authorrunning{J. Roebling}\institute{Institute of Nowhere \email{j@nowhere.example}}
 \maketitle\begin{abstract}Words.\keywords{First \and Second}\end{abstract}
 \section{One}\bibliographystyle{splncs04}\bibliography{refs}\end{document}""",
+    # \\ begins the affiliations, and the page head prints the whole block when \author has no option
+    "mnras": r"""\documentclass[fleqn,usenatbib]{mnras}
+\title[Made Up]{A Made Up Study}
+\author[J. Roebling et al.]{Janet Roebling$^{1}$ \\ $^{1}$Institute of Nowhere}
+\begin{document}\maketitle\begin{abstract}Words.\end{abstract}\begin{keywords}one -- two\end{keywords}
+\section{One}\bibliographystyle{mnras}\bibliography{refs}\end{document}""",
     # its abstract goes through a file of its own, which drops the first command of the text
     "cas-dc": r"""\documentclass[a4paper,fleqn]{cas-dc}
 \usepackage[numbers]{natbib}
@@ -270,7 +293,8 @@ def test_the_classes_of_tex_live(name: str) -> None:
         pytest.skip(f"{name}.cls is not installed")
     template, trial = added(read_files([("sample.tex", TEX_LIVE[name].encode())], f"{name} sample"))
     assert trial["ok"], trial
-    assert trial["missing"] == (["appendix"] if name == "IEEEtran" else []), trial  # its conference style prints no title there
+    # IEEE's conference style prints no title of an appendix; names in rows are without their addresses
+    assert trial["missing"] == {"IEEEtran": ["appendix"], "mnras": ["email"]}.get(name, []), trial
     codes = [n["code"] for n in template.report["notes"]]
     assert "class_from_tex_live" in codes and "authors_not_mapped" not in codes
     assert sorted(p.name for p in template.root.iterdir()) == ["import.json", "main.tex", SAMPLE_PDF, "template.toml"]
@@ -285,6 +309,30 @@ def paper_with(service: PaperService, template: Template, people: list[PaperAuth
     result = service.build(paper.id)
     assert result.ok, result.errors
     return pdf_text(service.pdf_path(paper.id))
+
+
+#: One author beside the other, however many there are, in a title block that is always as high.
+SIDE_BY_SIDE = CLASS + r"""\providecommand\And{\and}
+\makeatletter
+\renewcommand\@maketitle{\vbox to 15\baselineskip{\hsize=\textwidth\centering\Large\@title\par\bigskip
+  \makebox[0pt]{\normalsize\begin{tabular}[t]{c}\@author\end{tabular}}\vfil}}
+\makeatother
+"""
+
+
+def test_many_authors_stay_readable_where_the_class_sets_them_side_by_side(workspace: Workspace) -> None:
+    service = PaperService(workspace)
+    template = service.add_template(kit(SAMPLE.replace("\\and", "\\And"), conf_cls=SIDE_BY_SIDE))
+    assert template.state == "ready"
+    people = [PaperAuthor(name=f"Quenby {c * 9}", affiliation="Trial University", email=f"{c * 9}@trial.example.org") for c in "abcdefghijklmnop"]
+    text = paper_with(service, template, people[:7])
+    assert all(f"{a.name}" in text and f"{a.email}" in text for a in people[:7])  # none is printed over another one
+    (paper,) = service.list()
+    assert service.get(paper.id).last_build.format.issues == ()  # type: ignore[union-attr]
+    # so many that they reach into the text below: Orange says so
+    paper_with(service, template, people)
+    paper = next(p for p in service.list() if p.id != paper.id)
+    assert [(i.code, i.kind) for i in service.get(paper.id).last_build.format.issues] == [("too_tall", "title")]  # type: ignore[union-attr]
 
 
 @pytest.mark.parametrize("name", ["conf", *TEX_LIVE])
@@ -314,10 +362,7 @@ def test_no_official_class_prints_the_names_that_are_left_out(workspace: Workspa
 
 @pytest.mark.parametrize("name", ["conf", *TEX_LIVE])
 def test_the_names_that_an_official_class_prints_never_reach_a_model(workspace: Workspace, name: str) -> None:
-    """With the marks of the affiliations, in the page heads, and a long affiliation in a narrow column."""
-    from orange_core.papers import review
-    from orange_core.papers.reviewing import printed_tokens
-    from orange_core.papers.visible import extract_visible_text
+    """However the class sets them: with marks, side by side, cut at the edge of the page, short in the page head."""
 
     if name != "conf" and not on_computer(f"{name}.cls"):
         pytest.skip(f"{name}.cls is not installed")
@@ -327,15 +372,18 @@ def test_the_names_that_an_official_class_prints_never_reach_a_model(workspace: 
     people = [
         PaperAuthor(name="Quenby Fjordhaven", affiliation=place, email="q.f@zarquon.example", corresponding=True),
         PaperAuthor(name="Jörg Brandywüne", affiliation="Quibblex University"),
+        PaperAuthor(name="Zarquonius Quibblexer"),
+        PaperAuthor(name="Quibblexa Zarquon-Fjordhaven", affiliation="Quibblex University"),
     ]
     text = paper_with(service, template, people, "\n\n".join(["Plain words that fill the page. " * 30] * 24))
     named = re.compile(r"(?i)quenby|fjordhaven|zarquon|brandyw|quibblex")
     assert named.search(text)
     (paper,) = service.list()
-    lines = [line for _, line in extract_visible_text(service.pdf_path(paper.id)).lines()]
-    hidden = review.personal_lines(lines, printed_tokens(service.read_toml(paper.id)))
-    assert [line for n, line in enumerate(lines) if n not in hidden and named.search(line)] == []
-    assert len(hidden) < len(lines) / 4
+    shown = pdf_text(service.anonymous_pdf(paper.id))
+    assert named.search(shown) is None and "Anonymous Authors" in " ".join(shown.split())
+    assert shown.count("Plain") == text.count("Plain")
+    service.set_format(paper.id, {"names": "omit"})  # its own PDF has no names: no second build
+    assert service.build(paper.id).ok and service.anonymous_pdf(paper.id) == service.pdf_bytes(paper.id)
 
 
 @pytest.mark.skipif(not on_computer("gbt7714-numerical.bst"), reason="gbt7714 is not installed")

@@ -17,6 +17,7 @@ from rich.table import Table
 from orange_cli import render
 from orange_cli.commands.common import confirm
 from orange_cli.commands.papers import issue_text, joined, note_text
+from orange_cli.commands.papers import template_id as as_id
 from orange_cli.sdk import OrangeApiError
 from orange_cli.state import (
     AppState,
@@ -144,7 +145,7 @@ def template_list(ctx: typer.Context, template_id: Annotated[str | None, typer.A
     state = get_state(ctx)
     client = state.client()
     if template_id is not None:
-        found = state.ws_call(client.paper_template, template_id)
+        found = state.ws_call(client.paper_template, as_id(state, template_id))
         state.result(found, lambda: _print_template(state, found["template"], found.get("report")))
         return
     rows = state.ws_call(client.paper_templates)
@@ -179,6 +180,7 @@ def template_update(
         raise CliError("cli.template.nothing_to_update", "give --venue, --no-venue or --try", exit_code=2)
     state = get_state(ctx)
     client = state.client()
+    template_id = as_id(state, template_id)
     if venue or no_venue:
         state.ws_call(client.set_paper_template_venues, template_id, venue or [])
     if try_again:
@@ -205,6 +207,7 @@ def template_remove(
     yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
 ) -> None:
     state = get_state(ctx)
+    template_id = as_id(state, template_id)
     found = next((r for r in state.ws_call(state.client().paper_templates) if r.get("id") == template_id), {"layer": "user"})
     papers = ", ".join(found.get("papers") or []) if found.get("layer") == "user" else ""
     if found.get("layer") == "user" or found.get("hides_user_template"):  # any other one the server refuses

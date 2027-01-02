@@ -28,6 +28,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from functools import partial
+from itertools import takewhile
 from pathlib import Path, PurePosixPath
 from posixpath import relpath
 from typing import TYPE_CHECKING, Any
@@ -248,8 +249,9 @@ def _decoded(data: bytes, chinese: bool) -> tuple[str, bool]:
 
 
 def samples(source: Source) -> list[dict[str, Any]]:
-    """The sample papers among the files (``details.candidates`` of :class:`TemplateChooseSample`), the one to propose
-    first: that Orange can build, that looks like the paper itself, that lies highest."""
+    """The sample papers among the files (``details.candidates`` of :class:`TemplateChooseSample`), first those that
+    Orange can build, that look like the paper itself, that lie highest. ``proposed``: the only one of that kind; between
+    equals (the reference styles of Elsevier, the conferences and journals of IEEE) the user has to choose."""
     found = []
     for path in source.files:
         if not path.lower().endswith(".tex"):
@@ -268,7 +270,9 @@ def samples(source: Source) -> list[dict[str, Any]]:
                 },
             )
         )  # fmt: skip
-    return [item for _, item in sorted(found, key=lambda x: x[0])]
+    found.sort(key=lambda x: x[0])
+    ranks = [rank[:-1] for rank, _ in found]
+    return [item | {"proposed": n == 0 and ranks[0] not in ranks[1:]} for n, (_, item) in enumerate(found)]
 
 
 def _choose(source: Source, wanted: str | None) -> str:
@@ -427,9 +431,11 @@ def _suggested_name(source: Source, used: list[str]) -> str:
 
 
 def _licence(text: str) -> str:
-    """What the head of the class file says of its licence."""
+    """What the head of the class file says of its licence, to the end of that paragraph."""
     lines = [line.strip("% \t*-") for line in text.splitlines()[:80] if line.lstrip().startswith("%")]
-    return next((line[:200] for line in lines if _LICENCE.search(line)), "")
+    first = next((n for n, line in enumerate(lines) if _LICENCE.search(line)), len(lines))
+    words = " ".join(" ".join(takewhile(bool, lines[first:])).split())
+    return words if len(words) <= 300 else words[:300].rpartition(" ")[0] + " …"
 
 
 # --------------------------------------------------------------------------------------------------------------- add
@@ -755,7 +761,10 @@ def _try(template: Template, report: dict[str, Any], paper: Path, into: Path) ->
         "errors": [_error(issue, built, template) for issue in issues[:5]],
     }
     # what main.tex says now: the user may have edited it since the import
-    fresh = {"class_values": values, "sample_lines": lines, "switches": templatemap.switches(main, _styles(template))}
+    fresh = {
+        "class_values": values, "sample_lines": lines, "switches": templatemap.switches(main, _styles(template)),
+        "title_suppressed": [i.code for i in result.format.issues if i.code == "title_suppressed"] if result and result.format else [],
+    }  # fmt: skip
     notes = [n for n in report.get("notes") or [] if n.get("code") not in fresh]
     report["notes"] = [{"code": code, "items": items} for code, items in fresh.items() if items] + notes
     paper_files.write_text(into, into / REPORT_FILE, json.dumps(report, ensure_ascii=False, indent=2) + "\n")

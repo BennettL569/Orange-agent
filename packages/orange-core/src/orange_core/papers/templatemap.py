@@ -201,12 +201,11 @@ def read_sample(text: str) -> Sample | None:
     if document is None or not re.search(r"\\begin\s*\{document\}", code):
         return None
     names = [name for name, _, _ in loaded]
-    style = re.search(r"\\bibliographystyle\s*\{([^{}]*)\}", code)
     lua = any(_LUALATEX.fullmatch(n) for n in names) or "\\directlua" in code
     return Sample(
         document_class=document[0],
         options=" ".join(document[1].split()),
-        bibliography=style[1].strip() if style else "",
+        bibliography=_reference_style(text, code, []) or "",
         anonymous=re.search(r"(?i)anonym", document[1]) is not None or re.search(r"(?i)\\author\s*\{\s*anonym", code) is not None,
         reason="biblatex" if "biblatex" in names else "lualatex" if lua else None,
     )
@@ -544,14 +543,9 @@ def _author_style(block: str) -> str:
         return "acm"
     if not has("author") or has("affil", "affiliation", "fnm"):
         return "none"
-    return "article" if _between(block) else "names"
-
-
-def _between(block: str) -> str | None:
-    """The command the sample puts between two authors: where a class has one of its own, ``\\and`` may mean
-    something else (in ``acl.sty`` the word “and” inside one block)."""
-    code = view(block)
-    return next((name for name in ("And", "and", "AND") if re.search(rf"\\{name}(?![A-Za-z@])", code)), None)
+    if has("And", "AND"):  # the class sets everything in one table, with an author beside the other
+        return "rows"
+    return "article" if has("and") else "names"
 
 
 def _plain_pieces(block: str) -> Iterable[str]:
@@ -650,7 +644,8 @@ def convert(
     return Mapped(
         main=main,
         front=Front.model_validate({
-            "authors": style, "author_separator": (style == "article" and _between("\n".join(f.authors))) or "and",
+            "authors": style,
+            "author_option": style == "names" and re.search(r"\\author\s*\[", code) is not None,
             "keywords": f.keywords, "short_title": f.short_title, "short_authors": f.short_authors,
             **({"abstract": f.abstract} if f.abstract is not None else {}),
         }),

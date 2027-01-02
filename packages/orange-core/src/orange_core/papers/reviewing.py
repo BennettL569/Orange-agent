@@ -36,8 +36,9 @@ them (:mod:`orange_core.papers.review_panel`: code builds the merged items from 
 A round in which a reviewer's call failed is no complete self-check: Orange adds a ``reviewer_failed``
 blocker (it keeps the paper from being submittable until a complete round, or the user accepts it) and
 the job stops with ``reviewer_failed``. The reviewers never get the authors' names, e-mail addresses,
-ORCIDs or affiliations: the lines of the visible text that carry them are replaced by
-:data:`~orange_core.papers.review.AUTHOR_BLOCK` before anything goes to a model.
+ORCIDs or affiliations: the visible text comes from a copy of the PDF that is built without them
+(:meth:`~orange_core.papers.service.PaperService.anonymous_pdf`), and a line of the paper's own text that carries
+one of them is replaced by :data:`~orange_core.papers.review.AUTHOR_BLOCK` before anything goes to a model.
 
 A stopped job (pause, cancel, budget, failure) closes an open round as ``aborted``; a resumed job
 continues after the rounds it finished (counted from the events) and does not revise again the sections
@@ -354,27 +355,17 @@ def author_tokens(toml: Any) -> list[str]:
     return out
 
 
-def printed_tokens(toml: Any) -> list[str]:
-    """:func:`author_tokens` as a PDF shows them: also the short names of the page heads, and the parts of an affiliation
-    (the line of a long one is cut at the edge of the page)."""
-    from orange_core.papers.build import short_authors
-
-    places = [part.strip() for author in toml.authors for part in re.split(r"[,;，；]", author.affiliation or "")]
-    return [
-        *author_tokens(toml), short_authors(toml.authors, toml.paper_language),
-        *(part for part in places if len(part) >= (12 if part.isascii() else 5)),
-    ]  # fmt: skip
-
-
 def _r_visible(s: ExploreServices, st: dict[str, Any]) -> dict[str, Any]:
+    """What the PDF of the last build is (pages, hash, hidden text), and its text as the reviewers get it: that of the
+    copy without the author names (:meth:`PaperService.anonymous_pdf`), where a line of the paper's own text that names
+    an author reads :data:`~orange_core.papers.review.AUTHOR_BLOCK`."""
     from orange_core.papers.visible import extract_visible_text, number_lines
 
     papers = _papers(s)
     paper = papers.get(st["paper_id"])
     visible = extract_visible_text(papers.pdf_bytes(paper.id))  # the bytes whose hash was checked
-    lines = visible.lines()
-    # the authors' personal data never goes to a model (the title block typesets it)
-    personal = rv.personal_lines([line for _p, line in lines], printed_tokens(papers.read_toml(paper.id, sync=False)))
+    lines = extract_visible_text(papers.anonymous_pdf(paper.id, engine=st["engine"], timeout_s=st["timeout_s"])).lines()
+    personal = rv.personal_lines([line for _p, line in lines], author_tokens(papers.read_toml(paper.id, sync=False)))
     lines = [(p, rv.AUTHOR_BLOCK if k in personal else line) for k, (p, line) in enumerate(lines)]
     numbered = number_lines(lines)
     return {
@@ -1263,7 +1254,7 @@ def _findings_block(inputs: dict[str, Any]) -> str:
 
 
 def _sections_list(st: dict[str, Any]) -> str:
-    sections = st.get("sections") or []
+    sections = [(n, h) for n, h in st.get("sections") or [] if not anonymity.thanks(n)]  # not in the text they read
     return "\n".join(f"- {n}: {h}" for n, h in sections) or "unknown (use null)"
 
 

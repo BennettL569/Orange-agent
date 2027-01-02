@@ -508,7 +508,9 @@ sentence of their own (`template_file_type`).
 
 **The sample** (`templatestore.samples`): each `.tex` with `\documentclass` and `\begin{document}`; with `biblatex` or a
 LuaLaTeX package it is not usable, and the reason is given. Several usable ones are a question to the user
-(`template_choose_sample`, 409, `candidates`): Orange does not guess. The class is among the files or in this
+(`template_choose_sample`, 409, `candidates`): Orange does not guess. One that is best alone by the order of `samples` is `proposed`, and the web page
+chooses it beforehand; between equals (Elsevier's three reference styles, the conferences and journals in IEEE's zip) nothing is chosen. `bibliography` is the reference style that
+the import would take, also one that only a comment of the sample names. The class is among the files or in this
 computer's TeX Live, else `template_class_missing` (a kit with only `.dtx` / `.ins` is named; an installer is never run).
 
 **The files.** Class and style files lie flat next to `main.tex`, as TeX finds them; those the sample names with a path keep it.
@@ -526,15 +528,17 @@ Everything behind it is the paper. How the class writes authors is read from the
 
 ```toml
 [front]
-authors = "llncs"        # article | names | ieee | elsarticle | cas | acm | llncs | aaai | icml | none
-author_separator = "and" # of article: \and, \And or \AND, as in the sample (in acl.sty \and is only a word)
+authors = "llncs"        # article | names | rows | ieee | elsarticle | cas | acm | llncs | aaai | icml | none
 abstract = ["\\begin{abstract}", "\\end{abstract}"]
 keywords = ["\\keywords{", "and", "}"]   # opening, separator (comma | semicolon | sep | and), closing
 short_title = "\\titlerunning{"
 short_authors = "\\authorrunning{"
 ```
 
-Only these fixed forms are accepted (`templates.Front`). `none` means that Orange cannot write the author block of this
+Only these fixed forms are accepted (`templates.Front`). `rows` is for classes whose sample has `\And` or `\AND` between two authors (ACL, ICLR, NeurIPS): these set each
+author in a column of its own, in one row that runs over itself from three authors on, so Orange writes the names in rows, then the numbered affiliations, then the addresses. In `names` and `rows`
+the rows of names are joined by `\newauthor`, which MNRAS has and Orange defines as a new line elsewhere. `author_option = true`: the sample has `\author[…]{…}`, so the short authors for
+the page head stand in the bracket (MNRAS prints the whole author block there without them). `none` means that Orange cannot write the author block of this
 class. The corresponding author is marked in `article`, `names`, `elsarticle`, `cas` and `icml`; `icml` always has one and an affiliation, because the
 style prints an error into the paper without them, and `cas` always gets a `\shorttitle`, if need be an empty one: without it the class prints "Short Title of
 the Article". `@@ORANGE_RUNNING@@` and `@@ORANGE_TITLE_OPTION@@` are two more markers, both optional. `[front]` is for LaTeX only: the Word export has its own
@@ -551,7 +555,7 @@ a reference are in the text of the PDF, the end of the main text is known, and n
 in it (words that the class or a style file prints itself do not count: AAAI's copyright notice). A command of the sample's preamble that
 the mapping does not know stays, with its text: a line whose words are in the PDF or its properties is named in the note `sample_lines`, and the template is
 `ready`, for a line such as the name of the conference belongs there. `class_values` names what the class says of itself where
-`main.tex` says nothing, when its words are in the PDF (acmart: `\acmConference (Conference'17 / July 2017 / …)`). These notes and `switches` are made at each trial from the `main.tex` of then;
+`main.tex` says nothing, when its words are in the PDF (acmart: `\acmConference (Conference'17 / July 2017 / …)`). `title_suppressed`: the page head of the trial paper, whose title is long, has a sentence of the class instead (§6a). These notes and `switches` are made at each trial from the `main.tex` of then;
 those of `OPEN_PLACES` stand in the box of every paper with the template, with the path of its `main.tex`. `Template.state`: `ready`, `failed`, or `changed` (the files are not those of the last trial). Only a `ready` template
 can be given to a paper, and a paper whose template is not has the gate `template_not_ready`. A template without
 `import.json` was made by hand and is `ready`. The trial says nothing about the venue's rules, and a template that works
@@ -1040,6 +1044,9 @@ A chart that the paper has in its own `figures/` is the user's: no `chart`.
 **The page head.** `title_suppressed`: Springer's class prints "Title Suppressed Due to Excessive Length" there when the title is too
 long. It is looked for on pages 2 and 3; a `short_title` helps.
 
+**The title block.** An overfull box of TeX in the part of `main.tex` before the first section is `too_wide` or `too_tall` of the kind `title`: a style with a title
+block of fixed height (`\titlebox` in acl.sty) prints more authors than fit there over the text. What helps is fewer lines (leave the addresses out) or a higher block in the template's `main.tex`.
+
 **Not checked**, and the page says so: overlaps, things that TeX does not report because they are centred or moved with
 `\centerline`, `\makebox` or negative space, text inside pixel pictures, pictures inside a PDF figure, tables made
 smaller with `\resizebox`.
@@ -1065,7 +1072,7 @@ row that fits:
 
 | Verdict | When | `state` |
 |---|---|---|
-| `outdated` | no facts (a failed build, one from before them), or they were counted with another template, other uncounted sections or the other choice about the author names (§6c) than now | not compared |
+| `outdated` | no facts (a failed build, one from before them), or they were counted with another template or other files of it, other uncounted sections or the other choice about the author names (§6c) than now | not compared |
 | `not_counted` | the end of the main text is not known | not compared |
 | `no_venue` / `no_limit` | neither venue nor own limit / no number anywhere (also: the profile cannot be read) | not compared |
 | `general_template` | the template is `article-en` or `article-zh-cn` | not compared |
@@ -1074,7 +1081,7 @@ row that fits:
 | `within` / `over` | the counted pages are at most / more than the limit; without `counts` only when that is so by every rule | `passed` / `failed` |
 
 Without the facts that fit (`outdated`) the view has no pages and no issues: those of another template would mislead.
-Next to the verdict it gives `venue {id, name, url}` (`url`: where the profile says the official template is),
+Next to the verdict it gives `venue {id, name, url}` (`name`: in the language of the project, not that of the client; `url`: where the profile says the official template is),
 `limit`, `own_limit`, `profile_limit`, `counts`, `counted`, `uncounted` (titles), `text_within` (over, but only by a figure or table later than the text), and
 `template`, `template_name`, `template_layer` of the paper as it is now.
 
@@ -1096,7 +1103,8 @@ not be valid); a project's `template.toml` is edited by hand, because it is shar
 the text, for a venue. So when the latest round stood for the sources before, the venue is the same, and
 the text and the figures are byte for byte those of before, `set_format` records `paper.review_accepted` with
 `cause: format_changed` for the new fingerprint: no round is paid again for a page limit. A reason the user gave
-earlier stays. A new venue, or a change made by hand in the file, makes the round outdated as before.
+earlier stays. A new venue, or a change made by hand in the file, makes the round outdated as before. So does leaving a template that is gone, changed or broken: nothing can be
+prepared with it, so there is no fingerprint to compare. The user accepts the round for the current sources (`review/accept`), which costs nothing.
 
 **A template that is gone or broken** (`papers.template_not_found`, `template_invalid`, `template_language`).
 `Template.check` decides it for the gates, the jobs and the view: `template.toml` and the main file can be used, every
@@ -1115,7 +1123,7 @@ given to the compile fixer, which can only change sections.
 say `hidden`. Without a venue, or when the profile does not say, the names are printed.
 
 **Left out** (`prepare(omit_names=…)`, `render_main`): TeX is never given a name, so no file it writes and no property of the PDF can
-hold one. `papers.tex.anonymous` ("Anonymous Authors", 匿名作者) stands in the author block of every style (§5a), without
+hold one. Nor is it allowed to write where a figure comes from (`build.NO_FIGURE_INFO`): pdfTeX and LuaTeX put the file name and the properties of each PDF figure beside it. `papers.tex.anonymous` ("Anonymous Authors", 匿名作者) stands in the author block of every style (§5a), without
 affiliation, e-mail, ORCID or `\thanks`; the page head has no short authors (the cas classes get an empty `\shortauthors{}`, else they print "First
 Author et al."). The acknowledgements are not read by TeX (`thanks`: a section or appendix whose name begins with `acknowledg`; its file is still copied to
 `build/`), unless another section reads that file; the AI-use statement stays and is searched like the text. The gate `authors` still wants the real authors, and the Word export always prints them, with the acknowledgements.
@@ -1126,7 +1134,7 @@ Author et al."). The acknowledgements are not read by TeX (`thanks`: a section o
 |---|---|---|
 | `name_in_text`, `email_in_text`, `orcid_in_text` | blocks | in a section that TeX reads, or in the title, short title, keywords or statement of `paper.toml`: `file` and `line`. Only in the PDF (an e-mail address or an ORCID): `page` |
 | `name_on_page` | blocks | in the PDF, and no place in the sources explains it: a macro, a figure, the template. `page` |
-| `name_in_metadata` | blocks | in the properties or the XMP of the PDF; with `file`: in what a figure brings into it. `_hidden` walks the finished PDF: `/Info`, every `/Metadata` (of a page, a picture), `/PieceInfo` (the private data of a drawing program), the names of layers, and what pdfTeX writes of a figure (`/PTEX.InfoDict`, `/PTEX.FileName`); also the head of a JPEG (UTF-8 or UTF-16). What only the file of a figure holds is not reported: it is not in the PDF |
+| `name_in_metadata` | blocks | in the properties or the XMP of the PDF; with `file`: in what a figure brings into it (the file in the project, `results/figures/…` or the paper's own). `_hidden` walks the finished PDF: `/Info`, every `/Metadata` (of a page, a picture), `/PieceInfo` (the private data of a drawing program) and the names of layers; also the head of a JPEG (UTF-8 or UTF-16). What only the file of a figure holds is not reported: it is not in the PDF |
 | `name_alone` | blocks | a name of two Chinese characters that stands alone (`方程 (3)`, `高峰和低谷`): a name or a word, the user says it once. One place for the whole text, and one for what only the PDF has; `count` |
 | `name_maybe` | hint | such a name inside other words (高峰流量), or a name of one Latin word; `count` as above |
 | `thanks_printed` | hint | acknowledgements that are printed all the same: a heading in another section, or a file that another section reads |
@@ -1138,7 +1146,7 @@ no part of the name. `Ada Lovelace <ada@x.org> (Example University)` in `name` i
 University" and "李雷，某某大学" each part that may be a whole name is searched for (`whole_names`). The sources come first, because they give a line; the PDF is the net below. A name in the PDF is explained when the letters next to it
 are those next to one in the sources. **The reference list is not searched** (`_reference_list`: from its heading, or from the top of its first page
 when no heading is known, to the appendix): citing your own work is allowed, and in "F. Li, Y. Wu" nobody is called Y. Li. So a figure that TeX puts
-between the references is not searched either. Not found, and said on the page: names in that list, a
+between the references is not searched either. Not found, and said on the page: names in that list, the authors' affiliations, a
 family name alone or without its particle (Jan Berg for Jan van der Berg), another spelling (李伟 as Wei Li), names in pixel pictures, "our earlier work [3]".
 
 **What is recorded** (`LayoutFacts`): `names` (`print` / `omit`), `names_in_pdf` and at most 50 `places` (`NAME_PLACES_KEPT`, those that
@@ -1154,8 +1162,10 @@ not, but a word that was accepted (`name_alone`) is, wherever it stands. Blockin
 acceptance one of what the client showed.
 
 **The view** (`author_names` of the paper and of `format`): `setting`, `venue`, `blind`, `case`, `accepted`, `outdated` (the last PDF has the
-other choice), `acknowledgements_left_out`; for `hidden`, `switches` and `main`: the lines of the template that decide, and its
-file on this computer. Orange never changes them. `format.places` adds `blocking`, `accepted` and the `name` of the author, read from `paper.toml`. `orange paper export-word`
+other choice, or was built with other files of the template; `hidden` is then not said, for it was true of that PDF), `acknowledgements_left_out`; for `hidden`, `switches` and `main`: the lines of the template that decide, and its
+file on this computer. Orange never changes them. `format.places` adds `blocking`, `accepted`, the `name` of the author, read from `paper.toml`, and `words`, the
+place with a few words around it: read again from the section for each view (`words_at`), so that two places in one line can be told apart, and never recorded. A place only in the PDF has none.
+A `name_maybe` counts as accepted when the same name alone is. `orange paper export-word`
 and the box Word say that the Word file prints the names when the PDF does not.
 
 ## 7. AI-use ledger, disclosure, figures
@@ -2222,7 +2232,7 @@ orange_core.papers
   .review_schemas   MethodsReviewDraft / CitationReviewDraft / SectionRevision (structured outputs),
                     ReviewItem, ReviewRound (review.json), ReviewParams / ReviewResult
   .review           QuoteIndex, resolve_ref, settle_items / settle_checklist / settle_responses,
-                    check_items (Orange's own findings), personal_lines (the authors' data, never sent),
+                    check_items (Orange's own findings), personal_lines (lines that name an author),
                     md_text, review.md / response.md, round files
   .reviewing        review_pipeline (JobKind.REVIEW), settle_round, reviewer_vars, report_stopped_review_job
   .review_panel     settle each panel reviewer's items on their own, the area chair's merge (no model calls)
@@ -2284,10 +2294,13 @@ One round:
    writing, while the review itself still runs. A failed build ends the job (`build_failed`, `no_tex`).
 2. **visible text** (§2) of `build/main.pdf` (served only when its SHA-256 is the last successful
    build's); the reviewers see nothing else of the PDF. **The authors' personal data never goes to a
-   model**: every line that carries a `paper.toml` author's name, e-mail address, ORCID or affiliation
+   model.** When the names are printed, the lines come from a copy of the same build without them (`PaperService.anonymous_pdf`: `omit_names` of §6c, in a
+   temporary folder under the cache): each class arranges the author block in its own way, and a name that TeX was never given needs no search. Pages, fingerprint and the
+   report on hidden text are those of the real PDF. The price: one more run of TeX in each round (seconds, no model), the reviewers do not see the acknowledgements, and a page number may differ by the
+   lines of the title block. When the copy cannot be built, the round ends before any reviewer is asked (`papers.anonymous_copy_failed`).
+   The search is the second line, for a name in the text itself: every line that carries a `paper.toml` author's name, e-mail address, ORCID or affiliation
    (`review.personal_lines`: case, accents, white space, ligatures do not matter; also across a line break or an
-   end-of-line hyphenation, and with the mark of an affiliation set against it, as official classes do: `Ada Lovelace1,∗`; `printed_tokens` adds the short
-   names of the page heads and the parts of a long affiliation) becomes `[author block removed]` — in the prompts and in `visible-text.txt`
+   end-of-line hyphenation) becomes `[author block removed]` — in the prompts and in `visible-text.txt`
    (`stats.redacted_lines` counts them). Every other prompt block built from the paper's sources is
    redacted the same way (`review.redact_personal`, in the steps `_r_reviewer_vars` and `_r_revise_vars`,
    which read the tokens from `paper.toml`): the citing sentences, the claims, the ledger's names and

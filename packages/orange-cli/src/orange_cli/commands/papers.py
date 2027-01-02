@@ -31,6 +31,7 @@ paper_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
 
 #: Han characters of a title (local on purpose: importing orange_core.papers would slow every command).
 _HAN_RE = re.compile("[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003ffff]")
+_TEMPLATE_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
 
 
 def warning_message(warning: dict[str, Any]) -> str:
@@ -235,6 +236,14 @@ def _accept_hints(state: CliState, pid: str, failing: list[dict[str, Any]]) -> N
             state.text(msg("cli.paper.accept_format.hint", id=pid, gate=gate["gate"]), style="dim")
 
 
+def template_id(state: CliState, value: str) -> str:
+    """The id of a template given by its name, as it was added: the id of one with a Chinese name says nothing."""
+    if _TEMPLATE_ID_RE.fullmatch(value):
+        return value
+    named = [x["id"] for x in state.ws_call(state.client().paper_templates) if x.get("name") == value]
+    return named[0] if len(named) == 1 else value
+
+
 @paper_app.command("new", cls=LocalizedCommand)
 @cli_command
 def paper_new(
@@ -257,7 +266,7 @@ def paper_new(
         "type": kind.value,
         "paper_language": lang,
         "venue": venue,
-        "template": template,
+        "template": template_id(state, template) if template else None,
         "points": [normalize_id(p, "P") for p in point or []],
         "experiments": [normalize_id(e, "E") for e in experiment or []],
         "runs": [normalize_id(r, "R") for r in run or []],
@@ -624,7 +633,8 @@ def _place_text(place: dict[str, Any]) -> str:
             "name": render.s(place.get("name") or "?"), "figure": "yes" if place.get("file") else "none"}  # fmt: skip
     text = msg(f"papers.names.place.{place.get('code')}", count=int(place.get("count") or 1), **args)
     text = msg("papers.names.accepted", text=text) if place.get("accepted") else text
-    return text + (f" ({where})" if (where := _where(place)) else "")
+    words = " " + msg("papers.names.words", words=render.s(place["words"])) if place.get("words") else ""
+    return text + words + (f" ({where})" if (where := _where(place)) else "")
 
 
 def _print_format(state: CliState, view: Any) -> None:
@@ -735,7 +745,7 @@ def paper_format(
     if counts is not None:
         changes["page_limit_counts"] = counts.value
     if template is not None:
-        changes["template"] = given(template)
+        changes["template"] = template_id(state, value) if (value := given(template)) else None
     if short_title is not None:
         changes["short_title"] = given(short_title)
     if names is not None:

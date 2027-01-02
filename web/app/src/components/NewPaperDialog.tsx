@@ -23,7 +23,7 @@ function defaultLanguage(value: string | undefined): 'en' | 'zh-CN' {
  * "Start a paper" from research points (`POST …/papers`, `orange paper new`), then — unless unticked —
  * the writing job (`POST …/papers/{pid}/write`): the outline comes first and waits for the user's
  * confirmation. Authors are people only (the server refuses Orange or a model as an author); their
- * names stay in `paper.toml` on this computer and are printed only in the PDF.
+ * names stay in `paper.toml` on this computer and are printed only in the PDF and the Word file.
  */
 export function NewPaperDialog({
   ws,

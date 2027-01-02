@@ -73,7 +73,7 @@ export function PaperFormat({ ws, paper, canChange }: { ws: string; paper: Paper
           {format?.verdict === 'no_venue' && open('change', t('web.paper.format.choose_venue'))}
           {format?.verdict === 'no_limit' && open('change', t('web.paper.format.set_limit'))}
           {open('change', t('web.paper.format.change'))}
-          {format?.venue && ['general_template', 'template_missing'].includes(format.verdict) && open('add', t('web.paper.format.add_template', { venue }))}
+          {['general_template', 'template_missing'].includes(format?.verdict ?? '') && open('add', t('web.paper.format.add_template', { venue: venue || 'none' }))}
           {format?.verdict === 'counts_unknown' && format.venue && (
             <Link to={`/w/${encodeURIComponent(ws)}/venues/${format.venue.id}`}>{t('web.paper.format.say_in_profile')}</Link>
           )}

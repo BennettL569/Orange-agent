@@ -462,10 +462,11 @@ def test_the_pages_and_the_limit_in_words(server: FakeServer, lang: str) -> None
 NAMES = {"setting": "auto", "venue": "ICLR", "blind": True, "case": "omitted_venue", "accepted": False, "outdated": False,
          "acknowledgements_left_out": True}  # fmt: skip
 PLACES = [
-    {"code": "name_in_text", "file": "papers/W0001/sections/a.tex", "line": 4, "name": "Ada Lovelace", "blocking": True, "accepted": False, "hash": "1"},
+    {"code": "name_in_text", "file": "papers/W0001/sections/a.tex", "line": 4, "name": "Ada Lovelace", "blocking": True, "accepted": False, "hash": "1",
+     "words": "…as Ada Lovelace said…"},
     {"code": "email_in_text", "page": 2, "name": "Ada Lovelace", "blocking": True, "accepted": True, "hash": "2"},
     {"code": "name_in_metadata", "name": "Ada Lovelace", "blocking": True, "accepted": False, "hash": "3"},
-    {"code": "name_in_metadata", "file": "papers/W0001/figures/a.pdf", "name": "Ada Lovelace", "blocking": True, "accepted": False, "hash": "4"},
+    {"code": "name_in_metadata", "file": "results/figures/a.pdf", "name": "Ada Lovelace", "blocking": True, "accepted": False, "hash": "4"},
     {"code": "name_maybe", "file": "papers/W0001/sections/b.tex", "line": 9, "name": "高峰", "count": 1, "blocking": False, "accepted": False, "hash": "5"},
     {"code": "name_alone", "file": "papers/W0001/sections/b.tex", "line": 2, "name": "高峰", "count": 62, "blocking": True, "accepted": True, "hash": "7"},
     {"code": "name_on_page", "page": 5, "name": "Ada Lovelace", "blocking": True, "accepted": True, "hash": "8"},
@@ -496,10 +497,10 @@ def test_author_names_and_where_the_paper_shows_them(server: FakeServer, lang: s
     assert "orange paper accept-format W0001 --gate not_anonymous" in text and "--gate names_printed" in text
     text = output({}, places=PLACES, more_places=2)
     for line in (
-        "An author’s name is in the text: Ada Lovelace (papers/W0001/sections/a.tex:4)" if en else "正文里出现了作者姓名：Ada Lovelace (papers/W0001/sections/a.tex:4)",
+        "An author’s name is in the text: Ada Lovelace “…as Ada Lovelace said…” (papers/W0001/sections/a.tex:4)" if en else "正文里出现了作者姓名：Ada Lovelace “…as Ada Lovelace said…” (papers/W0001/sections/a.tex:4)",
         "An author’s e-mail address is on page 2 of the PDF: that of Ada Lovelace (accepted)" if en else "PDF 第 2 页出现了作者的邮箱（Ada Lovelace）（已接受）",
         "in the properties of the PDF" if en else "PDF 的属性里有作者姓名",
-        "in the file name or the properties of this figure: Ada Lovelace (papers/W0001/figures/a.pdf)" if en else "这个图片的文件名或属性里有作者姓名：Ada Lovelace",
+        "in the properties of this figure: Ada Lovelace (results/figures/a.pdf)" if en else "这个图片文件的属性里有作者姓名：Ada Lovelace (results/figures/a.pdf)",
         "“高峰” here may be" if en else "这里的“高峰”可能是作者姓名，也可能是普通词语 (",
         "“高峰” stands alone here (the first of 62 places): an author’s name" if en else "这里单独出现了“高峰”（共 62 处，这是第一处）：是作者姓名",
         "on page 5 of the PDF: Ada Lovelace. Orange did not find" if en else "PDF 第 5 页里有作者姓名：Ada Lovelace。正文里没有找到",
@@ -711,8 +712,8 @@ def test_the_gates_of_the_format_and_what_was_not_compared(server: FakeServer, l
     text = run_cli(["paper", "mark", "W0001", "submittable", "--lang", lang], env={"COLUMNS": "300"}).output
     en = lang == "en"
     for line in (
-        "the main text ends on page 12, ICLR allows 9" if en else "正文结束在第 12 页，ICLR 最多 9 页",
-        "the main text and the references end on page 12, your limit is 9" if en else "正文和参考文献结束在第 12 页，你设定的上限是 9 页",
+        "the main text (with figures and tables) has 12 pages, ICLR allows 9" if en else "正文（含图表）共 12 页，ICLR 最多 9 页",
+        "the main text (with figures and tables) and the references have 12 pages, your limit is 9" if en else "正文（含图表）和参考文献共 12 页，你设定的上限是 9 页",
         "the last build is from before the format check" if en else "上次编译时还没有检查版式",
         "the last PDF could not be searched for the author names" if en else "未能在上次的 PDF 中查找作者姓名",
         "the template iclr-2027 is not on this computer" if en else "本机没有模板 iclr-2027",

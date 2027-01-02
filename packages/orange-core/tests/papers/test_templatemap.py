@@ -81,11 +81,11 @@ def test_authors_of_an_unknown_kind_are_not_guessed(block: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("between", "kept"), [("\\and", "and"), ("\\And", "And"), ("\\AND", "AND"), ("\\AND John Smith \\And", "And")]
+    ("between", "style"), [("\\and", "article"), ("\\And", "rows"), ("\\AND", "rows"), ("\\AND John Smith \\And", "rows"), (",", "names")]
 )
-def test_the_sample_s_own_command_between_two_authors_is_kept(between: str, kept: str) -> None:
+def test_what_stands_between_two_authors_says_how_the_class_sets_them(between: str, style: str) -> None:
     m = mapped(sample(f"\\title{{A}}\n\\author{{Janet Roebling {between} John Doe}}\n\\maketitle"))
-    assert (m.front.authors, m.front.author_separator) == ("article", kept)
+    assert m.front.authors == style
 
 
 def test_words_that_the_class_prints_itself_are_not_made_up() -> None:

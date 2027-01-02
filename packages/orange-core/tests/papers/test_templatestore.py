@@ -180,12 +180,30 @@ def test_several_samples_are_asked_about_and_found_by_their_name() -> None:
     candidates = asked.value.details["candidates"]
     assert [c["file"] for c in candidates] == ["sample.tex", "b/sample.tex", "a/supplement.tex", "lua.tex"]  # the best one first
     assert [(c["usable"], c["reason"]) for c in candidates][-1] == (False, "lualatex")
+    assert [c["proposed"] for c in candidates] == [True, False, False, False]
     assert templatestore.add(source(files), sample="supplement.tex").report["sample"] == "a/supplement.tex"
     with pytest.raises(TemplateSampleUnusable) as unusable:
         templatestore.add(source(files), sample="lua.tex", name="Lua")
     assert (unusable.value.details["file"], unusable.value.details["reason"]) == ("lua.tex", "lualatex")
     with pytest.raises(TemplateNoSample):
         templatestore.add(source({"conf.cls": CLASS, "readme.tex": "\\section{x}"}))
+
+
+def test_samples_of_one_kind_are_told_apart_by_their_reference_style_and_none_is_proposed() -> None:
+    num = SAMPLE.replace("\\bibliographystyle{plain}\n", "%% \\bibliographystyle{conf-num}\n")
+    files = {"conf.cls": CLASS, "harv.tex": SAMPLE.replace("{plain}", "{conf-harv}"), "num.tex": num, "about/sample.tex": SAMPLE}
+    found = templatestore.samples(source(files))
+    assert [(s["file"], s["bibliography"], s["proposed"]) for s in found] == [
+        ("harv.tex", "conf-harv", False), ("num.tex", "conf-num", False), ("about/sample.tex", "plain", False),
+    ]  # fmt: skip
+
+
+def test_the_licence_is_told_to_the_end_of_its_paragraph() -> None:
+    head = "%%\n%% conf.cls\n%%\n%% Copyright (c) 2026 by the first author,\n%%   the second author and others\n%%\n%% Other words.\n"
+    assert templatestore.add(source({**KIT, "conf.cls": head + CLASS})).report["licence"] == "Copyright (c) 2026 by the first author, the second author and others"
+    long = "% Copyright (c) 2026 " + "\n% ".join(["by many authors"] * 40) + "\n"
+    kept = templatestore.add(source({**KIT, "conf.cls": long + CLASS}), name="Long").report["licence"]
+    assert len(kept) < 310 and kept.endswith(" …")
 
 
 # --- adding, replacing, deleting ---------------------------------------------------------------------
@@ -437,10 +455,15 @@ def test_the_author_block_as_cas_icml_and_acl_want_it() -> None:
     alone = _authors_tex([kurt], "en", "icml")
     assert "\\icmlauthor{Kurt Goedel}{place1}" in alone and "\\icmlaffiliation{place1}{}" in alone and "\\icmlcorrespondingauthor{Kurt Goedel}{}" in alone
     assert "\\icmlcorrespondingauthor{Ada Lovelace}{ada@place.example}" in _authors_tex([kurt, ada], "en", "icml")
-    assert " \\And " in _authors_tex([ada, alan], "en", "article", "And") and "\\and" not in _authors_tex([ada, alan], "en", "article", "AND")
+    # a table breaks no line: its rows are short, and a number is needed only for a second place
+    rows = _authors_tex([ada, *[alan] * 5], "en", "rows").splitlines()[1].removeprefix("\\author{").split("\\\\ ")
+    assert rows[0].startswith("{\\bfseries Ada Lovelace$^{1}$") and "\\newauthor {\\bfseries " in rows[0]
+    assert rows[-1] == "{\\small \\texttt{ada@place.example}}}" and max(map(len, rows[1:])) < 99
+    assert "\n\\author[{A. Lovelace and A. Turing}]{Ada Lovelace$^{1}$, Alan" in _authors_tex([ada, alan], "en", "names", option=True)
+    assert "$" not in _authors_tex([ada, ada], "en", "rows") and "@" not in _authors_tex([ada], "en", "names")
 
 
-@pytest.mark.parametrize("style", ["article", "names", "ieee", "elsarticle", "cas", "acm", "llncs", "aaai", "icml"])
+@pytest.mark.parametrize("style", ["article", "names", "rows", "ieee", "elsarticle", "cas", "acm", "llncs", "aaai", "icml"])
 def test_no_author_style_is_given_a_name_that_is_left_out(style: str) -> None:
     from orange_core.papers.build import _anonymous, _authors_tex, _running_tex
     from orange_core.papers.model import FormatSettings, PaperToml

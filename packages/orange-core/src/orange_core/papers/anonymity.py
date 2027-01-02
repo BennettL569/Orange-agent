@@ -32,6 +32,7 @@ from collections.abc import Container, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import takewhile
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
@@ -44,7 +45,7 @@ from orange_core.papers.texscan import code_view, control_words, printed_text, r
 if TYPE_CHECKING:
     from orange_core.papers.build import Prepared
 
-__all__ = ["BLOCKING", "Names", "Person", "SourceText", "check", "thanks", "whole_names"]
+__all__ = ["BLOCKING", "Names", "Person", "SourceText", "check", "thanks", "whole_names", "words_at"]
 
 #: Places that keep a paper from being ready to submit, in the order in which they are shown; the others are hints.
 BLOCKING = ("name_in_text", "email_in_text", "orcid_in_text", "name_on_page", "name_in_metadata", "name_alone")
@@ -89,24 +90,27 @@ class _Text:
 
     def __init__(self, lines: Iterable[tuple[int, str | None]]) -> None:
         parts: list[str] = []
+        shown: list[str] = []  # the same letters as they are written
         self._starts: list[int] = []
         self._numbers: list[int] = []
         size = 0
         for number, line in lines:
-            words = " ".join(_fold(line or "").split())
+            words, written = " ".join(_fold(line or "").split()), " ".join((line or "").split())
             if line is not None and not words:
                 continue
             if parts and words[:1].isalpha() and parts[-1].endswith("-"):
-                parts[-1] = parts[-1][:-1]
+                parts[-1], shown[-1] = parts[-1][:-1], shown[-1][:-1]
                 size -= 1
             elif parts:
                 parts.append("\n")
+                shown.append(" ")
                 size += 1
             self._starts.append(size)
             self._numbers.append(number)
             parts.append(words)
+            shown.append(written if len(written) == len(words) else words)
             size += len(words)
-        self.text = "".join(parts)
+        self.text, self.shown = "".join(parts), "".join(shown)
 
     def number(self, at: int) -> int:
         return self._numbers[max(0, bisect_right(self._starts, at) - 1)]
@@ -119,6 +123,14 @@ class _Text:
         """The whole sentence around a place, at most ``reach`` characters of it on each side."""
         first, last = self._ends[bisect_right(self._ends, start) - 1], next(e for e in self._ends if e >= end)
         return self.text[max(first, start - reach) : min(last, end + reach)]
+
+    def words(self, start: int, end: int) -> str:
+        """A place with a few words around it, as they are written."""
+        first, last = max(0, start - 30), min(len(self.shown), end + 30)
+        before, after = self.shown[first:start], self.shown[end:last]
+        before = "…" + before.partition(" ")[2] if first and " " in before else before
+        after = after.rpartition(" ")[0] + "…" if last < len(self.shown) and " " in after else after
+        return " ".join(f"{before}{self.shown[start:end]}{after}".split())
 
     def beside(self, start: int, end: int) -> tuple[str, str]:
         """Up to eight letters on each side: whether two texts hold the same words there (the number that a ``\\ref``
@@ -320,11 +332,12 @@ class _Places:
         self.found: dict[str, NamePlace] = {}
         self.count: Counter[str] = Counter()
 
-    def add(self, code: str, *what: str | None, **at: Any) -> None:
-        """``what``: the words that make it this place, which go into the hash only."""
+    def add(self, code: str, *what: str | None, **at: Any) -> str:
+        """``what``: the words that make it this place, which go into the hash only. → the hash"""
         digest = hashlib.sha256("\0".join((code, *("".join((w or "pdf").split()) for w in what))).encode()).hexdigest()
         self.count[digest] += 1
         self.found.setdefault(digest, NamePlace(code=code, hash=digest, **at))
+        return digest
 
     def sorted(self) -> list[NamePlace]:
         """Those that block first; one that stands for all places of a word says how many there are."""
@@ -338,14 +351,13 @@ class _Places:
     def hits(self, text: str) -> list[Hit]:
         return [hit for person in self.people for hit in person.hits(text)]
 
-    def hit(self, hit: Hit, sentence: str, file: str | None = None, **at: Any) -> None:
-        """An author who is named in the sources (``file``) or only in the PDF."""
+    def hit(self, hit: Hit, sentence: str, file: str | None = None, **at: Any) -> str:
+        """An author who is named in the sources (``file``) or only in the PDF. → the hash of the place"""
         name = self.people[hit.author - 1].name
         if hit.word:
-            self.add("name_alone" if hit.sure else "name_maybe", "text" if file else None, name, file=file, author=hit.author, **at)
-        else:
-            code = "name_on_page" if hit.kind == "name" and not file else f"{hit.kind}_in_text"
-            self.add(code, file, name, sentence, file=file, author=hit.author, **at)
+            return self.add("name_alone" if hit.sure else "name_maybe", "text" if file else None, name, file=file, author=hit.author, **at)
+        code = "name_on_page" if hit.kind == "name" and not file else f"{hit.kind}_in_text"
+        return self.add(code, file, name, sentence, file=file, author=hit.author, **at)
 
     def link(self, url: str, file: str | None = None, *, known: Sequence[Hit] = (), **at: Any) -> None:
         """``known``: what the line of the link shows already."""
@@ -457,6 +469,15 @@ def check(prepared: Prepared, pdf: bytes, pages_of_references: Container[int]) -
     return shown, places.sorted()
 
 
+def words_at(authors: Sequence[PaperAuthor], file: str, source: str) -> dict[str, str]:
+    """The words around each place where this section names an author, by the hash of the place: two in one line are told
+    apart by them. They are read again whenever they are shown, and never recorded."""
+    places, text, found = _Places([Person(n, author) for n, author in enumerate(authors, 1)]), SourceText(source), {}
+    for hit in places.hits(text.text):
+        found.setdefault(places.hit(hit, text.sentence(hit.start, hit.end), file), text.words(hit.start, hit.end))
+    return found
+
+
 def _ends_alike(a: str, b: str) -> bool:
     size = min(len(a), len(b))
     return size > 2 and a[-size:] == b[-size:]
@@ -532,8 +553,9 @@ def _links(pdf: bytes) -> Iterator[tuple[int, str]]:
 
 
 #: What a PDF says beside its pages: of itself, its pages and its pictures (``/Metadata``), of the program that drew a
-#: figure (``/PieceInfo``, Illustrator), of a figure that pdfTeX took in.
-_BESIDE_THE_PAGES = frozenset({"/Info", "/Metadata", "/PieceInfo", "/PTEX.InfoDict", "/PTEX.FileName"})
+#: figure (``/PieceInfo``, Illustrator). (Of a figure that pdfTeX took in it would say more, but for
+#: :data:`~orange_core.papers.build.NO_FIGURE_INFO`.)
+_BESIDE_THE_PAGES = frozenset({"/Info", "/Metadata", "/PieceInfo"})
 _MAX_HIDDEN = 1_000_000
 
 
@@ -571,6 +593,14 @@ def _hidden(data: bytes) -> Iterator[str]:
             yield value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value)
 
 
+def _figure_file(prepared: Prepared, written: str) -> str:
+    """The file of a figure in the project: the paper's own ``figures/`` or ``results/figures/``."""
+    project = prepared.paper_dir.resolve().parents[len(PurePosixPath(prepared.rel_dir).parts) - 1]
+    with contextlib.suppress(KeyError, ValueError):
+        return prepared.sanitize.graphics[written].relative_to(project).as_posix()
+    return f"{prepared.rel_dir}/{written}"
+
+
 def _properties(prepared: Prepared, pdf: bytes) -> Iterator[tuple[str | None, str]]:
     """``(figure, text)`` of what the PDF and the figures in it say about themselves: what TeX took over of a figure, not
     what only its file holds. Every engine keeps the head of a JPEG picture (camera, author, comment; Windows writes them
@@ -581,13 +611,12 @@ def _properties(prepared: Prepared, pdf: bytes) -> Iterator[tuple[str | None, st
             with contextlib.suppress(Exception):  # then the place names the PDF, not the figure
                 own[written] = set(_hidden(data))
     for value in dict.fromkeys(_hidden(pdf)):
-        figure = next((w for w, texts in own.items() if value in texts or value.endswith("/" + w)), None)
+        figure = next((w for w, texts in own.items() if value in texts), None)
         raw = value.encode("utf-8", "replace")
         figure = figure or next((w for w, data in prepared.figure_data.items() if len(raw) > 99 and raw in data), None)  # the XMP of a PNG
-        text = re.sub(r"[\W_]+", " ", value) if value.startswith("./") else re.sub(r"<[^>]*>", " ", value)  # a file name
-        yield f"{prepared.rel_dir}/{figure}" if figure else None, text
+        yield _figure_file(prepared, figure) if figure else None, re.sub(r"<[^>]*>", " ", value)
     for written, data in prepared.figure_data.items():
         if written.lower().endswith((".jpg", ".jpeg")):
             head = data[: max(0, data.find(b"\xff\xda"))]  # the picture itself begins there
             for text in (head.decode("utf-8", "ignore"), head.decode("utf-16-le", "ignore"), head[1:].decode("utf-16-le", "ignore")):
-                yield f"{prepared.rel_dir}/{written}", re.sub(r"[^\w.,@ -]+", " ", text)
+                yield _figure_file(prepared, written), re.sub(r"[^\w.,@ -]+", " ", text)

@@ -233,7 +233,7 @@ describe('paper page: sections, build, checks', () => {
     expect(within(box).getByText('The text ends on page 7 and fills about 40 % of it.')).toBeTruthy();
     expect(within(box).getByText(/With the references it is 8 pages, the whole PDF has 9\./)).toBeTruthy();
     const found = within(box).getByRole('list', { name: 'What to look at' });
-    expect(within(found).getByText(/Table 2 “Error of all variants” sticks out 14\.1 mm past the text width/).textContent).toContain('sections/experiments.tex:21');
+    expect(within(found).getByText(/Table 2 “Error of all variants” sticks out 14\.1 mm past its column or the page/).textContent).toContain('sections/experiments.tex:21');
     expect(within(found).getByText(/The paragraph “The operator is trained on the mesh of …” sticks out 3\.2 mm/)).toBeTruthy();
     expect(within(box).getByText(/^Not checked: overlaps/)).toBeTruthy();
     expect(within(box).queryByText(/^TeX reports nothing/)).toBeNull();
@@ -283,10 +283,10 @@ describe('paper page: sections, build, checks', () => {
     const found = within(box).getByRole('list', { name: 'What to look at' });
     expect(within(found).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
       `Table 1: text inside is 2 mm wider than its cell or box${file}:4`,
-      'Something on page 3 is 9 mm taller than the page allows',
+      'Something on page 3 is 9 mm taller than the space there is for it',
       'The PDF uses Type 3 fonts, which some publishers refuse. Export figures with TrueType fonts (matplotlib: pdf.fonttype = 42).',
       'A picture on page 2 (figures/a.png, figures/b.png) has 90 dpi when printed; publishers usually ask for 300',
-      'Reference [smith2020] sticks out 4 mm past the text widthOpen the reference library',
+      'Reference [smith2020] sticks out 4 mm past its column or the pageOpen the reference library',
     ]);
     expect(within(found).getByRole('link', { name: 'Open the reference library' }).getAttribute('href')).toBe(wsPath('/references'));
     expect(within(box).queryByText(/3 more are not listed/)).toBeNull();
@@ -476,7 +476,7 @@ describe('paper page: sections, build, checks', () => {
     await screen.findByText('Saved. Build again to check the format.');
     expect(requestsTo(backend, 'PUT', /format$/)[0]?.body).toEqual({ names: 'omit', toml_sha256: 'c'.repeat(64) });
     await waitFor(() => expect(box.textContent).toContain('Author names: left out (your setting)'));
-    expect(box.textContent).toContain('The last PDF was built with another choice: build again.');
+    expect(box.textContent).toContain('The last PDF is older than this setting or the template: build again.');
     expect(box.textContent).toContain('The acknowledgements are left out while the names are.');
     expect(within(screen.getByRole('region', { name: 'Word export' })).getByText(/^The Word file prints the author names\./)).toBeTruthy();
   });
@@ -510,7 +510,7 @@ describe('paper page: sections, build, checks', () => {
     paper.detail.format = {
       ...paper.detail.format!,
       places: [
-        ...Array.from({ length: 5 }, (_, n) => ({ code: 'name_in_text', name: 'Ada Lovelace', ...at(n + 1), hash: `h${n}` })),
+        ...Array.from({ length: 5 }, (_, n) => ({ code: 'name_in_text', name: 'Ada Lovelace', ...at(1), words: `…${n}. as Ada Lovelace said…`, hash: `h${n}` })),
         { code: 'name_alone', name: '高峰', count: 62, ...at(7), hash: 'w' },
         { code: 'name_maybe', file: 'papers/W0001/sections/method.tex', line: 9, name: '高峰', count: 1, blocking: false, accepted: false, hash: 'm' },
         { code: 'link_may_identify', page: 2, host: 'github.com', blocking: false, accepted: false, hash: 'l' },
@@ -534,7 +534,9 @@ describe('paper page: sections, build, checks', () => {
     await user.click(within(row).getByRole('button', { name: 'Accept…' })); // one button: the pages cannot be accepted
     const dialog = await screen.findByRole('dialog', { name: 'Places that may show who you are' });
     expect(within(dialog).getByText(/^You accept these 6 places\. When/)).toBeTruthy();
-    expect(within(dialog).getAllByRole('listitem')).toHaveLength(6);
+    const lines = within(dialog).getAllByRole('listitem').map((x) => x.textContent);
+    expect(new Set(lines).size).toBe(6); // five in one line of the source are told apart
+    expect(lines[1]).toBe('An author’s name is in the text: Ada Lovelace“…1. as Ada Lovelace said…”papers/W0001/sections/method.tex:1');
     const accept = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Accept with this reason' });
     expect(accept.disabled).toBe(true);
     await user.type(within(dialog).getByLabelText('Your reason (kept with the paper)'), 'a historical person');
@@ -542,7 +544,7 @@ describe('paper page: sections, build, checks', () => {
     await screen.findByText('Accepted. Your reason is kept with the paper.');
     expect(requestsTo(backend, 'POST', /\/format\/accept$/)[0]?.body).toEqual({ gate: 'not_anonymous', reason: 'a historical person', revision: paper.detail.revision - 1 });
     await waitFor(() => expect(row.textContent).not.toContain('may show who you are'));
-    expect(row.textContent).toContain('the main text ends on page 11, ICLR allows 9');
+    expect(row.textContent).toContain('the main text (with figures and tables) has 11 pages, ICLR allows 9');
     await waitFor(() => expect(list.textContent).toContain('An author’s name is in the text: Ada Lovelace (accepted)'));
     expect((await screen.findByTestId('paper-timeline')).textContent).toContain('Accepted: 6 places that may show who the authors are');
   });
@@ -834,7 +836,7 @@ describe('paper page: references, AI use, self-check, checklist, timeline', () =
     paper.gates = [{ gate: 'pages_over_limit', count: 11, limit: 9, counts: 'main_text', own: false, items: ['ICLR'] }];
     const { queryClient } = renderApp(wsPath('/papers/W0001'), { backend });
     const row = await screen.findByTestId('gate-format');
-    await waitFor(() => expect(row.textContent).toBe('✗Format of the venue — not passedthe main text ends on page 11, ICLR allows 9'));
+    await waitFor(() => expect(row.textContent).toBe('✗Format of the venue — not passedthe main text (with figures and tables) has 11 pages, ICLR allows 9'));
     expect(screen.queryByTestId('mark-not-compared')).toBeTruthy();
     paper.gates = [{ gate: 'template_language', items: ['my-conf'], detail: 'zh-CN' }];
     await queryClient.invalidateQueries();

@@ -17,13 +17,12 @@ A template is a folder with ``template.toml`` and a ``main.tex`` containing Oran
 
     [front]                               # how the class writes the title block; without it as \\author{…},
                                           # the abstract environment and a line of keywords
-    authors = "ieee"                      # article | names | ieee | elsarticle | cas | acm | llncs | aaai | icml | none
-    author_separator = "and"              # of the style article: \\and, \\And or \\AND between two authors
+    authors = "ieee"                      # article | names | rows | ieee | elsarticle | cas | acm | llncs | aaai | icml | none
     abstract = ["\\\\begin{abstract}", "\\\\end{abstract}"]
     keywords = ["\\\\begin{IEEEkeywords}", "comma", "\\\\end{IEEEkeywords}"]   # comma | semicolon | sep | and; without
                                           # the marker @@ORANGE_KEYWORDS@@ they end the abstract
     short_title = "\\\\titlerunning{"      # written by @@ORANGE_RUNNING@@
-    short_authors = "\\\\authorrunning{"
+    short_authors = "\\\\authorrunning{"    # author_option = true (names): they stand in \\\\author[…]{…}
 
     [bibliography]                        # preferred bibliography setup
     backend = "bibtex"                    # bibtex | biber
@@ -189,15 +188,15 @@ class Front(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    authors: Literal["article", "names", "ieee", "elsarticle", "cas", "acm", "llncs", "aaai", "icml", "none"] = "article"
+    authors: Literal["article", "rows", "names", "ieee", "elsarticle", "cas", "acm", "llncs", "aaai", "icml", "none"] = "article"
     """``none``: Orange cannot write the author block of this class."""
-    author_separator: Literal["and", "And", "AND"] = "and"
-    """What the style ``article`` writes between two authors."""
     abstract: list[str] = Field(default=["\\begin{abstract}", "\\end{abstract}"], min_length=2, max_length=2)
     keywords: list[str] | None = Field(default=None, min_length=3, max_length=3)
     """Opening, separator, closing."""
     short_title: str | None = None
     short_authors: str | None = None
+    author_option: bool = False
+    """Of ``names``: the page head prints the option of ``\\author[…]{…}``, and without one the whole author block (MNRAS)."""
 
     @field_validator("abstract", "keywords")
     @classmethod

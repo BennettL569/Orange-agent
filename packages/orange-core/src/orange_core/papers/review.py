@@ -191,24 +191,18 @@ def fold(text: str) -> str:
     return unicodedata.normalize("NFC", "".join(c for c in bare if unicodedata.category(c) != "Mn"))
 
 
-# A PDF has no space between a name or a place and its mark: “Ada Lovelace1,∗”, “Charles Babbageb”, “aTrial University”.
-_HEAD = r"(?<![a-z0-9][a-z])(?<![i-z])"
-_TAIL = r"(?![i-z]|[a-h][a-z0-9])"
-
-
 def personal_lines(lines: Sequence[str], tokens: Iterable[str]) -> set[int]:
     """The (0-based) indexes of ``lines`` that carry one of ``tokens`` (an author's name, e-mail, ORCID or
     affiliation from paper.toml), also when a token is broken across lines or hyphenated at a line end.
     White space, case, accents, ligatures and typographic characters do not matter; a token that starts or ends
-    with a letter or digit must start or end at a word boundary there, or at the mark of an affiliation: digits, or
-    one letter from a to h."""
+    with a letter or digit must start or end at a word boundary there."""
     patterns = []
     for token in tokens:
         word = "".join(fold(str(token or "")).split())
         if len(word) < 2:
             continue
-        head = _HEAD if word[0].isascii() and word[0].isalnum() else ""
-        tail = _TAIL if word[-1].isascii() and word[-1].isalnum() else ""
+        head = r"(?<![a-z0-9])" if word[0].isascii() and word[0].isalnum() else ""
+        tail = r"(?![a-z0-9])" if word[-1].isascii() and word[-1].isalnum() else ""
         patterns.append(re.compile(head + r"\s*".join(map(re.escape, word)) + tail))
     if not patterns:
         return set()

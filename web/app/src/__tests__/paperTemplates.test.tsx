@@ -63,9 +63,9 @@ describe('the files of an official template', () => {
 });
 
 const SAMPLES: PaperTemplateSample[] = [
-  { file: 'conf/review.tex', class: 'conf', options: 'review', bibliography: 'plain', anonymous: true, usable: true, reason: '' },
-  { file: 'conf/journal.tex', class: 'conf', options: '', bibliography: null, anonymous: false, usable: true, reason: '' },
-  { file: 'conf/lua.tex', class: 'conf', options: '', bibliography: null, anonymous: false, usable: false, reason: 'lualatex' },
+  { file: 'conf/review.tex', class: 'conf', options: 'review', bibliography: 'plain', anonymous: true, usable: true, proposed: true, reason: '' },
+  { file: 'conf/journal.tex', class: 'conf', options: '', bibliography: '', anonymous: false, usable: true, proposed: false, reason: '' },
+  { file: 'conf/lua.tex', class: 'conf', options: '', bibliography: '', anonymous: false, usable: false, proposed: false, reason: 'lualatex' },
 ];
 
 /** The paper page with a venue and the general template, as after its first build. */
@@ -95,7 +95,7 @@ describe('adding an official template', () => {
     const first = await within(dialog).findByRole<HTMLInputElement>('radio', { name: /conf\/review\.tex/ });
     expect(first.checked).toBe(true);
     expect(within(dialog).getAllByRole('radio')).toHaveLength(2);
-    expect(dialog.textContent).toContain('conf[review] · plain · without author names');
+    expect(dialog.textContent).toContain('conf[review] · Reference style: plain · without author names');
     expect(dialog.textContent).toContain('conf/lua.tex: Orange cannot build it: lualatex');
     await user.click(within(dialog).getByRole('radio', { name: /conf\/journal\.tex/ }));
     await user.click(submit());
@@ -113,6 +113,39 @@ describe('adding an official template', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(requestsTo(backend, 'PUT', /W0001\/format$/)[0]?.body).toEqual({ template: 'conf-2027', toml_sha256: 'c'.repeat(64) });
     expect(requestsTo(backend, 'POST', /W0001\/build$/)).toHaveLength(1);
+  });
+
+  it('between samples of one kind none is chosen for the user', async () => {
+    const backend = createMockBackend();
+    backend.state.templateSamples = ['num', 'harv'].map((x) => ({ ...SAMPLES[0]!, file: `${x}.tex`, bibliography: x, proposed: false }));
+    const { user } = renderApp(wsPath('/papers'), { backend });
+    await user.click(await screen.findByRole('button', { name: 'Paper templates…' }));
+    await user.click(await screen.findByRole('button', { name: 'Add an official template…' }));
+    await user.upload(screen.getByLabelText('The publisher\'s .zip file (up to 10 MB)'), zip());
+    const submit = await screen.findByRole<HTMLButtonElement>('button', { name: 'Add and try it' });
+    await user.click(submit);
+    const radios = await screen.findAllByRole<HTMLInputElement>('radio');
+    expect(radios.map((x) => x.checked)).toEqual([false, false]);
+    await waitFor(() => expect(submit.getAttribute('aria-busy')).toBe('false'));
+    expect(submit.disabled).toBe(true);
+    await user.click(radios[1]!);
+    expect(submit.disabled).toBe(false);
+    await user.click(submit);
+    await screen.findByTestId('template-report');
+    expect((requestsTo(backend, 'POST', /papers:templates$/)[1]?.body as AddPaperTemplateRequest).sample).toBe('harv.tex');
+  });
+
+  it.each(['general_template', 'template_missing'] as const)('a paper without a venue offers it too (%s)', async (verdict) => {
+    const backend = createMockBackend();
+    const detail = backend.state.papers[0]!.detail;
+    detail.format = { ...detail.format!, verdict, venue: null, limit: 8, own_limit: true };
+    const { user } = renderApp(wsPath('/papers/W0001'), { backend });
+    const box = await screen.findByTestId('paper-format');
+    await user.click(within(box).getByRole('button', { name: 'Add an official template…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Add an official template' });
+    await user.upload(within(dialog).getByLabelText('The publisher\'s .zip file (up to 10 MB)'), zip());
+    await user.click(within(dialog).getByRole('button', { name: 'Add and try it' }));
+    await screen.findByRole('button', { name: 'Use it for W0001 and build' });
   });
 
   it('a sample that does not build: names error, place and file, cannot be used, and is tried again', async () => {
@@ -183,6 +216,8 @@ describe('the list of templates', () => {
     const backend = createMockBackend();
     backend.state.templates[1]!.hides_user_template = true;
     backend.state.papers[0]!.detail.template = 'neurips-2027';
+    const report = backend.state.templateReport;
+    backend.state.templateReport = { ...report, notes: [...report.notes, { code: 'switches', items: ['4: %\\conffinal'], main: report.main }] };
     const { user } = renderApp(wsPath('/papers'), { backend });
     await user.click(await screen.findByRole('button', { name: 'Paper templates…' }));
     const own = await screen.findByTestId('template-neurips-2027');
@@ -193,6 +228,9 @@ describe('the list of templates', () => {
     expect(within(general).queryByRole('button')).toBeNull(); // Orange's own: nothing to show or delete
     await user.click(within(own).getByRole('button', { name: 'Details of NeurIPS 2027' }));
     expect((await within(own).findByTestId('template-report')).textContent).toContain('3 pages, two columns');
+    // where the template decides between the versions: the file is named, and its path can be copied
+    expect(within(own).getByTestId('template-report').textContent).toContain('and the final one, in /home/ada/.orange/templates/neurips-2027/main.tex: 4: %\\conffinal');
+    expect(within(own).getByRole('button', { name: 'Copy the path' })).toBeTruthy();
     await user.click(within(own).getByRole('button', { name: 'Delete NeurIPS 2027' }));
     expect(own.textContent).toContain('Delete the template NeurIPS 2027? Used by W0001. Papers of other projects may use it too.');
     expect(requestsTo(backend, 'DELETE', /papers:templates/)).toEqual([]);

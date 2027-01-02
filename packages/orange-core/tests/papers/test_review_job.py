@@ -284,13 +284,14 @@ async def test_the_authors_personal_data_never_reaches_a_model(workspace: Worksp
     toml = folder / "paper.toml"
     text = toml.read_text(encoding="utf-8")
     assert 'name = "Ada Lovelace"' in text
-    # its line in the PDF is cut at the edge of the page
     place = "Analytical Engine Lab, Department of Computing Machinery, School of Mathematics and Natural Philosophy, University of London, United Kingdom"
     toml.write_text(
         text.replace('name = "Ada Lovelace"', f'name = "Ada Lovelace", affiliation = "{place}", '
                      'email = "ada.lovelace@example.org"', 1),
         encoding="utf-8",
     )  # fmt: skip
+    section = folder / "sections" / "introduction.tex"
+    section.write_text(section.read_text(encoding="utf-8") + "\nAda Lovelace took the samples.\n", encoding="utf-8")
     capture = _Capture(services0.runtime)
     services = _services(workspace, capture)
     params = _review_job(services, pid)
@@ -301,9 +302,34 @@ async def test_the_authors_personal_data_never_reaches_a_model(workspace: Worksp
         for secret in ("Ada Lovelace", "ada.lovelace@example.org", "Analytical Engine", "Natural Philosophy"):
             assert secret not in call.instructions, (call.role, secret)
     reviewer = next(c for c in capture.calls if c.role == "methods_reviewer")
-    assert "[author block removed]" in reviewer.instructions
     text_file = (folder / REVIEWS_DIR / "round-1" / "visible-text.txt").read_text(encoding="utf-8")
-    assert "[author block removed]" in text_file and "ada.lovelace@example.org" not in text_file
+    for text in (reviewer.instructions, text_file):  # the author block was never there; the sentence that names her was
+        assert "Anonymous Authors" in text and "[author block removed]" in text and "ada.lovelace@example.org" not in text
+    papers = PaperService(workspace)
+    assert papers.get(pid).last_build.format.names == "print"  # the user's own PDF names them
+    assert not list(workspace.paths.cache_dir.glob("paper-copy-*"))
+
+
+@needs_tex
+async def test_no_reviewer_is_asked_when_the_copy_without_names_cannot_be_built(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from orange_core.papers import build
+    from orange_core.papers import service as papers_service
+
+    services0, pid = await _written(workspace, tmp_path)
+    assert PaperService(workspace).build(pid).ok
+
+    def failing(prepared: Any, *args: Any, **kwargs: Any) -> Any:
+        return build.compile_build(prepared, *args, **kwargs).model_copy(update={"ok": not prepared.omit_names})
+
+    monkeypatch.setattr(papers_service, "compile_build", failing)
+    capture = _Capture(services0.runtime)
+    services = _services(workspace, capture)
+    params = _review_job(services, pid)
+    result = await review_pipeline(AutoAnswerJobContext(services, params.job_id), services, params)
+    assert (result.outcome, result.reason) == ("failed", "papers.anonymous_copy_failed")
+    assert capture.calls == [] and PaperService(workspace).get(pid).last_review is None
 
 
 async def test_a_writing_and_a_review_job_never_run_on_the_same_paper(workspace: Workspace, tmp_path: Path) -> None:

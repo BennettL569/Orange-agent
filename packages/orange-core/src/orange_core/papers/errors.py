@@ -10,6 +10,7 @@ __all__ = [
     "AiAuthorForbidden",
     "AiTextProhibited",
     "AiUseInvalid",
+    "AnonymousCopyFailed",
     "BuildDirInvalid",
     "BuildRunning",
     "CiteSupportAlreadyRunning",
@@ -246,6 +247,13 @@ class BuildRunning(ConflictError):
     """Another build of the same paper is running."""
 
     code = "papers.build_running"
+
+
+class AnonymousCopyFailed(ConflictError):
+    """The copy without the author names, whose text the self-check sends to the models, was not built
+    (``details.detail``: the first error, or that the sources changed since the last build)."""
+
+    code = "papers.anonymous_copy_failed"
 
 
 class PandocNotFound(OrangeError):

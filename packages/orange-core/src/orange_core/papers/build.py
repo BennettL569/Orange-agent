@@ -240,9 +240,24 @@ def uncounted_sections(toml: PaperToml, names: Iterable[str]) -> tuple[str, ...]
     return tuple(reversed(found))
 
 
-def _authors_tex(authors: Sequence[PaperAuthor], language: str, style: str = "article", separator: str = "and") -> str:
-    """The author block in the manner of the class (``style``, ``separator``: :class:`~orange_core.papers.templates.Front`):
-    for ``article`` what stands in ``\\author{…}``, else whole commands."""
+def _rows(words: Sequence[tuple[str, str]], between: str = "", form: str = "%s", most: int = 72) -> list[str]:
+    """``words`` (text, its LaTeX) in rows of at most ``most`` characters: what fits into a title block in normal type."""
+    rows: list[str] = []
+    used = 0
+    for n, (text, tex) in enumerate(words, 1):
+        tex += between if n < len(words) else ""
+        if rows and used + len(text) < most:
+            rows[-1] += " " + tex
+            used += 1 + len(text)
+        else:
+            rows.append(tex)
+            used = len(text)
+    return [form % row for row in rows]
+
+
+def _authors_tex(authors: Sequence[PaperAuthor], language: str, style: str = "article", *, option: bool = False) -> str:
+    """The author block in the manner of the class (``style``: :class:`~orange_core.papers.templates.Front`):
+    for ``article`` what stands in ``\\author{…}``, else whole commands. ``option``: with the short authors for the page head."""
     if style == "none":
         return ""
     places = list(dict.fromkeys(a.affiliation for a in authors if a.affiliation))
@@ -257,10 +272,23 @@ def _authors_tex(authors: Sequence[PaperAuthor], language: str, style: str = "ar
         return between.join(escape_latex(x) for x in items if x)
 
     corresponding = escape_latex(t("papers.tex.corresponding", language))
-    if style == "names":
-        people = [name(a) + mark(a, "$^{%d}$") + ("\\thanks{" + corresponding + "}" if a.corresponding else "") for a in authors]
-        below = [f"$^{{{n}}}${escape_latex(place)}" for n, place in enumerate(places, 1)]
-        return "\\author{" + "\\\\ ".join([", ".join(people), *below]) + "}"
+    if style in ("names", "rows"):
+        # a table, where TeX breaks no line, and some classes print what is too wide over the next author
+        marked = len(places) > 1 or not all(a.affiliation for a in authors)
+
+        def number(place: str | None) -> str:
+            return f"$^{{{places.index(place) + 1}}}$" if marked and place else ""
+
+        people = [(a.name, name(a) + number(a.affiliation) + ("\\thanks{" + corresponding + "}" if a.corresponding else "")) for a in authors]
+        named = _rows(people, ",", "{\\bfseries %s}", 60) if style == "rows" else _rows(people, ",")
+        rows = ["\\newauthor ".join(named)]  # where the class has this command, \\ begins the affiliations (MNRAS)
+        for place in places:
+            first, *more = _rows([(word, escape_latex(word)) for word in place.split()]) or [""]
+            rows += [number(place) + first, *more]
+        mails = [(a.email, "\\texttt{" + escape_latex(a.email) + "}") for a in authors if a.email and style == "rows"]
+        rows += _rows(mails, ",", "{\\small %s}")
+        short = "[{" + escape_latex(short_authors(authors, language)) + "}]" if option else ""
+        return "\\providecommand\\newauthor{\\\\}\n\\author" + short + "{" + "\\\\ ".join(rows) + "}"
     if style == "ieee":
         blocks = [
             "\\IEEEauthorblockN{" + name(a) + "}\n\\IEEEauthorblockA{" + joined((a.affiliation, a.email), "\\\\ ") + "}"
@@ -318,7 +346,7 @@ def _authors_tex(authors: Sequence[PaperAuthor], language: str, style: str = "ar
         if author.email:
             parts.append("{\\small\\texttt{" + escape_latex(author.email) + "}}")
         blocks.append("\\\\ ".join(parts))
-    return f" \\{separator} ".join(blocks)
+    return " \\and ".join(blocks)
 
 
 def _anonymous(language: str) -> list[PaperAuthor]:
@@ -406,6 +434,14 @@ def pdf_id_tex(pdf_id: str) -> str:
         f"  \\pdftrailerid{{{pdf_id}}}\n"
         "\\fi\\fi\\fi\n"
     )
+
+
+#: For a PDF without author names: pdfTeX and LuaTeX do not write into it what the file of a figure is called and what it
+#: says about its author (XeTeX never does).
+NO_FIGURE_INFO = (
+    "\\ifdefined\\pdfsuppressptexinfo\\pdfsuppressptexinfo=-1\\relax\n"
+    "\\else\\ifdefined\\pdfvariable\\pdfvariable suppressoptionalinfo 15\\relax\\fi\\fi\n"
+)
 
 
 def render_main(
@@ -515,7 +551,7 @@ def render_main(
         "@@ORANGE_HEADER@@": MAIN_HEADER.format(template=template_id, pid=paper_id).rstrip("\n"),
         "@@ORANGE_PREAMBLE@@": preamble.rstrip("\n"),
         "@@ORANGE_TITLE@@": escape_latex(toml.title),
-        "@@ORANGE_AUTHORS@@": _authors_tex(authors, lang, front.authors, front.author_separator) if front else _authors_tex(authors, lang),
+        "@@ORANGE_AUTHORS@@": _authors_tex(authors, lang, front.authors, option=front.author_option and not omit_names) if front else _authors_tex(authors, lang),
         "@@ORANGE_RUNNING@@": _running_tex(toml, front, () if omit_names else authors) if front is not None else "",
         "@@ORANGE_TITLE_OPTION@@": "[{" + escape_latex(toml.format.short_title) + "}]" if toml.format.short_title else "",
         "@@ORANGE_ABSTRACT@@": abstract.rstrip("\n"),
@@ -535,6 +571,7 @@ def render_main(
         "% --- Orange ---\n"
         "% a fixed PDF /ID and SOURCE_DATE_EPOCH: the same sources give the same PDF\n"
         + pdf_id_tex(pdf_id)
+        + (NO_FIGURE_INFO if omit_names else "")
         + preamble.removeprefix("% --- Orange ---\n")
     ).rstrip("\n")
     return fill()

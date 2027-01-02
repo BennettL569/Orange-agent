@@ -2538,7 +2538,8 @@ orange paper mark W1 submittable                # only when every check passes
 - **Who the authors are.** Each entry of `authors` in `paper.toml` is one person, with these keys: `name = "Ada Lovelace"`,
   `affiliation = "Example University"`, `email = "ada@example.org"`, `orcid = "0000-0002-1825-0097"` and `corresponding = true` (the corresponding
   author). Only `name` is required. Many official templates of journals print the affiliation and the e-mail address. For a new paper you can give
-  all at once, `-a "Ada Lovelace <ada@example.org> (Example University)"`: Orange puts the address and the affiliation where they belong.
+  all at once, `-a "Ada Lovelace <ada@example.org> (Example University)"`: Orange puts the address and the affiliation where they belong. The affiliation
+  needs the address before it: "Li Wei (李伟)" is a name, so without an address write the affiliation into `paper.toml`.
 - **Authors are people.** Orange and language models can never be authors: such names are refused
   in `paper new` and in `paper.toml`.
 - **Numbers come from the ledger.** Write a result as `\ov{R0003.acc.s3}` (number and unit) or
@@ -2596,12 +2597,12 @@ orange paper mark W1 submittable                # only when every check passes
   `latex-cjk-common latex-cjk-chinese-arphic-gbsn00lp latex-cjk-chinese-arphic-bsmi00lp`.
 - **What the last build looks like.** After a build, Orange says how many pages the main text has (with its
   figures and tables; without acknowledgements, AI-use statement, references and appendix), where the text
-  ends, and what to look at, each with its name and its place in the section file:
-  `Table 2 “Runtime of all variants” sticks out 14.1 mm past the text width`. It names everything that TeX
-  reports as sticking out by 1 mm or more, figures and tables that are taller than the page, text in a PDF figure that is
+  ends, and what to look at, each with its name and its place in the section file (the name of the venue is in the language of the project):
+  `Table 2 “Runtime of all variants” sticks out 14.1 mm past its column or the page`. It names everything that TeX
+  reports as sticking out by 1 mm or more, figures and tables that are taller than the page, a title block with more authors than it has room for, text in a PDF figure that is
   printed smaller than 6 pt, pictures (PNG, JPEG) below 150 dpi as printed, and fonts that are not embedded or
   are Type 3, which some submission systems refuse. These are common values, not the rules of your venue.
-  You need no target venue for this.
+  You need no target venue for this. In a paper with two columns, a table that does not fit into its column fits in `table*` (a figure in `figure*`), which uses both.
   The same is in `orange paper show W1` and on the paper's page (15.5). **Not checked**: overlaps, text inside
   PNG and JPEG pictures, pictures inside a PDF figure, tables made smaller with `\resizebox`, and wide things
   that you centre or move with `\centerline`, `\makebox` or negative space: TeX reports nothing for those, even
@@ -2640,13 +2641,14 @@ orange paper mark W1 submittable                # only when every check passes
   orange template update iclr-2027 --try          # try it again, after a repair or an update of TeX Live
   orange template remove iclr-2027
   ```
-  In the web UI: **Papers → Paper templates…**, or the button **Add the official template of …** on a paper's page.
+  In the web UI: **Papers → Paper templates…**, or the button **Add an official template…** on a paper's page, also without a venue.
   Orange takes the class and style files out of it, turns the publisher's sample paper into a template, and builds a small
   trial paper with it. The report says what the PDF of the trial holds (title, authors, abstract …), what is missing, and what you should look
   at: parts that only the sample mentions (a checklist, a statement), placeholders, where the template switches
   between the version for the reviewers and the final one, and lines of the sample whose text is printed in every paper (a made-up name
   in the page head, say): change or remove those in the template's `main.tex`, then try again. **Open the sample PDF and compare it with the publisher's**: Orange checks that
-  the template works, not that it follows the venue's rules. When there are several sample papers, Orange asks which one fits (`--sample`).
+  the template works, not that it follows the venue's rules. When there are several sample papers, Orange asks which one fits (`--sample`):
+  look at their options and reference styles, which is often all that differs (Elsevier's three, say). The report names the `main.tex` with its full path.
   A template whose trial does not build is kept, but no paper can use it; the report names the error and the file to repair.
   After any change to its files it has to be tried again: **Try again** under **Format** on the paper's page, or `orange template update ID --try`.
   Some classes print a made-up conference, date, ISBN or DOI of their own (ACM: "Conference'17, July 2017") until `main.tex` gives the real
@@ -2655,7 +2657,8 @@ orange paper mark W1 submittable                # only when every check passes
   only then are your pages compared with the venue's limit, and a new paper for this venue takes the template by itself, as does a
   paper whose template you left to Orange (`--template none`). Of two for the same venue, the one whose id comes last in the alphabet
   counts, so name them with the year. The id comes from the name (`orange template list` shows it): "ICLR 2027" is `iclr-2027`, and a name in Chinese
-  becomes eight characters and the year, such as `3f0c1a7e-2027`, so that the later year of one journal still comes last. A template that you replace (`--replace`) stays the official one of the same venues.
+  becomes eight characters and the year, such as `3f0c1a7e-2027`, so that the later year of one journal still comes last. In `orange template` and `--template` the name works as well as the id.
+  A template that you replace (`--replace`) stays the official one of the same venues.
 - **Short title.** Some classes print the title in the page head, and "Title Suppressed Due to Excessive Length" when it is too
   long (ICML: "… Excessive Size"): Orange points that out. Give the paper a short title, with **Change…** or `orange paper format W1 --short-title "…"`. It is printed only when the
   publisher's sample shows a place for one.
@@ -2670,14 +2673,14 @@ orange paper mark W1 submittable                # only when every check passes
   orange paper accept-format W1 --gate names_printed --reason "final version"   # … and say why, once (else there is nothing to accept)
   ```
   When the names are left out, each build also searches the paper for them: full names in the usual forms ("A. Lovelace", "Lovelace, Ada"), e-mail addresses and
-  ORCIDs in the text and the AI-use statement, in the PDF with its figures, in the properties of the PDF, and in the hidden data that its figures bring into it (file name, metadata, private data of a drawing program,
-  layer names). Every place is listed with
-  its file and line, or the page. These keep the paper from being ready to submit, until you change them or accept them with a reason;
+  ORCIDs in the text and the AI-use statement, in the PDF with its figures, in the properties of the PDF, and in the hidden data that its figures bring into it (metadata, private data of a drawing program,
+  layer names). The file name and the author of a PDF figure stay out of the PDF. Every place is listed with
+  its file and line and a few words around it, or with the page. These keep the paper from being ready to submit, until you change them or accept them with a reason;
   a place that comes later is asked about again. Links to an account (GitHub, for example) are only pointed out.
   A Chinese name of two characters is often an ordinary word as well (高峰, 方程). Inside other words it is only pointed out. Where it stands
   alone, next to a punctuation mark, a space or 和, 与, 及, Orange asks once whether it is the name or the word; your answer holds for the whole paper. In English text
   a sentence can look like a name: "… in Appendix B. Long sequences …" in a paper by Ben Long. Accept such a place.
-  Citing your own work is fine. **Not searched for**: names in the reference list (nor in a figure that stands between the references), a family name alone,
+  Citing your own work is fine. **Not searched for**: names in the reference list (nor in a figure that stands between the references), a family name alone, your affiliation,
   other spellings of a name (Jan Berg for Jan van der Berg), names inside PNG and JPEG pictures, and sentences such as "our earlier work [3]". Read the paper for these yourself, and remember what you
   upload next to the PDF: supplementary files, and your LaTeX files with their comments.
   If you print the names although the venue reviews blind, for the final version say, Orange asks for your reason once.
@@ -2686,7 +2689,8 @@ orange paper mark W1 submittable                # only when every check passes
 - **What official templates can and cannot do.** Tried with the classes of TeX Live (IEEEtran, elsarticle and cas, acmart, llncs,
   mnras) and with the style files of ICLR, ICML, ACL, AAAI and CVPR; not with NeurIPS, and not yet with the archives exactly as
   publishers offer them. ICML prints an affiliation and the e-mail address of the corresponding author: enter both, else
-  their places stay empty. AAAI's style allows no Chinese characters, also not in a name. Templates that need biblatex or LuaLaTeX, and REVTeX and achemso, do not work. CCS concepts, highlights,
+  their places stay empty. ACL's title block has a fixed height: with many authors or long affiliations Orange says that it is too tall; leave out some e-mail addresses, or set a larger
+  `\titlebox` in the template's `main.tex`. AAAI's style allows no Chinese characters, also not in a name. Templates that need biblatex or LuaLaTeX, and REVTeX and achemso, do not work. CCS concepts, highlights,
   checklists, biographies and an English title or abstract of a Chinese journal are not filled in; the report names them. Word templates and
   `.rar` or `.caj` files are not LaTeX templates, and Orange says so.
 - **Where the files are.** The files of an official template belong to its publisher. They stay in `~/.orange/templates/` on this computer: Orange
@@ -2695,7 +2699,8 @@ orange paper mark W1 submittable                # only when every check passes
   folder, or for one project into its `.orange/templates/<id>/` (`docs/dev/WRITING.md` §5); that one does travel with the project, and into its exports.
 - **After a new template, page limit or choice about the names** set this way, a finished self-check still counts: the reviewers read the text,
   and the text is the same. After a new venue it does not: they read the paper for the old one. When you
-  change these lines in `paper.toml` by hand, the self-check is outdated as after any other change.
+  change these lines in `paper.toml` by hand, the self-check is outdated as after any other change. So it is when you leave a template that is missing, damaged or changed since its last trial:
+  Orange cannot compare then. Accept the last round for the current text (15.3); that costs nothing.
 - **A template that is missing or damaged** (on another computer, say, or without a file that its `template.toml` lists
   under `files`) does not keep the paper from opening. Its page and `orange paper show W1` say what is wrong, and a writing job or a self-check does not start, so that no model is paid for a paper that
   cannot be built. When you change the files of a template, Orange asks for a new build, and a paper that was ready to submit
@@ -2951,9 +2956,10 @@ How it works and what you can rely on:
    as “�”, never as made-up characters, and are reported as a **minor** item with the fonts and pages
    (no blocker): typeset that text with a font that fontspec or ctex loads as usual. `hidden-text.json`
    lists them under `undecodable`.
-   **Your names stay with you**: every line with an author's name, e-mail address, ORCID or affiliation
-   from `paper.toml` reaches the models as `[author block removed]` — in the PDF's text (usually the title
-   block), and also in the sentences that cite a work, the outline's claims, the title and everything the
+   **Your names stay with you**: when the PDF prints the authors, Orange builds a second copy without them, on your computer, and the reviewers
+   read that one (one more run of TeX per round; they do not see the acknowledgements). If that copy does not build, no model is asked.
+   A line of your text with an author's name, e-mail address, ORCID or affiliation
+   from `paper.toml` reaches the models as `[author block removed]` — in the PDF's text, and also in the sentences that cite a work, the outline's claims, the title and everything the
    reviser is shown. A section whose own text carries such a line is not revised (the reviser would have
    to see it): `response.md` lists it for you to revise yourself.
 2. **Every item needs evidence.** An item names its severity (blocker, major, minor), the section, the
@@ -3142,7 +3148,7 @@ page show the same paper, and the page updates itself while a job runs.
    needs an English title (the point's title is often Chinese, so it shows as soon as the dialog opens);
    it does not block creating the paper, and `title` can be changed in `paper.toml` later. Authors are
    people: Orange and AI models are refused. Their names stay in `paper.toml` on this computer and are
-   only printed in the PDF. The collapsed **Experiments and runs this paper uses** part lets you tick
+   only printed in the PDF and the Word file. The collapsed **Experiments and runs this paper uses** part lets you tick
    experiments and citable runs: the for-paper runs of the chosen points and experiments are used, an
    unmarked run only when ticked here, a void run never. With **Start the writing job now** ticked (the
    default), Orange creates the paper and starts the writing job (15.2), then opens the paper's page.

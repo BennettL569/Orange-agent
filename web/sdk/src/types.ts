@@ -3034,9 +3034,12 @@ export interface PaperTemplateSample {
   file: string;
   class: string;
   options: string;
-  bibliography: string | null;
+  /** Its reference style, also one that only a comment of the sample names; `''`: none. */
+  bibliography: string;
   anonymous: boolean;
   usable: boolean;
+  /** The only one of its kind, so the one to propose; between equals the user chooses. */
+  proposed: boolean;
   /** Why it is not usable, for example `biblatex`. */
   reason: string;
 }
@@ -3090,6 +3093,8 @@ export interface PaperNamePlace {
   count?: number;
   /** `link_may_identify`: the site. */
   host?: string;
+  /** The words around the place in the paper's own text, to tell two places in one line apart. */
+  words?: string;
   blocking: boolean;
   accepted: boolean;
   hash: string;

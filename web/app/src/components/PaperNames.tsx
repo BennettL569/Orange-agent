@@ -38,6 +38,7 @@ function Place({ place }: { place: PaperNamePlace }) {
   return (
     <li className={`min-w-0 break-words rounded border px-2 py-1 ${tone}`}>
       {placeText(tr, place)}
+      {place.words && <span className="block">{tr.t('papers.names.words', { words: place.words })}</span>}
       {place.file && <span className="block font-mono opacity-80">{where(place)}</span>}
     </li>
   );

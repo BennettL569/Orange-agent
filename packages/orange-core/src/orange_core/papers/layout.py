@@ -359,10 +359,15 @@ def _boxes(prepared: Prepared, report: LogReport, aux: str, bbl: str) -> Iterato
             continue
         if box.kind == "page_too_tall":
             yield box, LayoutIssue(code="too_tall", kind="page", page=box.page, mm=mm)
-        elif (box.kind == "overfull_box" and box.sideways) or box.kind == "float_too_large":
-            code = "too_wide" if box.sideways else "too_tall"
-            start, end = box.line or 1, box.end_line or box.line or 1
-            rel = (box.file or "").removeprefix(f"{prepared.rel_dir}/")
+            continue
+        code = "too_wide" if box.sideways else "too_tall"
+        start, end = box.line or 1, box.end_line or box.line or 1
+        rel = (box.file or "").removeprefix(f"{prepared.rel_dir}/")
+        if box.kind == "overfull_box" and not box.sideways:
+            # a box of fixed height: some classes have one for title and authors, and print on into the text below
+            if rel == "main.tex" and (issue := _in_main(sources, main, code, start, end, text=False, mm=mm)).kind == "title":
+                yield box, issue
+        elif box.kind in ("overfull_box", "float_too_large"):
             if rel == "main.tex":
                 yield box, _in_main(sources, main, code, start, end, text=box.in_paragraph, mm=mm)
             elif rel == "main.bbl":

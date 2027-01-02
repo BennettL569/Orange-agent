@@ -129,6 +129,11 @@ export function TemplateReport({ ws, id }: { ws: string; id: string }) {
   const ready = template.state === 'ready';
   const parts = (names: string[] = []) => joined(tr, names.map((x) => t(`papers.template.part.${x}`)));
   const unused = report.unused ?? [];
+  const copy = (
+    <button type="button" className="btn btn-sm" onClick={() => void navigator.clipboard?.writeText(report.main)}>
+      {t('web.templates.copy_path')}
+    </button>
+  );
   return (
     <div className="grid min-w-0 grid-cols-1 gap-2 text-sm" data-testid="template-report">
       <p className={`rounded border px-2 py-1 font-semibold ${TONE_CLASSES[ready ? 'success' : 'danger']}`}>
@@ -161,11 +166,7 @@ export function TemplateReport({ ws, id }: { ws: string; id: string }) {
           <p>{t('papers.template.until')}</p>
           <p className="break-words">{t(report.supported ? 'papers.template.repair' : 'papers.template.unsupported', { path: report.main })}</p>
           <div className="flex flex-wrap gap-2">
-            {report.supported && (
-              <button type="button" className="btn btn-sm" onClick={() => void navigator.clipboard?.writeText(report.main)}>
-                {t('web.templates.copy_path')}
-              </button>
-            )}
+            {report.supported && copy}
             <button
               type="button"
               className="btn btn-sm"
@@ -196,6 +197,7 @@ export function TemplateReport({ ws, id }: { ws: string; id: string }) {
               </li>
             ))}
           </ul>
+          {ready && report.notes.some((n) => n.code === 'switches') && copy}
         </div>
       )}
       {unused.length > 0 && (
@@ -265,7 +267,7 @@ export function AddTemplateDialog({ ws, venue: proposed = '', paper, onClose }: 
           if (!isApiError(error) || error.code !== 'papers.template_choose_sample') return;
           const candidates = error.details.candidates as PaperTemplateSample[];
           setSamples(candidates);
-          setSample(candidates.find((x) => x.usable)?.file ?? null);
+          setSample(candidates.find((x) => x.proposed)?.file ?? null);
         },
       },
     );
@@ -317,7 +319,7 @@ export function AddTemplateDialog({ ws, venue: proposed = '', paper, onClose }: 
   const usable = samples.filter((x) => x.usable);
   const others = samples.filter((x) => !x.usable);
   const line = (x: PaperTemplateSample) =>
-    [`${x.class}${x.options ? `[${x.options}]` : ''}`, x.bibliography, x.anonymous ? t('papers.template.anonymous') : ''].filter(Boolean).join(' · ');
+    [`${x.class}${x.options ? `[${x.options}]` : ''}`, x.bibliography && t('web.templates.reference_style', { style: x.bibliography }), x.anonymous ? t('papers.template.anonymous') : ''].filter(Boolean).join(' · ');
   return (
     <Dialog
       open
@@ -328,7 +330,7 @@ export function AddTemplateDialog({ ws, venue: proposed = '', paper, onClose }: 
           <button type="button" className="btn" onClick={onClose}>
             {t('common.cancel')}
           </button>
-          <button type="submit" form={ids.form} className="btn btn-primary" disabled={!source || add.isPending} aria-busy={add.isPending}>
+          <button type="submit" form={ids.form} className="btn btn-primary" disabled={!source || add.isPending || (samples.length > 0 && !sample)} aria-busy={add.isPending}>
             {t('web.templates.submit')}
           </button>
         </>
