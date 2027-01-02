@@ -53,6 +53,8 @@ MAX_ZIP_BYTES = 50 * 1024**2
 #: Over HTTP (a request holds 16 MiB, and base64 adds a third).
 MAX_UPLOAD_BYTES = 10 * 1024**2
 MAX_PICTURE_BYTES = 10 * 1024**2
+#: All TeX and style files together: Orange reads each of them, a few seconds for a MB of the worst kind.
+MAX_TEXT_BYTES = 20 * 1024**2
 _RATIO_MIN_BYTES = 1024**2
 
 _UNUSED = {
@@ -76,6 +78,7 @@ class Source:
     """Of the zip."""
     files: dict[str, Callable[[], bytes]] = field(default_factory=dict)
     unused: dict[str, str] = field(default_factory=dict)
+    text_bytes: int = 0
 
     def read(self, path: str) -> bytes:
         data = self.files[path]()
@@ -96,6 +99,9 @@ class Source:
             self.unused[path] = "too_large"
         else:
             self.files[path] = read
+            self.text_bytes += size if text else 0
+            if self.text_bytes > MAX_TEXT_BYTES:
+                raise too_big(MAX_TEXT_BYTES, "text")
 
 
 def file_kind(name: str) -> str:
@@ -115,9 +121,9 @@ def _too_many() -> TemplateTooLarge:
     return TemplateTooLarge(f"more than {MAX_MEMBERS} files", details={"kind": "members", "limit": MAX_MEMBERS, "file": ""})
 
 
-def too_big(limit: int) -> TemplateTooLarge:
+def too_big(limit: int, kind: str = "size") -> TemplateTooLarge:
     return TemplateTooLarge(
-        f"larger than {limit // 1024**2} MB", details={"kind": "size", "limit": limit // 1024**2, "file": ""}
+        f"larger than {limit // 1024**2} MB", details={"kind": kind, "limit": limit // 1024**2, "file": ""}
     )
 
 
@@ -242,9 +248,10 @@ def read_files(files: Sequence[tuple[str, bytes | None]], name: str) -> Source:
     return source
 
 
-def mentioned(picture: str, text: str) -> bool:
-    """Whether a TeX file with this ``text`` names the picture (``logo`` for ``img/logo.pdf``)."""
-    return re.search(rf"(?<![\w-]){re.escape(PurePosixPath(picture).stem)}(?![\w-])", text) is not None
+def mentioned(file: str, text: str) -> bool:
+    """Whether a TeX file with this ``text`` names the file (``logo`` for ``img/logo.pdf``)."""
+    stem = PurePosixPath(file).stem
+    return stem in text and re.search(rf"(?<![\w-]){re.escape(stem)}(?![\w-])", text) is not None
 
 
 def for_upload(source: Source) -> list[tuple[str, bytes | None]]:

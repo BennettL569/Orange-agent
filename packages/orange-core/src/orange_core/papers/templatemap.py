@@ -14,21 +14,23 @@ cannot fill a place, the mapping says so (:attr:`Mapped.notes`) instead of guess
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any
 
 from orange_core.papers.sanitize import check_environment_name
 from orange_core.papers.templates import Front
-from orange_core.papers.texscan import code_view, control_words, read_group, skip_space
+from orange_core.papers.texscan import code_view, control_words, group_end, skip_space
 
-__all__ = ["Mapped", "Sample", "convert", "in_use", "read_sample", "view"]
+__all__ = ["Mapped", "Sample", "convert", "in_use", "read_sample", "sample_lines", "switches", "view"]
 
 _WORD = re.compile(r"\\([A-Za-z@]+)")
 _TITLE = re.compile(r"(?i)(?:icml|c|cn|zh|ch)?title")
 _AUTHOR = re.compile(
     r"(?i).*(?:author|affil|institut|e-?mail|address|orcid|thanks|correspond|collaboration|equalcont).*"
-    r"|ead|corref|cortext|fntext|fnref|homepage"
+    r"|ead|corref|cormark|cortext|fntext|fnref|fnmark|homepage"
 )
 _ABSTRACT = re.compile(r"(?i)(?:c|cn|zh|ch|onecol)?abstract\*?")
 _KEYWORDS = re.compile(r"(?i)(?:icml|ieee|c|cn|zh|ch)?(?:keywords?|indexterms)\*?")
@@ -60,11 +62,11 @@ _SETUP = frozenset(
     "newenvironment renewenvironment newtheorem AtBeginDocument AtEndDocument AddToHook PassOptionsToPackage PassOptionsToClass "
     "usepackage RequirePackage documentclass hypersetup setlength setcounter input include".split()
 )
-_LOADS = re.compile(r"\\(documentclass|LoadClass|usepackage|RequirePackage)(?:WithOptions)?\s*(?:\[([^\[\]]*)\])?\s*\{([^{}]*)\}")
+_LOADS = re.compile(r"\\(documentclass|LoadClass|usepackage|RequirePackage)(?:WithOptions)?\s*(?:\[([^\[\]]*)\]\s*)?\{([^{}]*)\}")
 _INPUT = re.compile(r"\\(?:input|include)\b\s*(?:\{([^{}]+)\}|([\w./-]+))")
 _NEW_ENV = re.compile(
     r"\\(?:re)?newenvironment\*?\s*\{([^{}]+)\}|\\(?:newtheorem|newfloat|DeclareFloatingEnvironment|lstnewenvironment|"
-    r"NewDocumentEnvironment|DeclareDocumentEnvironment|NewEnviron)\*?\s*(?:\[[^\]]*\])?\s*\{([^{}]+)\}"
+    r"NewDocumentEnvironment|DeclareDocumentEnvironment|NewEnviron)\*?\s*(?:\[[^\[\]]*\]\s*)?\{([^{}]+)\}"
 )
 _CJK = re.compile(r"ctex\w*|xeCJK|CJK\w*")
 _XELATEX = re.compile(r"ctex\w*|xeCJK|fontspec|unicode-math|xltxtra|xunicode|mathspec")
@@ -79,6 +81,7 @@ _ASKED_FOR = re.compile(
 )
 
 
+_MOST_PIECES, _MOST_LINES = 500, 30
 #: Where the style is not named like the class.
 _STYLE_OF_CLASS = {"llncs": "splncs04", "elsarticle": "elsarticle-num", "acmart": "ACM-Reference-Format"}
 
@@ -87,6 +90,11 @@ def _of_title_block(name: str) -> bool:
     return any(pattern.fullmatch(name) for pattern in (_ABSTRACT, _KEYWORDS, _SECOND, _AUTHOR))
 
 
+def _concerns(name: str) -> bool:
+    return name in _MADE_UP or _of_title_block(name) or any(p.fullmatch(name) for p in (_TITLE, _SHORT_TITLE, _SHORT_AUTHORS))
+
+
+@lru_cache(maxsize=8)
 def view(text: str) -> str:
     """What TeX reads as commands and text: without comments, verbatim text, URLs and ``\\iffalse … \\fi``."""
     code = code_view(text)
@@ -101,9 +109,11 @@ def view(text: str) -> str:
                 spans.append((start, offset + 1 + len(name)))
         elif name.startswith("if") and name not in ("ifthenelse", "iff"):
             depth += 1
+    out, done = [], 0
     for a, b in spans:
-        code = code[:a] + re.sub(r"[^\n]", " ", code[a:b]) + code[b:]
-    return code
+        out += [code[done:a], re.sub(r"[^\n]", " ", code[a:b])]
+        done = b
+    return "".join(out) + code[done:]
 
 
 @dataclass(frozen=True)
@@ -111,7 +121,11 @@ class _Group:
     bracket: str
     start: int
     end: int
-    text: str
+    code: str = field(repr=False)
+
+    @property
+    def text(self) -> str:
+        return self.code[self.start + 1 : self.end - 1]
 
 
 def _arguments(code: str, i: int, most: int = 99) -> tuple[int, list[_Group]]:
@@ -119,15 +133,16 @@ def _arguments(code: str, i: int, most: int = 99) -> tuple[int, list[_Group]]:
     found: list[_Group] = []
     if code[i : i + 1] == "*":
         i += 1
-    while sum(g.bracket == "{" for g in found) < most:
+    while most:
         j = skip_space(code, i)
         if j >= len(code) or code[j] not in "[{" or re.search(r"\n\s*\n", code[i:j]):
             break
-        group = read_group(code, j, code[j])
-        if group is None:
+        end = group_end(code, j, code[j])
+        if end is None:
             break
-        found.append(_Group(code[j], j, group[1], group[0]))
-        i = group[1]
+        found.append(_Group(code[j], j, end, code))
+        most -= code[j] == "{"
+        i = end
     return i, found
 
 
@@ -142,9 +157,9 @@ def _definition(code: str, name: str, i: int) -> tuple[str, int]:
         other = re.compile(r"=?\s*\\(?:[A-Za-z@]+|.)").match(code, i)
         return target[1], other.end() if other else i
     if name in ("def", "gdef", "edef", "xdef"):
-        brace = code.find("{", i)
-        group = read_group(code, brace) if brace >= 0 else None
-        return target[1], group[1] if group else i
+        brace = code.find("{", i, i + 500)
+        end = group_end(code, brace) if brace >= 0 else None
+        return target[1], i if end is None else end
     return target[1], i if name == "newif" else _arguments(code, i)[0]
 
 
@@ -241,17 +256,32 @@ class _Mapper:
         end = re.search(r"\\end\s*\{document\}", code)
         assert begin is not None  # read_sample
         self.read = read
+        self.inserted: set[str] = set()
         self.f = _Front()
         self.preamble = text[: begin.start()]
         self.document = text[begin.end() : end.start() if end else len(text)]
 
+    def reads(self, code: str) -> None:
+        """Note in ``code`` where the environments end and where there are parts of the title block."""
+        self.ends: dict[str, list[tuple[int, int]]] = {}
+        for m in re.finditer(r"\\end\s*\{([^{}]*)\}", code):
+            self.ends.setdefault(m[1].strip(), []).append(m.span())
+        self.parts = [m.start() for m in re.finditer(r"\\(?:(?:sub)?section|title|author|maketitle)\b|abstract\}", code)]
+
+    def end_of(self, name: str, after: int, stop: int | None = None) -> tuple[int, int] | None:
+        """Where ``\\end{name}`` stands behind ``after``."""
+        spans = self.ends.get(name, [])
+        at = bisect_left(spans, (after, 0))
+        return spans[at] if at < len(spans) and (stop is None or spans[at][1] <= stop) else None
+
     # --- the title block: the same commands in both parts
 
-    def command(self, name: str, text: str, args: list[_Group]) -> str | None:
-        """What stands in the place of a command of the title block; ``None``: it is none. ``text``: all of it."""
+    def command(self, name: str, source: str, start: int, end: int, args: list[_Group]) -> str | None:
+        """What stands in the place of a command of the title block, ``source[start:end]``; ``None``: it is none."""
         f = self.f
-        if not args:
+        if not args or not _concerns(name):
             return None
+        text = source[start:end]
         if _TITLE.fullmatch(name):
             f.words.append(text)
             if f.title is not None:
@@ -270,7 +300,7 @@ class _Mapper:
         if name in _MADE_UP:
             f.made_up.append("\\" + name)
             return "\\date{}" if name == "date" else ""
-        return self.author(text) if _AUTHOR.fullmatch(name) else None
+        return self.author(text)
 
     def environment(self, name: str, text: str, body: str) -> str | None:
         """The same for an environment."""
@@ -312,6 +342,8 @@ class _Mapper:
         self.f.abstract = [opening, closing]
         code = view(body)
         for m in _WORD.finditer(code):  # keywords inside the abstract (LLNCS)
+            if self.f.keywords is not None:
+                break
             end, args = _arguments(code, m.end())
             if m[1] == "begin" and args and _KEYWORDS.fullmatch(args[0].text.strip()):
                 self.keywords(f"\\begin{{{args[0].text.strip()}}}", f"\\end{{{args[0].text.strip()}}}", body[args[0].end :])
@@ -330,13 +362,9 @@ class _Mapper:
     # --- the two parts
 
     def map_preamble(self) -> str:
-        text = self.preamble
-        for m in reversed(list(_INPUT.finditer(view(text)))):  # a file that holds the title block
-            inner = self.read((m[1] or m[2]).strip())
-            if inner is not None and re.search(r"\\(?:title|icmltitle|author)\b\s*[\[{]", view(inner)):
-                text = text[: m.start()] + inner + text[m.end() :]
-        text = self._utf8(text)
+        text = self._utf8(self._insert(self.preamble, holds=re.compile(r"\\(?:title|icmltitle|author)\b\s*[\[{]")))
         code = view(text)
+        self.reads(code)
         out: list[str] = []
         done = i = 0
         while (m := _WORD.search(code, i)) is not None:
@@ -352,7 +380,7 @@ class _Mapper:
                 i, new = self._environment_at(text, code, m)
             else:
                 end, args = _arguments(code, m.end())
-                new = self.command(name, text[start:end], args)
+                new = self.command(name, text, start, end, args)
                 i = end if new is not None else m.end()
             if new is not None:
                 out += [text[done:start], new]
@@ -374,33 +402,39 @@ class _Mapper:
         if not args:
             return m.end(), None
         name = args[0].text.strip()
-        close = re.compile(r"\\end\s*\{\s*" + re.escape(name) + r"\s*\}").search(code, after)
+        close = self.end_of(name, after) if _of_title_block(name) else None
         if close is None:
             return after, None
-        new = self.environment(name, text[m.start() : close.end()], text[after : close.start()])
-        return (close.end() if new is not None else after), new
+        return close[1], self.environment(name, text[m.start() : close[1]], text[after : close[0]])
 
     def map_document(self) -> tuple[str, str]:
         """The title block as the sample arranges it, and what closes after the text."""
-        self.document = self._inline(self.document)
+        self.document = self._insert(self.document)
         self.code = view(self.document)
+        self.reads(self.code)
         self.out: list[str] = []
         self.open: list[str] = []
         self.after = self._walk(0, len(self.code))
         closing = [f"\\end{{{name}}}" for name in reversed(self.open)]
         return "\n".join(x for x in self.out if x), "\n".join(closing)
 
-    def _inline(self, text: str, depth: int = 0) -> str:
+    def _insert(self, text: str, *, holds: re.Pattern[str] | None = None, depth: int = 0) -> str:
+        """``text`` with the files that it inputs (in the preamble only one that ``holds`` the title block), each
+        once: files that input one another many times would grow without end."""
         out: list[str] = []
         done = 0
+        seen: set[str] = set()
         for m in _INPUT.finditer(view(text)):
-            inner = self.read((m[1] or m[2]).strip()) if depth < 3 else None
-            if inner is not None:
-                out += [text[done : m.start()], self._inline(inner, depth + 1)]
+            name = (m[1] or m[2]).strip()
+            inner = self.read(name) if depth < 3 and name not in self.inserted and name not in seen else None
+            seen.add(name)
+            if inner is not None and (holds is None or holds.search(view(inner))):
+                self.inserted.add(name)
+                out += [text[done : m.start()], inner if holds else self._insert(inner, depth=depth + 1)]
                 done = m.end()
         return "".join(out) + text[done:]
 
-    def _walk(self, i: int, stop: int) -> int:
+    def _walk(self, i: int, stop: int, depth: int = 0) -> int:
         """Up to the first heading, which it returns."""
         code, out = self.code, self.out
         while (m := _WORD.search(code, i, stop)) is not None:
@@ -426,14 +460,14 @@ class _Mapper:
                     self.open.remove(env)
                     out.append(f"\\end{{{env}}}")
                 continue
-            if name in _HOLDERS:
+            if name in _HOLDERS and depth < 3:
                 i, args = _arguments(code, m.end(), 1)
                 if not args:
                     out.append("\\" + name)
                     continue
                 group = args[0]
                 out.append(f"\\{name}{group.bracket}")
-                self._walk(group.start + 1, group.end - 1)
+                self._walk(group.start + 1, group.end - 1, depth + 1)
                 out.append("]" if group.bracket == "[" else "}")
                 i = group.end
                 continue
@@ -454,7 +488,7 @@ class _Mapper:
             i, args = _arguments(code, m.end())
             if name == "printAffiliationsAndNotice":  # its argument claims equal contribution
                 out.append("\\printAffiliationsAndNotice{}")
-            elif (new := self.command(name, self.document[start:i], args)) is not None:
+            elif (new := self.command(name, self.document, start, i, args)) is not None:
                 out.append(new)
             elif name not in ("label", "bibliographystyle", "centering", "par"):
                 self.f.left_out.append("\\" + name)
@@ -473,10 +507,11 @@ class _Mapper:
             self.out.append(self.document[m.start() : end])
             return end
         self.f.left_out.append(env)
-        close = re.compile(r"\\end\s*\{\s*" + re.escape(env) + r"\s*\}").search(self.code, after, stop)
-        if close is None or re.search(r"\\(?:(?:sub)?section|title|author|maketitle)\b|abstract\}", self.code[after : close.start()]):
+        close = self.end_of(env, after, stop)
+        inside = bisect_left(self.parts, after)
+        if close is None or (inside < len(self.parts) and self.parts[inside] < close[0]):
             return after  # read on inside
-        return close.end()
+        return close[1]
 
     def _loose(self, text: str) -> None:
         words = " ".join(re.sub(r"[{}\[\]\\$&~]", " ", text).split())
@@ -497,13 +532,24 @@ def _author_style(block: str) -> str:
         return "ieee"
     if has("institute"):
         return "llncs" if has("inst") else "none"
+    if has("cormark"):
+        return "cas"
+    if has("icmlauthor"):
+        return "icml"
     if has("ead") or re.search(r"organization\s*=", code):
         return "elsarticle"
     if has("institution"):
         return "acm"
-    if not has("author") or has("affil", "affiliation", "icmlauthor", "fnm"):
+    if not has("author") or has("affil", "affiliation", "fnm"):
         return "none"
-    return "article" if has("and", "And", "AND") else "names"
+    return "article" if _between(block) else "names"
+
+
+def _between(block: str) -> str | None:
+    """The command the sample puts between two authors: where a class has one of its own, ``\\and`` may mean
+    something else (in ``acl.sty`` the word “and” inside one block)."""
+    code = view(block)
+    return next((name for name in ("And", "and", "AND") if re.search(rf"\\{name}(?![A-Za-z@])", code)), None)
 
 
 def _plain_pieces(block: str) -> Iterable[str]:
@@ -522,11 +568,11 @@ def convert(
     read: Callable[[str], str | None],
     styles: Mapping[str, str],
     bst: list[str],
-    installed: Callable[[str], bool] = lambda name: False,
+    installed: Callable[[str], str | None] = lambda name: None,
 ) -> Mapped:
     """``text``: a sample that :func:`read_sample` accepts; ``read``: the text of a file it inputs; ``styles``: the
     class and style files of the publisher (name without ending → text); ``bst``: the names of its reference styles;
-    ``installed``: whether TeX has a file."""
+    ``installed``: the text of a file of TeX Live, ``None`` when it has none."""
     mapper = _Mapper(text, read)
     f = mapper.f
     preamble = mapper.map_preamble()
@@ -536,7 +582,10 @@ def convert(
     def note(code: str, items: Iterable[str] = ()) -> None:
         notes.append({"code": code, "items": list(dict.fromkeys(items))[:30]})
 
+    code = view(text)
+    document_class = next(name for name, _, m in _loaded(code) if m[1] == "documentclass").rpartition("/")[2]
     used = in_use(text, styles)
+    style = _author_style("\n".join(f.authors))
     if "@@ORANGE_RUNNING@@" in preamble + front:
         preamble, front = (x.replace("@@RUNNING_TITLE@@", "") for x in (preamble, front))
     else:
@@ -545,13 +594,11 @@ def convert(
         front = "\\title{@@ORANGE_TITLE@@}\n" + front
     both = preamble + front
     if f.short_title is None and "@@ORANGE_TITLE_OPTION@@" not in both:
-        for commented in re.finditer(r"(?m)^[ \t]*%+[ \t]*\\([A-Za-z]+)[ \t]*\{", text):
-            if _SHORT_TITLE.fullmatch(commented[1]):
-                f.short_title = f"\\{commented[1]}{{"
-                break
+        commented = (m[1] for m in re.finditer(r"(?m)^[ \t]*%+[ \t]*\\([A-Za-z]+)[ \t]*\{", text))
+        command = "shorttitle" if style == "cas" else next(filter(_SHORT_TITLE.fullmatch, commented), None)
+        f.short_title = f"\\{command}{{" if command else None
         if f.short_title is not None and "@@ORANGE_RUNNING@@" not in both:
             preamble, front = (x.replace("{@@ORANGE_TITLE@@}", "{@@ORANGE_TITLE@@}\n@@ORANGE_RUNNING@@") for x in (preamble, front))
-    style = _author_style("\n".join(f.authors))
     marker = "\\author{@@ORANGE_AUTHORS@@}" if style == "article" else "@@ORANGE_AUTHORS@@"
     if f.authors:
         preamble, front = (x.replace("@@ORANGE_AUTHORS@@", marker) for x in (preamble, front))
@@ -562,7 +609,6 @@ def convert(
     lines = ["@@ORANGE_HEADER@@", preamble.rstrip("\n"), "@@ORANGE_PREAMBLE@@", "\\begin{document}", front.strip("\n")]
     main = "\n".join([*lines, "@@ORANGE_BODY@@", "@@ORANGE_BACKMATTER@@", *([closing] if closing else []), "\\end{document}", ""])
 
-    code = view(text)
     packages = [name for name, _, _ in _loaded(code)]
     chinese_support = [n for n in (*packages, *(n for t in used.values() for n, _, _ in _loaded(view(t)))) if _CJK.fullmatch(n)]
     chinese = bool(chinese_support)
@@ -579,17 +625,17 @@ def convert(
         note("after_first_heading", asked)
     if "\\ccsdesc" in f.made_up:
         note("ccs_concepts")
-    if switches := _switches(main, used):
-        note("switches", switches)
     if f.made_up:
         note("sample_values_removed", f.made_up)
     if f.left_out:
         note("left_out", f.left_out)
-    bibliography = _reference_style(text, code, used)
+    of_tex_live = installed(document_class + ".cls") if document_class not in styles else None
+    printed = [view(t) for t in (*used.values(), of_tex_live or "")]
+    bibliography = _reference_style(text, code, printed)
     if bibliography is None:
-        document_class = next(name for name, _, m in _loaded(code) if m[1] == "documentclass")
         of_class = _STYLE_OF_CLASS.get(document_class, document_class)
-        bibliography = bst[0] if len(bst) == 1 else of_class if of_class in bst or installed(of_class + ".bst") else "unsrt"
+        known = of_class in bst or installed(of_class + ".bst") is not None
+        bibliography = bst[0] if len(bst) == 1 else of_class if known else "unsrt"
         note("style_unknown", [bibliography])
     environments = [
         name
@@ -600,7 +646,8 @@ def convert(
     return Mapped(
         main=main,
         front=Front.model_validate({
-            "authors": style, "keywords": f.keywords, "short_title": f.short_title, "short_authors": f.short_authors,
+            "authors": style, "author_separator": (style == "article" and _between("\n".join(f.authors))) or "and",
+            "keywords": f.keywords, "short_title": f.short_title, "short_authors": f.short_authors,
             **({"abstract": f.abstract} if f.abstract is not None else {}),
         }),
         style=bibliography,
@@ -609,16 +656,36 @@ def convert(
         languages=["zh-CN", "en"] if chinese else ["en"],
         environments=sorted(set(environments))[:200],
         notes=notes,
-        sample_text=sorted({piece for block in f.words for piece in _plain_pieces(block)}),
+        sample_text=_own_words(f.words, printed),
     )  # fmt: skip
 
 
-def _reference_style(text: str, code: str, used: Mapping[str, str]) -> str | None:
+def _own_words(blocks: list[str], printed: list[str]) -> list[str]:
+    """The words of the sample's title and authors, without those that a class or style file prints itself (AAAI's
+    sample is by the association that the copyright notice names)."""
+    of_class = " ".join(" ".join(printed).split()).casefold()
+    pieces = dict.fromkeys(piece for block in blocks for piece in _plain_pieces(block))
+    return sorted(piece for piece in list(pieces)[:_MOST_PIECES] if piece.casefold() not in of_class)
+
+
+def sample_lines(files: Mapping[str, str], shown: Callable[[str], bool]) -> list[str]:
+    """``line: text`` of ``main.tex`` (``file:line: text`` of another one) that came with the sample and whose words
+    are in the PDF (``shown``): the mapping keeps a command of the preamble that it does not know."""
+    found = []
+    for name, text in files.items():
+        lines = text.split("\n")
+        for number, line in enumerate(view(text).split("\n"), 1):
+            if len(found) < _MOST_LINES and any(shown(piece) for piece in _plain_pieces(line)):
+                found.append(f"{'' if name == 'main.tex' else name + ':'}{number}: {' '.join(lines[number - 1].split())[:90]}")
+    return found
+
+
+def _reference_style(text: str, code: str, printed: list[str]) -> str | None:
     """The one the sample uses → that of a style file (``-``) → one in a comment of the sample."""
     setting = re.compile(r"\\bibliographystyle\s*\{\s*([A-Za-z0-9_./-]+)\s*\}")
     found = setting.search(code)
     if found is None:
-        if any(setting.search(view(style)) for style in used.values()):
+        if any(setting.search(style) for style in printed):
             return "-"
         found = re.search(r"(?m)^[ \t]*%.*?" + setting.pattern, text)
     return found[1].rpartition("/")[2].removesuffix(".bst") if found is not None else None
@@ -637,9 +704,11 @@ def _stage(options: str | None) -> bool:
     return any(_STAGE.match(option.strip()) for option in (options or "").split(","))
 
 
-def _switches(main: str, used: Mapping[str, str]) -> list[str]:
+def switches(main: str, styles: Mapping[str, str]) -> list[str]:
     """``line: text`` of ``main.tex`` where the sample switches between the version for the reviewers and the final
-    one: a command without arguments that a style file of the kit defines, the options of its own package, a class option."""
+    one: a command without arguments that a style file of the kit defines, the options of its own package, a class option.
+    ``styles``: as for :func:`convert`."""
+    used = in_use(main, styles)
     defined = {
         m[1]
         for style in used.values()

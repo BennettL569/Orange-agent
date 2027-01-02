@@ -497,8 +497,9 @@ nothing, asks no model, and no list of venues is built in: without a venue a tem
 
 **Reading** (`templatefiles.py`). A zip, a folder (the CLI reads it, the web sends its files) or what a browser sent
 becomes a `Source`: names and bytes in memory, nothing is unpacked. A member that could land outside its folder, a second
-one of the same name, an encrypted one, more than 2000, 200 MB in all or 50 MB in one zip refuse the whole archive
-(`papers.template_unsafe`, `template_too_large`); a request holds 10 MB. Hidden files are passed over. What no build can
+one of the same name, an encrypted one, more than 2000, 200 MB in all, 20 MB of TeX files or 50 MB in one zip refuse the whole archive
+(`papers.template_unsafe`, `template_too_large`); a request holds 10 MB. The mapping's work grows with the length of the text, not with its
+square (`texscan.group_end`): a file of 2 MB made to be slow takes some 15 s, in which the server answers. Hidden files are passed over. What no build can
 use (fonts, `.eps`, `.dtx`, scripts, Word files, links) is named, never read. A Word template, `.rar`, `.caj` … get a
 sentence of their own (`template_file_type`).
 
@@ -511,7 +512,8 @@ computer's TeX Live, else `template_class_missing` (a kit with only `.dtx` / `.i
 `\input` files and pictures only when `main.tex` or a style names them. Of two different files of one name the one
 nearest to the sample counts (note `files_differ`). Text that is not UTF-8 is converted: GB 18030 only for a kit
 with Chinese support, else Latin-1. Names that Orange uses in `build/`, and `dvipdfmx.cfg`, `texmf.cnf`, `latexmkrc`, are
-never taken.
+never taken. A style file with a command that no template may have refuses the template, except when neither the sample, nor what it loads,
+nor a part of a paper names the file (elsarticle's `pdfwidgets.sty`, for the manual): then it is left out and listed (`refused`).
 
 **The mapping** (`templatemap.convert`). The preamble is edited in place: title, authors, abstract, keywords, running heads
 and made-up values (`\journal`, `\acmDOI`, `\date` …) are replaced or taken out, everything else stays byte for byte.
@@ -521,7 +523,8 @@ Everything behind it is the paper. How the class writes authors is read from the
 
 ```toml
 [front]
-authors = "llncs"        # article | names | ieee | elsarticle | acm | llncs | aaai | none
+authors = "llncs"        # article | names | ieee | elsarticle | cas | acm | llncs | aaai | icml | none
+author_separator = "and" # of article: \and, \And or \AND, as in the sample (in acl.sty \and is only a word)
 abstract = ["\\begin{abstract}", "\\end{abstract}"]
 keywords = ["\\keywords{", "and", "}"]   # opening, separator (comma | semicolon | sep | and), closing
 short_title = "\\titlerunning{"
@@ -529,30 +532,35 @@ short_authors = "\\authorrunning{"
 ```
 
 Only these fixed forms are accepted (`templates.Front`). `none` means that Orange cannot write the author block of this
-class. `@@ORANGE_RUNNING@@` and `@@ORANGE_TITLE_OPTION@@` are two more markers, both optional. `[front]` is for LaTeX only: the Word export has its own
+class. The corresponding author is marked in `article`, `names`, `elsarticle`, `cas` and `icml`; `icml` always has one and an affiliation, because the
+style prints an error into the paper without them, and `cas` always gets a `\shorttitle`, if need be an empty one: without it the class prints "Short Title of
+the Article". `@@ORANGE_RUNNING@@` and `@@ORANGE_TITLE_OPTION@@` are two more markers, both optional. `[front]` is for LaTeX only: the Word export has its own
 title block. `package = "class"` in `[bibliography]` says that the class brings its citation commands: Orange loads no
 natbib, `cite_command = "\orangecite"` is `\citep` where the class has it, else `\cite`, and `CLASS_PREAMBLE` loads only what is
 missing of graphicx, xcolor, amsmath, amssymb, booktabs and url (never `hyperref`, which classes load in their own order). `style = "-"`:
-a style file sets the reference style. When the sample names none, the archive's only `.bst`, the one known for the class
+a style file, or the class in TeX Live, sets the reference style; a second one would stop BibTeX, so correct `style` here when that happens. When the sample names none, the archive's only `.bst`, the one known for the class
 (`splncs04`, `elsarticle-num`, `ACM-Reference-Format`, `<class>.bst`) or `unsrt` is taken, with the note `style_unknown`.
 
 **The trial.** A fixed paper (title, two authors, abstract, keywords, a figure, a table, a formula, two citations, an appendix)
 goes through the same `prepare` and `compile_build` as every paper: the same source check, no shell escape, a clean
 environment, the recorder. It is good when TeX finishes, every citation is resolved, title, abstract, a heading and
-a reference are in the text of the PDF, the end of the main text is known, and none of the words of the publisher's sample is
-in it. `Template.state`: `ready`, `failed`, or `changed` (the files are not those of the last trial). Only a `ready` template
+a reference are in the text of the PDF, the end of the main text is known, and none of the words of the title and authors of the publisher's sample is
+in it (words that the class or a style file prints itself do not count: AAAI's copyright notice). A command of the sample's preamble that
+the mapping does not know stays, with its text: a line whose words are in the PDF or its properties is named in the note `sample_lines`, and the template is
+`ready`, for a line such as the name of the conference belongs there. This note and `switches` are made at each trial from the `main.tex` of then. `Template.state`: `ready`, `failed`, or `changed` (the files are not those of the last trial). Only a `ready` template
 can be given to a paper, and a paper whose template is not has the gate `template_not_ready`. A template without
 `import.json` was made by hand and is `ready`. The trial says nothing about the venue's rules, and a template that works
 may still look wrong: the report offers the sample PDF to compare with the publisher's.
 
-**Storing.** `~/.orange/templates/<id>/`: `template.toml`, `main.tex`, the files, `import.json` (the report) and `sample.pdf`,
+**Storing.** `~/.orange/templates/<id>/`: `template.toml`, `main.tex`, the files, `import.json` (the report) and `orange-sample.pdf`,
 readable by the owner only. Work is done in `.incoming/<random>/` (mode 0700) and a finished template is renamed into its place under the lock
 of the folder; a replaced one waits as `.incoming/<id>.<random>.old`, and `recover` puts it back when Orange stopped in
-between. The id comes from the name (`ICLR 2027` → `iclr-2027`), so that the later year wins (§6b). `version` is `sha256-…` of
+between. The id comes from the name (`ICLR 2027` → `iclr-2027`), so that the later year wins (§6b). One that takes the place of another keeps the
+venues of that one. The result of a trial is dropped when the template was replaced, edited or deleted meanwhile. `version` is `sha256-…` of
 the files: the same archive under the same name gives the same template on another computer.
 
 **Repair by hand.** A failed template is kept and its folder is named in the report; its errors count lines of its own `main.tex`.
-After an edit the state is `changed` until it is tried again (`orange template update ID`, "Try again").
+After an edit the state is `changed` until it is tried again (`orange template update ID --try`, "Try again").
 
 **The files stay here.** They belong to their publisher. They are in no event, no replication package and no export:
 `orange export` and the backups take of `papers/*/build/` only `main.*` and `sections/` (`archive.is_excluded`), and git ignores that folder. Only the
@@ -563,8 +571,8 @@ backup of `~/.orange` (UPDATES.md) has them, which stays on this computer. What 
 style files of ICLR, ICML, ACL, AAAI and CVPR, as real papers on arXiv carry them, each with a small sample; not with NeurIPS, and not
 yet with archives as the publishers offer them. Not supported: biblatex, LuaLaTeX, REVTeX and achemso (they write
 a second `.bib` during the build, which the recorder refuses; the report says so). Limits: a class may print placeholders
-of its own where the sample's values were taken out (cas: "Short Title of the Article" in the page head until the paper has a
-short title); parts that a venue asks for (checklist, statements, highlights) are named, not written.
+of its own where the sample's values were taken out; AAAI's style refuses the CJK package, and with it every paper that has a Chinese
+character; AASTeX stops with one; parts that a venue asks for (checklist, statements, highlights) are named, not written.
 
 ## 6. Build and build security
 
@@ -1197,10 +1205,10 @@ moves it back to `revising`, `show` lists the gates it fails now).
 |---|---|---|
 | GET `/workspaces/{ws}/papers?all=` | `orange paper list [--all]` | papers (archived only with `all`) |
 | POST `/workspaces/{ws}/papers` | `orange paper new "<title>" [--type] [--paper-lang] [--venue] [--template] [-p P7] [-e E1] [-r R3] [-a "<name>"] [-k kw] [--prefix W]` | create → 201 detail |
-| GET `/workspaces/{ws}/papers:templates?venue=&language=` | `orange template list` | templates of all layers, with `state`; with `venue` each has `official` (for papers in `language`), the automatic choice first |
+| GET `/workspaces/{ws}/papers:templates?venue=&language=` | `orange template list` | templates of all layers, with `state` and the `papers` of this project that use them; with `venue` each has `official` (for papers in `language`), the automatic choice first |
 | POST `/workspaces/{ws}/papers:templates` `{name, content_base64 \| files, venue?, title?, sample?, replace?}` | `orange template add PATH [--venue V] [--name N] [--sample FILE] [--replace]` | §5a: add and try, synchronous, some seconds → 201 `{template, report}`, also when the trial fails (CLI exit 1). `files`: `[{path, content_base64 \| null}]`, null for a file that is only named. 409 `papers.template_choose_sample` (`candidates`), `papers.template_exists` (`papers` that use it) |
 | GET `/workspaces/{ws}/papers:templates/{id}`; GET `…/sample` | — | a template with its report; the PDF of its trial |
-| POST `/workspaces/{ws}/papers:templates/{id}/trial` | `orange template update ID` | try again |
+| POST `/workspaces/{ws}/papers:templates/{id}/trial` | `orange template update ID --try` | try again |
 | DELETE `/workspaces/{ws}/papers:templates/{id}` | `orange template remove ID [--yes]` | remove one of the user's own; papers that use it keep their last build |
 | PATCH `/workspaces/{ws}/papers:templates/{id}` `{venues}` | `orange template update ID --venue V…\|--no-venue` | of which venues a template of the user's own folder is the official one (404 for a project's or built-in one, and for an added venue without a profile) |
 | PUT `…/papers/{pid}/format` `{venue?, template?, page_limit?, page_limit_counts?, short_title?, toml_sha256?}` | `orange paper format W1 [--venue V] [--template ID] [--page-limit N\|none] [--counts main_text\|with_references\|all] [--short-title TEXT\|none]` | §6b → detail; the CLI shows the format and the limit without options, says when nothing changed, and takes a venue's official template along when `--template` is not given |

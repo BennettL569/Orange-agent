@@ -92,6 +92,22 @@ def test_bombs_and_too_many_members_are_refused_before_anything_is_read(monkeypa
         read_zip(packed({"conf.cls": "x"}), "conf.zip")
 
 
+def test_a_member_that_grows_too_much_and_too_much_in_all(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(TemplateTooLarge) as grows:  # below every limit of a single file
+        read_zip(packed({"logo.pdf": b"\0" * 5 * 1024**2}), "conf.zip")
+    assert grows.value.details["kind"] == "size"
+    source = packed({"a.pdf": os.urandom(3000), "b.pdf": os.urandom(3000)})
+    assert len(read_zip(source, "conf.zip").files) == 2
+    with monkeypatch.context() as patch, pytest.raises(TemplateTooLarge):
+        patch.setattr(templatefiles, "MAX_TOTAL_BYTES", 5000)
+        read_zip(source, "conf.zip")
+    monkeypatch.setattr(templatefiles, "MAX_TEXT_BYTES", 5000)
+    assert len(read_zip(source, "conf.zip").files) == 2
+    with pytest.raises(TemplateTooLarge) as text:
+        read_files([("a.tex", b"%" * 3000), ("b.cls", b"%" * 3000)], "conf")
+    assert text.value.details["kind"] == "text"
+
+
 def test_a_style_file_over_the_limit_of_the_source_check_is_named() -> None:
     with pytest.raises(TemplateTooLarge) as large:
         read_zip(packed({"kit/conf.cls": os.urandom(2 * 1024**2 + 1)}), "conf.zip")

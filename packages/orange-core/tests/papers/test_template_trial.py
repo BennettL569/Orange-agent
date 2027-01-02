@@ -5,6 +5,7 @@ publisher are in the repository."""
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import zipfile
@@ -14,8 +15,9 @@ from typing import Any
 import pytest
 from orange_core.papers import PaperService, templatestore
 from orange_core.papers.errors import TemplateNotReady
+from orange_core.papers.model import PaperAuthor
 from orange_core.papers.templatefiles import Source, read_files
-from orange_core.papers.templates import Template
+from orange_core.papers.templates import SAMPLE_PDF, Template
 from orange_core.paths import home_paths
 from orange_core.workspace import Workspace
 
@@ -66,6 +68,10 @@ def pdf_text(pdf: Path) -> str:
     return " ".join(line for _, line in extract_visible_text(pdf).lines())
 
 
+def on_computer(name: str) -> bool:
+    return bool(shutil.which("kpsewhich") and subprocess.run(["kpsewhich", name], capture_output=True, check=False).stdout.strip())
+
+
 def test_an_own_class_becomes_a_template_that_a_paper_can_use(workspace: Workspace) -> None:
     service = PaperService(workspace)
     template = service.add_template(kit(), venue="venue/iclr")
@@ -74,7 +80,7 @@ def test_an_own_class_becomes_a_template_that_a_paper_can_use(workspace: Workspa
     assert (template.id, template.spec.venues, template.state) == ("conf-2027", ["venue/iclr"], "ready")
     assert (trial["columns"], trial["missing"], trial["sample_text"]) == (2, [], [])
     assert template.report["licence"] == "Copyright (c) 2026 the authors of Orange, for tests only"
-    shown = pdf_text(template.root / "sample.pdf")
+    shown = pdf_text(template.root / SAMPLE_PDF)
     assert "Ada Sample" in shown and "Roebling" not in shown and "Words of the sample" not in shown
     switch = next(n for n in template.report["notes"] if n["code"] == "switches")["items"]
     assert switch[0].endswith("%\\conffinal")
@@ -121,9 +127,45 @@ def test_a_class_that_drops_the_abstract_is_not_ready(workspace: Workspace) -> N
 
 
 def test_words_of_the_sample_in_the_pdf_are_not_ready() -> None:
-    keeps = CLASS + "\\AtEndDocument{\\par The Made Up Study of Nothing}\n"
-    _, trial = added(kit(conf_cls=keeps))
+    keeps = SAMPLE.replace("%\\conffinal", "%\\conffinal\n\\AtEndDocument{\\par The Made Up Study of Nothing}")
+    _, trial = added(kit(keeps))
     assert not trial["ok"] and any("Made Up Study" in piece for piece in trial["sample_text"])
+    # what the class prints by itself is no left-over: AAAI's sample is by the association its copyright notice names
+    _, trial = added(kit(conf_cls=CLASS + "\\AtEndDocument{\\par Institute of Nowhere}\n"), name="Notice")
+    assert trial["ok"] and trial["sample_text"] == []
+
+
+def test_what_the_sample_s_preamble_prints_in_every_paper_is_named_with_its_line() -> None:
+    """The mapping keeps the commands of the preamble that it does not know: some only set up the page, others print a
+    made-up name into the page head, a footnote or the properties of the PDF."""
+    kept = (
+        "\\usepackage[pdfsubject={Notes of Nobody Else}]{hyperref}\n\\newcommand{\\headers}[1]{\\AtEndDocument{\\par #1}}\n\\headers{Strangers and Others}\n"
+        "\\newcommand{\\silent}[1]{}\\silent{Words that nobody sees}\n%\\conffinal"
+    )
+    template, trial = added(kit(SAMPLE.replace("%\\conffinal", kept)))
+    assert trial["ok"], trial
+    note = template.report["notes"][0]
+    main = template.main_text().splitlines()
+    assert note["code"] == "sample_lines" and [x.partition(": ")[2] for x in note["items"]] == [
+        "\\usepackage[pdfsubject={Notes of Nobody Else}]{hyperref}", "\\headers{Strangers and Others}",
+    ]  # fmt: skip
+    assert all(main[int(x.partition(":")[0]) - 1] == x.partition(": ")[2] for x in note["items"])
+    assert "sample_lines" in [n["code"] for n in template.open_places]
+    # after a repair the next trial says what is true then; the line of the switch as well
+    repaired = template.main_text().replace("\\headers{Strangers and Others}", "").replace("Notes of Nobody Else", "").replace("%\\conffinal", "\\conffinal")
+    (template.root / "main.tex").write_text(repaired, encoding="utf-8")
+    again = {n["code"]: n["items"] for n in templatestore.try_again(templatestore.get_template(None, template.id)).report["notes"]}
+    assert "sample_lines" not in again and [x.partition(": ")[2] for x in again["switches"]] == ["\\conffinal"]
+
+
+@pytest.mark.parametrize(
+    ("line", "key"), [("\\AtEndDocument{\\cite{nobody}}", "undefined_citations"), ("\\let\\pdfsavepos\\undefined", "no_end")]
+)
+def test_a_sample_with_an_unknown_citation_or_without_an_end_of_the_text_is_not_ready(line: str, key: str) -> None:
+    template, trial = added(kit(SAMPLE.replace("%\\conffinal", line)))
+    assert trial["errors"] == [] and trial["sample_text"] == [] and trial[key], trial
+    assert [k for k in ("undefined_citations", "no_end") if trial[k]] == [key]
+    assert set(trial["found"]) >= {"title", "abstract", "section", "reference"} and template.state == "failed"
 
 
 def test_a_class_that_reads_another_file_of_this_computer_is_refused(tmp_path: Path) -> None:
@@ -132,7 +174,7 @@ def test_a_class_that_reads_another_file_of_this_computer_is_refused(tmp_path: P
     reads = CLASS + f"\\edef\\x{{{secret}}}\\expandafter\\@@input\\x\\relax\n"
     template, trial = added(kit(conf_cls=reads))
     assert not trial["ok"] and "read_outside_build" in [e["code"] for e in trial["errors"]], trial
-    assert not (template.root / "sample.pdf").exists() and not (home_paths().root / "templates/.incoming").exists()
+    assert not (template.root / SAMPLE_PDF).exists() and not (home_paths().root / "templates/.incoming").exists()
 
 
 async def test_the_words_of_a_class_are_data_for_a_model(workspace: Workspace) -> None:
@@ -155,7 +197,7 @@ async def test_the_words_of_a_class_are_data_for_a_model(workspace: Workspace) -
 def test_a_chinese_class_for_pdflatex() -> None:
     """The CJK package prints a bold heading three times, one a little beside the other: the text of the PDF has each
     of its characters three times."""
-    if not (shutil.which("kpsewhich") and subprocess.run(["kpsewhich", "gbsnu00.fd", "c70gbsn.fd"], capture_output=True, check=False).stdout):
+    if not on_computer("c70gbsn.fd"):
         pytest.skip("the CJK fonts are not installed")
     sample = (
         "\\documentclass{conf}\n\\begin{document}\n\\begin{CJK*}{UTF8}{gbsn}\n\\title{某某学报的样稿题名}\n\\author{张三丰 \\\\ 某某大学}\n\\maketitle\n"
@@ -209,17 +251,48 @@ TEX_LIVE = {
 
 @pytest.mark.parametrize("name", TEX_LIVE)
 def test_the_classes_of_tex_live(name: str) -> None:
-    found = shutil.which("kpsewhich") and subprocess.run(["kpsewhich", f"{name}.cls"], capture_output=True, check=False).stdout.strip()
-    if not found:
+    if not on_computer(f"{name}.cls"):
         pytest.skip(f"{name}.cls is not installed")
     template, trial = added(read_files([("sample.tex", TEX_LIVE[name].encode())], f"{name} sample"))
     assert trial["ok"], trial
     assert trial["missing"] == (["appendix"] if name == "IEEEtran" else []), trial  # its conference style prints no title there
     codes = [n["code"] for n in template.report["notes"]]
     assert "class_from_tex_live" in codes and "authors_not_mapped" not in codes
-    assert sorted(p.name for p in template.root.iterdir()) == ["import.json", "main.tex", "sample.pdf", "template.toml"]
+    assert sorted(p.name for p in template.root.iterdir()) == ["import.json", "main.tex", SAMPLE_PDF, "template.toml"]
     if name == "llncs":  # its page head has no room for the title: the short title of a paper helps
         assert template.as_json()["short_title"] is True
+
+
+def paper_with(service: PaperService, template: Template, people: list[PaperAuthor], words: str = "Plain words.") -> str:
+    """The text of the PDF of a paper by ``people``."""
+    paper = service.create(title="On limits", template=template.id, authors=people)
+    (service.ws.root / paper.dir / "sections/introduction.tex").write_text(f"\\section{{One}}\n{words}\n", encoding="utf-8")
+    result = service.build(paper.id)
+    assert result.ok, result.errors
+    return pdf_text(service.pdf_path(paper.id))
+
+
+@pytest.mark.parametrize("marked", [0, 1, 2])
+def test_a_cas_paper_marks_the_right_author_and_has_no_words_of_the_class_in_its_head(workspace: Workspace, marked: int) -> None:
+    if not on_computer("cas-dc.cls"):
+        pytest.skip("cas-dc.cls is not installed")
+    service = PaperService(workspace)
+    template = service.add_template(read_files([("sample.tex", TEX_LIVE["cas-dc"].encode())], "cas 2027"))
+    people = [PaperAuthor(name=f"{n} Example", affiliation="Some Place", corresponding=i == marked) for i, n in enumerate(("Anna", "Bert", "Cara"))]
+    text = paper_with(service, template, people, "\n\n".join(["Plain words that fill the page. " * 30] * 12))
+    assert re.search(r"(Anna|Bert|Cara) Example\s*a\s*,\s*∗", text)[1] == people[marked].name.split()[0], text[:400]  # type: ignore[index]
+    assert "Short Title of the Article" not in text
+
+
+def test_a_chinese_name_or_word_in_an_english_paper(workspace: Workspace) -> None:
+    """graphicx loads another package at the begin of the document: inside the CJK environment LaTeX stops with
+    “Loading a class or package in a group”, as it did with every class that does not load graphicx itself."""
+    if not (on_computer("CJKutf8.sty") and on_computer("c70gbsn.fd")):
+        pytest.skip("the CJK fonts are not installed")
+    service = PaperService(workspace)
+    template = service.add_template(kit())
+    text = paper_with(service, template, [PaperAuthor(name="Li Wei (李伟)")], "The word 中文 means Chinese.")
+    assert "李伟" in text and "中文" in text
 
 
 @pytest.mark.needs_pandoc
@@ -258,9 +331,10 @@ def test_the_publisher_s_files_leave_the_computer_in_no_export(workspace: Worksp
         assert not any(b"ProvidesClass" in data or b"of the publisher" in data for data in files.values())
 
 
-def test_a_page_head_without_room_for_the_title_asks_for_a_short_one(workspace: Workspace) -> None:
+@pytest.mark.parametrize("excessive", ["Length", "Size"])  # of Springer's class, of ICML's style
+def test_a_page_head_without_room_for_the_title_asks_for_a_short_one(workspace: Workspace, excessive: str) -> None:
     head = (
-        "\\newcommand{\\titlerunning}[1]{\\gdef\\running{#1}}\\titlerunning{Title Suppressed Due to Excessive Length}\n"
+        "\\newcommand{\\titlerunning}[1]{\\gdef\\running{#1}}\\titlerunning{Title Suppressed Due to Excessive " + excessive + "}\n"
         "\\def\\ps@plain{\\def\\@oddhead{\\hfil\\running}\\let\\@oddfoot\\@empty}\\pagestyle{plain}\n"
     )
     service = PaperService(workspace)

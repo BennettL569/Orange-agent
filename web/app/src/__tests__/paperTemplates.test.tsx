@@ -194,6 +194,7 @@ describe('the list of templates', () => {
     await user.click(within(own).getByRole('button', { name: 'Details of NeurIPS 2027' }));
     expect((await within(own).findByTestId('template-report')).textContent).toContain('3 pages, two columns');
     await user.click(within(own).getByRole('button', { name: 'Delete NeurIPS 2027' }));
+    expect(own.textContent).toContain('Delete the template NeurIPS 2027? Used by W0001. Papers of other projects may use it too.');
     expect(requestsTo(backend, 'DELETE', /papers:templates/)).toEqual([]);
     await user.click(within(own).getByRole('button', { name: 'Delete' }));
     await screen.findByText('These papers used it and need another template now: W0001');

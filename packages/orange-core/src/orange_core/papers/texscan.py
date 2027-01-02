@@ -29,6 +29,7 @@ import bisect
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Literal
 
 __all__ = [
@@ -42,6 +43,7 @@ __all__ = [
     "control_symbols",
     "control_words",
     "environments",
+    "group_end",
     "printed_text",
     "read_group",
     "regions",
@@ -143,7 +145,6 @@ def _is_tikz_group(text: str, i: int, opener: str) -> bool:
     repetition of ``opener`` (TikZ options ``\\path[draw]`` or coordinates ``\\path (0,0)`` rather
     than ``url.sty``'s ``\\path[a/b[``)."""
     closer = _CLOSE[opener]
-    depth = 0
     j = i + 1
     n = len(text)
     while j < n:
@@ -152,23 +153,22 @@ def _is_tikz_group(text: str, i: int, opener: str) -> bool:
             j += 2
             continue
         if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth < 0:
+            end = group_end(text, j)
+            if end is None:
                 return False
-        elif depth == 0:
-            if ch == closer:
-                return True
-            if ch == opener:
+            j = end
+            continue
+        if ch == closer:
+            return True
+        if ch in ("}", opener):
+            return False
+        if ch == "\n":
+            # do not cross a blank line when looking for a TikZ option/coordinate closer
+            m = j + 1
+            while m < n and text[m] in " \t\r":
+                m += 1
+            if m < n and text[m] == "\n":
                 return False
-            if ch == "\n":
-                # do not cross a blank line when looking for a TikZ option/coordinate closer
-                m = j + 1
-                while m < n and text[m] in " \t\r":
-                    m += 1
-                if m < n and text[m] == "\n":
-                    return False
         j += 1
     return False
 
@@ -182,32 +182,12 @@ def _end_re(env: str) -> re.Pattern[str]:
     return pattern
 
 
-def _braced_end(text: str, i: int) -> int | None:
-    """End (index of the closing brace) of the balanced group opening at ``text[i] == "{"``."""
-    depth = 0
-    n = len(text)
-    j = i
-    while j < n:
-        ch = text[j]
-        if ch == "\\":
-            j += 2
-            continue
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return j
-        j += 1
-    return None
-
-
 def regions(text: str) -> list[Region]:
     """Comments, verbatim text and URL arguments of ``text``, in order (see the module docstring)."""
     out: list[Region] = []
     n = len(text)
     i = 0
-    tikz_depth = 0
+    line_end = tikz_depth = 0
     while i < n:
         ch = text[i]
         if ch == "%":
@@ -232,9 +212,11 @@ def regions(text: str) -> list[Region]:
             k = j + 1 if j < n and text[j] == "*" else j
             if k < n and text[k] not in "\r\n":
                 delim = text[k]
-                close = text.find(delim, k + 1)
-                newline = text.find("\n", k + 1)
-                if close >= 0 and (newline < 0 or close < newline):
+                if line_end <= k:
+                    newline = text.find("\n", k + 1)
+                    line_end = newline if newline >= 0 else n
+                close = text.find(delim, k + 1, line_end)
+                if close >= 0:
                     out.append(Region(k + 1, close, "verbatim"))
                     i = close + 1
                     continue
@@ -245,14 +227,13 @@ def regions(text: str) -> list[Region]:
                 i = j
                 continue
             k = skip_space(text, j)
-            if name == "href" and k < n and text[k] == "[":
-                opt = read_group(text, k, "[")
-                k = skip_space(text, opt[1]) if opt else k
+            if name == "href" and (end := group_end(text, k, "[")) is not None:
+                k = skip_space(text, end)
             if k < n and text[k] == "{":
-                close = _braced_end(text, k)
-                if close is not None:
-                    out.append(Region(k + 1, close, "url", name))
-                    i = close + 1
+                end = group_end(text, k)
+                if end is not None:
+                    out.append(Region(k + 1, end - 1, "url", name))
+                    i = end
                     continue
             elif name in _DELIMITED_URL_COMMANDS and k < n and text[k] != "}":
                 delim = text[k]
@@ -266,25 +247,25 @@ def regions(text: str) -> list[Region]:
             continue
         if name == "begin":
             k = skip_space(text, j)
-            group = read_group(text, k)
-            if group is not None:
-                env = group[0].strip()
+            end = group_end(text, k)
+            if end is not None and end - k < _NEAR:
+                env = text[k + 1 : end - 1].strip()
                 if env in VERBATIM_ENVS:
-                    m = _end_re(env).search(text, group[1])
+                    m = _end_re(env).search(text, end)
                     stop = m.start() if m else n
-                    out.append(Region(group[1], stop, "verbatim"))
+                    out.append(Region(end, stop, "verbatim"))
                     i = m.end() if m else n
                     continue
                 if env in _TIKZ_ENVS:
                     tikz_depth += 1
-                    i = group[1]
+                    i = end
                     continue
         if name == "end":
             k = skip_space(text, j)
-            group = read_group(text, k)
-            if group is not None and group[0].strip() in _TIKZ_ENVS:
+            end = group_end(text, k)
+            if end is not None and end - k < _NEAR and text[k + 1 : end - 1].strip() in _TIKZ_ENVS:
                 tikz_depth = max(0, tikz_depth - 1)
-                i = group[1]
+                i = end
                 continue
         i = j
     return out
@@ -532,6 +513,8 @@ def skip_space(text: str, i: int, *, newlines: bool = True) -> int:
 
 
 _CLOSE = {"{": "}", "[": "]", "(": ")"}
+_NEAR = 60
+_DELIMITERS = re.compile(r"\\.|[{}\[\]()]", re.DOTALL)
 
 
 def read_group(text: str, i: int, opener: str = "{") -> tuple[str, int] | None:
@@ -563,3 +546,57 @@ def read_group(text: str, i: int, opener: str = "{") -> tuple[str, int] | None:
             return text[i + 1 : j], j + 1
         j += 1
     return None
+
+
+def group_end(text: str, i: int, opener: str = "{") -> int | None:
+    """Where the group ends that :func:`read_group` reads at ``i``. For text that comes from elsewhere: beyond the next
+    :data:`_NEAR` characters all groups of ``text`` are looked up in one pass, so that thousands of groups that never
+    close do not cost a pass each."""
+    near = read_group(text[i : i + _NEAR], 0, opener)
+    if near is not None or i + _NEAR >= len(text) or text[i] != opener:
+        return None if near is None else i + near[1]
+    k = i
+    while k and text[k - 1] == "\\":
+        k -= 1
+    if (i - k) % 2:  # an escaped opener: no group of the text
+        found = read_group(text, i, opener)
+        return None if found is None else found[1]
+    return _group_ends(_Same(text)).get(i)
+
+
+class _Same:
+    """A text as a cache key that is compared as an object, not by all of its characters."""
+
+    __slots__ = ("text",)
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def __hash__(self) -> int:
+        return id(self.text)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _Same) and self.text is other.text
+
+
+@lru_cache(maxsize=4)
+def _group_ends(key: _Same) -> dict[int, int]:
+    """Where every group of the text ends, by where it opens; one that never closes is left out."""
+    ends: dict[int, int] = {}
+    levels: list[tuple[int, dict[str, list[int]]]] = [(-1, {"]": [], ")": []})]
+    for m in _DELIMITERS.finditer(key.text):
+        ch, at = m[0], m.start()
+        if ch == "{":
+            levels.append((at, {"]": [], ")": []}))
+        elif ch == "}":
+            opened, _ = levels.pop()
+            if opened >= 0:
+                ends[opened] = at + 1
+            else:
+                levels.append((-1, {"]": [], ")": []}))
+        elif ch in "[(":
+            levels[-1][1][_CLOSE[ch]].append(at)
+        elif ch in "])":
+            ends.update(dict.fromkeys(levels[-1][1][ch], at + 1))
+            levels[-1][1][ch].clear()
+    return ends

@@ -137,8 +137,12 @@ class TexEngine:
 
     def has_tex_file(self, name: str) -> bool:
         """Whether ``kpsewhich`` finds ``name`` (Docker / Tectonic: assumed, they carry a full tree)."""
+        return self.kind != "texlive" or "kpsewhich" not in self.programs or self.find_tex_file(name) is not None
+
+    def find_tex_file(self, name: str) -> Path | None:
+        """Where the TeX Live of this computer has ``name``."""
         if self.kind != "texlive" or "kpsewhich" not in self.programs:
-            return True
+            return None
         try:
             res = subprocess.run(
                 [self.programs["kpsewhich"], name],
@@ -148,8 +152,9 @@ class TexEngine:
                 check=False,
             )
         except (OSError, subprocess.SubprocessError):
-            return False
-        return res.returncode == 0 and bool(res.stdout.strip())
+            return None
+        found = os.fsdecode(res.stdout).strip()
+        return Path(found) if res.returncode == 0 and found else None
 
     def as_json(self) -> dict[str, object]:
         return {

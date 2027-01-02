@@ -2141,22 +2141,23 @@ orange paper mark W1 submittable                # 所有检查都通过时才能
   orange template add iclr2027.zip --venue venue/iclr       # 也可以是文件夹；--name 可以自己取名称
   orange template list                            # 所有模板，以及样稿能不能编译
   orange paper format W1 --template iclr-2027     # 用于这篇论文；投向这个目标的新论文会自动选用
-  orange template update iclr-2027                # 修改文件或更新 TeX Live 之后，重新试编译
+  orange template update iclr-2027 --try          # 修改文件或更新 TeX Live 之后，重新试编译
   orange template remove iclr-2027
   ```
   在网页上：**论文 → 论文模板…**，或者论文页面上的“添加 … 官方模板…”。
   Orange 取出其中的文档类和样式文件，把出版方的样稿改成模板，并用它编译一篇很短的试编译论文。报告会说明试编译的 PDF 里有什么（标题、作者、
-  摘要等）、缺什么，以及需要你留意的地方：只在样稿里出现的部分（检查表、声明）、占位文字，以及模板在哪里切换送审版本和最终版本。
+  摘要等）、缺什么，以及需要你留意的地方：只在样稿里出现的部分（检查表、声明）、占位文字、模板在哪里切换送审版本和最终版本，
+  以及样稿里会印进每篇论文的文字（例如页眉里的示例姓名）：请在模板的 `main.tex` 里修改或删除这几行，然后重新试编译。
   **请打开样稿 PDF，与出版方提供的样稿对照**：Orange 检查的是模板能不能用，而不是它是否符合投稿规定。如果有多份样稿，Orange 会问你用哪一份（`--sample`）。
   试编译不成功的模板会保留，但不能用于论文；报告会指出错误和需要修改的文件。
   请说明它属于哪个期刊或会议（添加时用 `--venue`，或者之后运行 `orange template update <编号> --venue venue/iclr`；`--no-venue` 取消）：这样才会拿页数和它的上限
   比较，投向这个目标的新论文也会自动选用它，模板交给 Orange 选择（`--template none`）的论文也一样。同一个目标有两份模板时，选用编号按字母顺序排在最后的
-  那份，所以名称里最好带上年份。
-- **短标题。** 有的文档类会在页眉印标题，标题太长时印成“Title Suppressed Due to Excessive Length”，Orange 会指出来。请用“更改…”或
-  `orange paper format W1 --short-title "…"` 填写短标题。只有出版方的样稿里有短标题的位置时才会印出。Elsevier 的 `cas` 文档类在你填写之前会印
-  “Short Title of the Article”。
+  那份，所以名称里最好带上年份。替换一份模板（`--replace`）之后，它仍然是原来那些目标的官方模板。
+- **短标题。** 有的文档类会在页眉印标题，标题太长时印成“Title Suppressed Due to Excessive Length”（ICML 是“… Excessive Size”），Orange 会指出来。请用“更改…”或
+  `orange paper format W1 --short-title "…"` 填写短标题。只有出版方的样稿里有短标题的位置时才会印出。
 - **官方模板能做到什么程度。** 试过 TeX Live 自带的文档类（IEEEtran、elsarticle 和 cas、acmart、llncs、mnras），以及 ICLR、ICML、ACL、AAAI、CVPR 的
-  样式文件；没有试过 NeurIPS，也还没有试过出版方原样提供的压缩包。需要 biblatex 或 LuaLaTeX 的模板，以及 REVTeX 和 achemso，不能使用。
+  样式文件；没有试过 NeurIPS，也还没有试过出版方原样提供的压缩包。ICML 会印作者单位和通讯作者的邮箱：请填写这两项，否则那里是空的。
+  AAAI 的样式不允许使用中文字符，姓名里也不行。需要 biblatex 或 LuaLaTeX 的模板，以及 REVTeX 和 achemso，不能使用。
   CCS 分类、highlights、检查表、作者简介，以及中文期刊要求的英文标题和摘要，Orange 不会填写，报告里会列出来。Word 模板、`.rar` 和 `.caj` 文件不是 LaTeX
   模板，Orange 会直接说明。
 - **这些文件在哪里。** 官方模板的文件归出版方所有，保存在本机的 `~/.orange/templates/`，不会放进任何导出内容，也不会放进复现包。换一台电脑时，请用同样的名称

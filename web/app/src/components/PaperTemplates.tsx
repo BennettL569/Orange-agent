@@ -84,7 +84,7 @@ function TemplateRow({ ws, template: x, readOnly }: { ws: string; template: Pape
       {names.length > 0 && <p className="mt-1 text-xs">{t('papers.template.venues', { venues: names.join(', ') })}</p>}
       {asking && (
         <div role="alert" className={`mt-2 flex flex-wrap items-center gap-2 rounded border px-2 py-1 text-sm ${TONE_CLASSES.warning}`}>
-          {remove.isError ? errorText(remove.error) : t('papers.template.confirm_remove', { id: x.name })}
+          {remove.isError ? errorText(remove.error) : t('papers.template.confirm_remove', { id: x.name, papers: x.papers?.join(', ') || 'none' })}
           <button
             type="button"
             className="btn btn-sm"

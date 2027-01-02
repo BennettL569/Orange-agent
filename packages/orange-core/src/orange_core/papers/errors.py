@@ -138,7 +138,8 @@ class PaperPrefixInvalid(ValidationFailed):
 
 
 class TemplateNotFound(NotFoundError):
-    """No paper template with that id in the project, user or built-in templates (``details.template``)."""
+    """No paper template with that id, or none that the user can change (``details``: ``template``; ``layer``, where the
+    one of this id is: ``builtin``, ``project``, ``user`` for one made by hand, else ``none``)."""
 
     code = "papers.template_not_found"
 

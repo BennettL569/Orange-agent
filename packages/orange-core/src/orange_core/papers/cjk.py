@@ -64,9 +64,11 @@ def template_has_cjk(template_text: str) -> bool:
 
 # CJK@addcmap off: no duplicate /ToUnicode when pdfTeX writes its own. CJKbold = CJKnormal: CJK's bold
 # prints each glyph three times ("引引引言言言"), so Chinese in headings is set in normal weight. CJK,
-# not CJK*: the space after a Chinese word stays. The labelled hook and rule close the CJK group before
-# natbib compares its citations (else "multiply defined" and extra runs). \protected\def, not
-# \DeclareRobustCommand: the saved copy would call itself.
+# not CJK*: the space after a Chinese word stays. It opens behind everything that packages do at the
+# begin of the document: graphicx and some classes load another package there, which LaTeX refuses in
+# a group. The labelled hook and rule close the CJK group before natbib compares its citations (else
+# "multiply defined" and extra runs). \protected\def, not \DeclareRobustCommand: the saved copy would
+# call itself.
 # Save LaTeX's UTF-8 byte definitions before \begin{CJK} and restore them afterwards for labels,
 # links and upper-casing. Only the final typesetting step goes to CJK. On LaTeX before 2022-06
 # the \ifdefined leaves CJK's own definitions in place. In math the math font would print another
@@ -97,7 +99,7 @@ CJK_PREAMBLE = r"""% Chinese characters in an English paper: CJKutf8 with the Ar
     \def\UTFviii@three@octets@combine{\CJK@XXX}%
     \def\UTFviii@four@octets@combine{\CJK@XXXX}%
   \fi}
-\AddToHook{begindocument}[orange-cjk]{\orange@cjkbegin}
+\AddToHook{begindocument/end}[orange-cjk]{\orange@cjkbegin}
 \AddToHook{enddocument}[orange-cjk]{\clearpage\end{CJK}}
 \DeclareHookRule{enddocument}{orange-cjk}{before}{natbib}
 \makeatother

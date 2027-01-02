@@ -2972,6 +2972,8 @@ export interface PaperTemplate {
   short_title: boolean;
   /** One of the project that is used instead of the user's own with the same id. */
   hides_user_template?: boolean;
+  /** The papers of this project that use it (in the list only). */
+  papers?: string[];
 }
 
 /** Something to look at in an official template: `papers.template.note.<code>`. */

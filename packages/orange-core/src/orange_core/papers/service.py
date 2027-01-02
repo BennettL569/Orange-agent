@@ -117,6 +117,7 @@ from orange_core.papers.templates import (
     default_template_id,
     get_template,
     list_templates,
+    not_yours,
     set_venues,
     venue_templates,
 )
@@ -850,10 +851,16 @@ class PaperService:
         return set_venues(self.ws, template_id, [v if v in before else self._check_venue(v) or v for v in venues])
 
     def templates(self, locale: str = "en") -> list[dict[str, Any]]:
-        """Every template as the clients list it. ``hides_user_template``: the project brings one of the same id."""
+        """Every template as the clients list it. ``hides_user_template``: the project brings one of the same id;
+        ``papers``: those of this project that use it."""
         own = home_paths(create=False).root / "templates"
+        papers = self.list()
         return [
-            tpl.as_json(locale) | {"hides_user_template": tpl.layer == "project" and (own / tpl.id).is_dir()}
+            tpl.as_json(locale)
+            | {
+                "hides_user_template": tpl.layer == "project" and (own / tpl.id).is_dir(),
+                "papers": [p.id for p in papers if p.template == tpl.id],
+            }
             for tpl in list_templates(self.ws)
         ]
 
@@ -872,9 +879,12 @@ class PaperService:
 
     def own_template(self, template_id: str) -> Template:
         """A template of the user's own folder, also when the project brings one of the same id."""
-        template = get_template(None, template_id)
-        if template.layer != "user":
-            raise TemplateNotFound(f"{template_id!r} is not one of your own templates", details={"template": template_id})
+        try:
+            template = get_template(None, template_id)
+        except TemplateNotFound:
+            template = None
+        if template is None or template.layer != "user":
+            raise not_yours(self.ws, template_id)
         return template
 
     def try_template(self, template_id: str) -> Template:
@@ -883,7 +893,7 @@ class PaperService:
     def remove_template(self, template_id: str) -> list[str]:
         """Delete a template of the user's own folder; the papers of this project that used it."""
         papers = self.papers_with_template(template_id)
-        templatestore.remove(template_id)
+        templatestore.remove(template_id, self.ws)
         return papers
 
     def venue_templates(self, venue: str | None, language: str) -> list[Template]:

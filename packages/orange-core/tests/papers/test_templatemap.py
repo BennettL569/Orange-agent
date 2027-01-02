@@ -4,9 +4,11 @@ of our own in the manner of the classes; no file of a publisher, no TeX."""
 from __future__ import annotations
 
 import re
+import time
 
 import pytest
-from orange_core.papers.templatemap import Mapped, convert, in_use, read_sample, view
+from orange_core.papers.sanitize import sanitize_template_files
+from orange_core.papers.templatemap import Mapped, convert, in_use, read_sample, sample_lines, switches, view
 
 ONE = "\\section{Introduction}\nText.\n\\bibliographystyle{plain}\n\\bibliography{refs}\n"
 
@@ -15,9 +17,11 @@ def sample(front: str, *, preamble: str = "", options: str = "", cls: str = "con
     return f"\\documentclass{options}{{{cls}}}\n{preamble}\n\\begin{{document}}\n{front}\n{rest}\\end{{document}}\n"
 
 
-def mapped(text: str, files: dict[str, str] | None = None, styles: dict[str, str] | None = None, bst: list[str] | None = None) -> Mapped:
+def mapped(
+    text: str, files: dict[str, str] | None = None, styles: dict[str, str] | None = None, bst: list[str] | None = None, tex_live: dict[str, str] | None = None
+) -> Mapped:
     files = files or {}
-    return convert(text, lambda name: files.get(name) or files.get(name + ".tex"), styles or {}, bst or [])
+    return convert(text, lambda name: files.get(name) or files.get(name + ".tex"), styles or {}, bst or [], (tex_live or {}).get)
 
 
 def notes(m: Mapped) -> dict[str, list[str]]:
@@ -37,6 +41,9 @@ AUTHORS = {
     "elsarticle": "\\author[1]{Janet Roebling\\corref{cor}}\n\\ead{jane@some.place}\n\\affiliation[1]{organization={Some Place}}\n\\cortext[cor]{Main author}",
     "acm": "\\author{Janet Roebling}\n\\affiliation{\\institution{Some Place}\\country{Utopia}}\n\\email{jane@some.place}",
     "llncs": "\\author{Janet Roebling\\inst{1} \\and John Doe\\inst{2}}\n\\institute{Some Place \\and Other Place}",
+    "cas": "\\author[1]{Janet Roebling}[orcid=0]\n\\cormark[1]\n\\ead{jane@some.place}\n\\affiliation[1]{organization={Some Place}}\n\\cortext[1]{Main author}",
+    "icml": "\\begin{icmlauthorlist}\n\\icmlauthor{Janet Roebling}{yyy}\n\\end{icmlauthorlist}\n\\icmlaffiliation{yyy}{Some Place}\n"
+    "\\icmlcorrespondingauthor{Janet Roebling}{jane@some.place}",
     "aaai": "\\author{Janet Roebling\\textsuperscript{\\rm 1}}\n\\affiliations{\\textsuperscript{\\rm 1}Some Place}",
 }
 
@@ -46,7 +53,8 @@ def test_the_author_block_of_the_sample_says_how_the_class_writes_authors(style:
     m = mapped(sample(f"\\title{{A Made Up Study}}\n{AUTHORS[style]}\n\\maketitle\n\\begin{{abstract}}Words.\\end{{abstract}}"))
     assert m.front.authors == style
     marker = "\\author{@@ORANGE_AUTHORS@@}" if style == "article" else "@@ORANGE_AUTHORS@@"
-    assert body(m) == f"\\title{{@@ORANGE_TITLE@@}}\n{marker}\n\\maketitle\n@@ORANGE_ABSTRACT@@"
+    running = "@@ORANGE_RUNNING@@\n" if style == "cas" else ""  # without a short title the class prints words of its own
+    assert body(m) == f"\\title{{@@ORANGE_TITLE@@}}\n{running}{marker}\n\\maketitle\n@@ORANGE_ABSTRACT@@"
     for word in ("Jane", "John", "Some Place", "Made Up", "Words", "Utopia"):
         assert word not in m.main
     assert "authors_not_mapped" not in notes(m)
@@ -55,12 +63,59 @@ def test_the_author_block_of_the_sample_says_how_the_class_writes_authors(style:
 
 @pytest.mark.parametrize(
     "block",
-    ["\\author{Janet Roebling}\\affil{Some Place}", "\\icmlauthor{Janet Roebling}{yyy}\n\\icmlaffiliation{yyy}{Some Place}", "\\institute{Some Place}"],
+    ["\\author{Janet Roebling}\\affil{Some Place}", "\\institute{Some Place}"],
 )
 def test_authors_of_an_unknown_kind_are_not_guessed(block: str) -> None:
     m = mapped(sample(f"\\title{{A}}\n{block}\n\\maketitle"))
     assert m.front.authors == "none" and "authors_not_mapped" in notes(m)
     assert "Jane" not in m.main and "Some Place" not in m.main
+
+
+@pytest.mark.parametrize(
+    ("between", "kept"), [("\\and", "and"), ("\\And", "And"), ("\\AND", "AND"), ("\\AND John Smith \\And", "And")]
+)
+def test_the_sample_s_own_command_between_two_authors_is_kept(between: str, kept: str) -> None:
+    m = mapped(sample(f"\\title{{A}}\n\\author{{Janet Roebling {between} John Doe}}\n\\maketitle"))
+    assert (m.front.authors, m.front.author_separator) == ("article", kept)
+
+
+def test_words_that_the_class_prints_itself_are_not_made_up() -> None:
+    notice = "\\def\\notice{Copyright, Association for  the\n Advancement of Things.}\n% Janet Roebling\n"
+    text = sample("\\title{A Made Up Study}\n\\author{Association for the Advancement of Things \\\\ Janet Roebling}\n\\maketitle")
+    assert mapped(text, styles={"conf": notice}).sample_text == ["A Made Up Study", "Janet Roebling"]
+    assert mapped(text, tex_live={"conf.cls": notice}).sample_text == ["A Made Up Study", "Janet Roebling"]
+    assert len(mapped(text, styles={"conf": ""}).sample_text) == 3
+
+
+def test_lines_of_the_sample_that_the_pdf_shows_are_named() -> None:
+    main = "\\documentclass{conf}\n\\fancyhead[L]{Smith and Jones}\n% \\corres{Smith and Jones}\n\\secondnote{Never printed here}\n\\begin{document}\n"
+    found = sample_lines({"main.tex": main, "parts/a.tex": "\n\\def\\x{Smith and Jones}"}, lambda piece: "Smith and Jones" in piece)
+    assert found == ["2: \\fancyhead[L]{Smith and Jones}", "parts/a.tex:2: \\def\\x{Smith and Jones}"]
+
+
+@pytest.mark.parametrize(
+    ("unit", "end"),
+    [
+        ("\\usepackage[", ""), ("\\x{", ""), ("\\title{", ""), ("\\begin{", ""), ("\\url{", ""), ("\\href[", ""), ("\\newtheorem[", ""), ("\\iffalse a\\fi\n", ""),
+        ("\\begin{x}\n", ""), ("\\usepackage" + " " * 90_000, ""), ("\\twocolumn[", "]"), ("\\x{", "}"), ("\\input{", ""),
+    ],
+)  # fmt: skip
+def test_a_sample_made_to_take_forever_takes_a_moment(unit: str, end: str) -> None:
+    """Work in proportion to the text: with the square of it, 100 KB would keep the server busy for minutes."""
+    times = 100_000 // len(unit + end)
+    text = unit * times + end * times
+    began = time.process_time()
+    for hostile in (sample("\\title{A}", preamble=text), sample(f"{text}\n\\title{{A}}\n\\maketitle")):
+        if read_sample(hostile) is not None:
+            m = mapped(hostile, styles={"conf": text})
+            sanitize_template_files({"main.tex": m.main.encode(), "conf.cls": text.encode()})
+    assert time.process_time() - began < 8
+
+
+def test_files_that_input_one_another_are_read_once() -> None:
+    files = {f"{name}.tex": f"{name} words.\n" + f"\\input{{{other}}}\n" * 30 for name, other in ("ab", "bc", "cd", "da")}
+    m = mapped(sample("\\title{A}\n\\maketitle\n\\input{a}\n\\input{a}"), files)
+    assert len(" ".join(notes(m)["left_out"])) < 200
 
 
 def test_the_abstract_stays_where_the_class_wants_it() -> None:
@@ -177,14 +232,20 @@ def test_the_reference_style(front: str, styles: dict[str, str], bst: list[str],
     assert m.style == style and ("style_unknown" in notes(m)) is asked
 
 
+def test_the_reference_style_of_a_class_in_tex_live() -> None:
+    text = sample("\\title{A}\n\\maketitle", rest="\\section{One}\n\\bibliography{refs}\n")
+    assert mapped(text, tex_live={"conf.cls": "\\bibliographystyle{own}"}).style == "-"
+    assert mapped(text, tex_live={"conf.cls": "% \\bibliographystyle{own}", "conf.bst": ""}).style == "conf"
+
+
 def test_switches_between_the_versions_are_named_with_their_line() -> None:
     styles = {"conf": "\\newif\\iffinal\n\\def\\conffinal{\\finaltrue}\n\\DeclareOption{review}{}", "conf2": ""}
     text = sample("\\title{A}\n\\maketitle", preamble="\\usepackage[review]{conf}\n%\\conffinal\n% \\unknowncommand", cls="article")
-    m = mapped(text, styles=styles)
-    switches = notes(m)["switches"]
-    line = next(n for n, x in enumerate(m.main.splitlines(), 1) if x == "%\\conffinal")
-    assert any(x.startswith(f"{line}: %\\conffinal") for x in switches) and any("[review]" in x for x in switches)
-    assert not any("unknowncommand" in x for x in switches)
+    main = mapped(text, styles=styles).main
+    found = switches(main, styles)
+    line = next(n for n, x in enumerate(main.splitlines(), 1) if x == "%\\conffinal")
+    assert any(x.startswith(f"{line}: %\\conffinal") for x in found) and any("[review]" in x for x in found)
+    assert not any("unknowncommand" in x for x in found)
     assert list(in_use(text, styles)) == ["conf"]
 
 

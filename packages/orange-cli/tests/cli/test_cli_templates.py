@@ -169,6 +169,16 @@ def test_list_update_and_remove(server: FakeServer, lang: str) -> None:
         assert result.exit_code == 2 and t("errors.cli.template.nothing_to_update", lang) in result.output
 
     delete = server.json("DELETE", server.wpath("/papers:templates/conf-2027"), {"papers": ["W0001"]})
-    assert run_cli(["template", "remove", "conf-2027", "--lang", lang], input="n\n").exit_code != 0 and not delete.calls
+    for papers, named in (([], "none"), (["W0001", "W0003"], "W0001, W0003")):  # the question says which papers use it
+        server.json("GET", server.wpath("/papers:templates"), {"items": [general, {**TEMPLATE, "papers": papers}, {**hides, "papers": ["W0002"]}]})
+        asked = run_cli(["template", "remove", "conf-2027", "--lang", lang], input="n\n", env=WIDE)
+        assert asked.exit_code != 0 and not delete.calls and t("papers.template.confirm_remove", lang, id="conf-2027", papers=named) in asked.output
+    # the project's own one of the same id is not the one that goes
+    other = run_cli(["template", "remove", "ours", "--lang", lang], input="n\n", env=WIDE)
+    assert t("papers.template.confirm_remove", lang, id="ours", papers="none") in other.output
+    # one of Orange: no question, the server says why not
+    server.error("DELETE", server.wpath("/papers:templates/article-en"), "papers.template_not_found", 404, template="article-en", layer="builtin")
+    refused = run_cli(["template", "remove", "article-en", "--lang", lang], env=WIDE)
+    assert refused.exit_code == 1 and t("errors.papers.template_not_found", lang, template="article-en", layer="builtin") in refused.output
     result = run_cli(["template", "remove", "conf-2027", "--yes", "--lang", lang], env=WIDE)
     assert result.exit_code == 0 and t("papers.template.was_used", lang, papers="W0001") in result.output

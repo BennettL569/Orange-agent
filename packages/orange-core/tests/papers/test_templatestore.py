@@ -8,12 +8,14 @@ import json
 import os
 import shutil
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import filelock
 import pytest
+from orange_core.i18n import error_message
 from orange_core.papers import PaperService, templatestore
 from orange_core.papers.errors import (
     TemplateBusy,
@@ -25,8 +27,9 @@ from orange_core.papers.errors import (
     TemplateNotFound,
     TemplateSampleUnusable,
 )
+from orange_core.papers.model import PaperAuthor
 from orange_core.papers.templatefiles import Source, read_files
-from orange_core.papers.templates import Template, get_template, list_templates
+from orange_core.papers.templates import SAMPLE_PDF, Template, get_template, list_templates
 from orange_core.paths import home_paths
 from orange_core.workspace import Workspace
 
@@ -47,14 +50,16 @@ KIT: dict[str, str | bytes | None] = {"conf.cls": CLASS, "sample.tex": SAMPLE}
 @pytest.fixture(autouse=True)
 def no_tex(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """A computer with TeX Live where every sample builds (``ok``), without running it."""
-    fake = SimpleNamespace(ok=True, installed={"article.cls", "IEEEtran.cls"})
+    fake = SimpleNamespace(ok=True, installed={"article.cls", "IEEEtran.cls"}, during=lambda: None)
 
     def tried(template: Template, report: dict[str, Any], _paper: Path, into: Path) -> None:
         report["trial"] = {"ok": fake.ok, "template_sha256": template.sha256, "missing": [], "errors": []}
         (into / "import.json").write_text(json.dumps(report), encoding="utf-8")
+        fake.during()
 
+    engine = SimpleNamespace(has_tex_file=lambda n: n in fake.installed, find_tex_file=lambda n: None)
     monkeypatch.setattr(templatestore, "_try", tried)
-    monkeypatch.setattr(templatestore, "discover_engine", lambda *_a, **_k: SimpleNamespace(has_tex_file=lambda n: n in fake.installed))
+    monkeypatch.setattr(templatestore, "discover_engine", lambda *_a, **_k: engine)
     return fake
 
 
@@ -114,6 +119,31 @@ def test_a_template_with_a_command_that_runs_programs_leaves_nothing(root: Path)
     assert names(root) == []
 
 
+def test_a_forbidden_command_in_a_file_that_the_sample_does_not_use(root: Path) -> None:
+    """Elsevier's kit has a style file with ``\\write18`` that only its manual loads."""
+    runs = "\\ProvidesPackage{manual}\\immediate\\write18{rm}\n"
+    template = templatestore.add(source({**KIT, "manual.sty": runs, "fine.sty": "x", "manual.tex": "\\documentclass{conf}\\usepackage{manual}"}))
+    assert template.spec.files == ["conf.cls", "fine.sty"]
+    assert {"why": "refused", "count": 1, "files": ["manual.sty"]} in template.report["unused"]
+    for used in (
+        {"conf.cls": CLASS + "\\RequirePackage{manual}\n"},
+        {"sample.tex": SAMPLE.replace("\\maketitle", "\\input{manual.sty}\\maketitle")},
+        {"sample.tex": SAMPLE.replace("\\maketitle", "\\input{macros}\\maketitle"), "macros.tex": "\\usepackage{manual}"},
+    ):
+        with pytest.raises(TemplateInvalid) as refused:
+            templatestore.add(source({**KIT, "manual.sty": runs, **used}), name="Other")
+        assert refused.value.details["file"] == "manual.sty"
+    assert names(root) == ["conf-2027"]
+
+
+def test_a_picture_of_the_publisher_called_sample_stays_as_it_is() -> None:
+    template = templatestore.add(source({**KIT, "sample.pdf": b"%PDF of the publisher", "conf.cls": CLASS + "\\typeout{This is a sample class}\n"}))
+    assert template.data["sample.pdf"] == b"%PDF of the publisher" and template.state == "ready"
+    shows: dict[str, str | bytes | None] = {"conf.cls": CLASS + "\\includegraphics{orange-sample}\n", SAMPLE_PDF: b"x"}
+    other = templatestore.add(source({**KIT, **shows}), name="Other")
+    assert SAMPLE_PDF not in other.spec.files and other.report["unused"] == [{"why": "reserved", "count": 1, "files": [SAMPLE_PDF]}]
+
+
 def test_the_class_must_be_in_the_files_or_in_tex_live(no_tex: SimpleNamespace) -> None:
     with pytest.raises(TemplateClassMissing) as missing:
         templatestore.add(source({"sample.tex": SAMPLE}))
@@ -171,6 +201,83 @@ def test_a_taken_name_is_refused_with_the_papers_that_use_it(workspace: Workspac
     for tid in ("conf-2027", "article-en", "..", "../templates", ".incoming"):
         with pytest.raises(TemplateNotFound):
             service.remove_template(tid)
+
+
+def test_a_replaced_template_stays_the_official_one_of_its_venues(workspace: Workspace) -> None:
+    service = PaperService(workspace)
+    service.add_template(source(KIT), venue="venue/iclr")
+    assert service.add_template(source(KIT), replace=True).spec.venues == ["venue/iclr"]
+    assert service.add_template(source(KIT), replace=True, venue="venue/neurips").spec.venues == ["venue/iclr", "venue/neurips"]
+
+
+def test_a_trial_says_nothing_about_a_template_that_changed_meanwhile(no_tex: SimpleNamespace, root: Path) -> None:
+    old = templatestore.add(source(KIT))
+    fresh: list[Template] = []
+
+    def replaced() -> None:
+        no_tex.during = lambda: None
+        fresh.append(templatestore.add(source({**KIT, "conf.cls": CLASS + "% new\n"}), replace=True))
+
+    no_tex.during = replaced
+    after = templatestore.try_again(old)
+    assert after.sha256 == fresh[0].sha256 and after.report == fresh[0].report and after.state == "ready"
+
+    def edited() -> None:
+        (root / "conf-2027/conf.cls").write_text(CLASS + "% by hand\n", encoding="utf-8")
+
+    no_tex.during = edited
+    assert templatestore.try_again(after).state == "changed"
+
+    def deleted() -> None:
+        no_tex.during = lambda: None
+        templatestore.remove("conf-2027")
+
+    no_tex.during = deleted
+    with pytest.raises(TemplateNotFound):
+        templatestore.try_again(get_template(None, "conf-2027"))
+    assert names(root) == []
+
+
+def test_deleting_or_adding_the_same_template_at_once(root: Path) -> None:
+    templatestore.add(source(KIT))
+
+    def removed(_n: int) -> str:
+        try:
+            templatestore.remove("conf-2027")
+        except TemplateNotFound:
+            return "not found"
+        return "removed"
+
+    with ThreadPoolExecutor(4) as pool:
+        assert sorted(pool.map(removed, range(4))) == ["not found"] * 3 + ["removed"]
+
+    def added(_n: int) -> str:
+        try:
+            templatestore.add(source(KIT))
+        except TemplateExists:
+            return "taken"
+        return "added"
+
+    with ThreadPoolExecutor(4) as pool:
+        assert sorted(pool.map(added, range(4))) == ["added"] + ["taken"] * 3
+    assert names(root) == ["conf-2027"]
+    with filelock.FileLock(str(root / ".lock")), pytest.MonkeyPatch.context() as patch, pytest.raises(TemplateBusy):
+        patch.setattr(templatestore, "_LOCK_TIMEOUT_S", 0.1)
+        templatestore.add(source(KIT), replace=True)
+
+
+def test_a_template_that_cannot_be_changed_says_whose_it_is(workspace: Workspace) -> None:
+    service = PaperService(workspace)
+    shutil.copytree(get_template(None, "article-en").root, workspace.root / ".orange/templates/ours")
+    (toml := workspace.root / ".orange/templates/ours/template.toml").write_text(toml.read_text().replace('"article-en"', '"ours"'))
+    for tid, layer in (("article-en", "builtin"), ("ours", "project"), ("gone", "none")):
+        for change in (service.remove_template, service.own_template, lambda tid: service.set_template_venues(tid, ["venue/iclr"])):
+            with pytest.raises(TemplateNotFound) as refused:
+                change(tid)
+            assert dict(refused.value.details) == {"template": tid, "layer": layer}
+            for locale in ("en", "zh-CN"):
+                text = error_message("papers.template_not_found", locale, **refused.value.details)
+                assert tid in text and "{" not in text
 
 
 def test_a_stop_between_the_two_renames_brings_the_old_template_back(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -250,6 +357,8 @@ def test_a_template_of_the_project_stands_before_the_users_own(workspace: Worksp
     listed = {t["id"]: t for t in service.templates()}
     assert (listed["conf-2027"]["layer"], listed["conf-2027"]["hides_user_template"]) == ("project", True)
     assert not listed["article-en"]["hides_user_template"]
+    paper = service.create(title="On limits", template="conf-2027")
+    assert {t["id"]: t["papers"] for t in service.templates()} == {"conf-2027": [paper.id], "article-en": [], "article-zh-cn": []}
     assert service.own_template("conf-2027").root == own.root
     service.remove_template("conf-2027")
     assert get_template(workspace, "conf-2027").layer == "project" and not own.root.exists()
@@ -291,3 +400,24 @@ def test_a_short_title_goes_where_the_class_prints_it(workspace: Workspace) -> N
     assert service.detail(paper.id)["format"] is None or service.detail(paper.id)["format"]["short_title"] == "On limits & more"
     service.set_format(paper.id, {"short_title": None})
     assert "\\titlerunning" not in main() and "short_title" not in (workspace.root / paper.dir / "paper.toml").read_text()
+
+
+def test_the_author_block_as_cas_icml_and_acl_want_it() -> None:
+    from orange_core.papers.build import _authors_tex
+
+    ada = PaperAuthor(name="Ada Lovelace", affiliation="Place & Co", email="ada@place.example")
+    alan = PaperAuthor(name="Alan Turing", affiliation="Other Place", corresponding=True)
+    kurt = PaperAuthor(name="Kurt Goedel")
+    cas = _authors_tex([ada, alan], "en", "cas")
+    assert "\\author[1]{Ada Lovelace}\n" in cas and "\\author[2]{Alan Turing}\\cormark[1]\n" in cas and "\\cortext[1]{" in cas
+    assert "\\cormark" not in _authors_tex([ada, kurt], "en", "cas")
+    icml = _authors_tex([ada, alan, kurt], "en", "icml").splitlines()
+    assert icml == [
+        "\\begin{icmlauthorlist}", "\\icmlauthor{Ada Lovelace}{place1}", "\\icmlauthor{Alan Turing}{place2}", "\\icmlauthor{Kurt Goedel}{}",
+        "\\end{icmlauthorlist}", "\\icmlaffiliation{place1}{Place \\& Co}", "\\icmlaffiliation{place2}{Other Place}", "\\icmlcorrespondingauthor{Alan Turing}{}",
+    ]  # fmt: skip
+    # the style prints an error into the paper when one of the two is missing
+    alone = _authors_tex([kurt], "en", "icml")
+    assert "\\icmlauthor{Kurt Goedel}{place1}" in alone and "\\icmlaffiliation{place1}{}" in alone and "\\icmlcorrespondingauthor{Kurt Goedel}{}" in alone
+    assert "\\icmlcorrespondingauthor{Ada Lovelace}{ada@place.example}" in _authors_tex([kurt, ada], "en", "icml")
+    assert " \\And " in _authors_tex([ada, alan], "en", "article", "And") and "\\and" not in _authors_tex([ada, alan], "en", "article", "AND")

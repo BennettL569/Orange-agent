@@ -10,7 +10,8 @@ Paper projects (``orange_core.papers.PaperService``):
   ``venues``: whose official template it is; with ``venue``: ``official`` says whether it is one of this venue
   for papers in ``language``, those first, the automatic choice at the top; ``imported``; ``state``: ``ready |
   failed | changed``, only a ready one can be used; ``open_places``: ``[{code, items}]``, what Orange leaves empty
-  in every paper; ``short_title``: it has a place for one; ``hides_user_template``);
+  in every paper; ``short_title``: it has a place for one; ``hides_user_template``; ``papers``: the ids of those
+  of this project that use it);
 * ``POST …/papers:templates`` ``{name, content_base64 | files: [{path, content_base64: str | null}], venue?, title?,
   sample?, replace?}`` → 201 ``{template, report}``: an official template as its publisher offers it, a zip or the
   files of a folder (``null``: a file that is only named), added to the user's own folder and tried (some seconds of
@@ -23,7 +24,7 @@ Paper projects (``orange_core.papers.PaperService``):
   pages, columns, found, missing, errors, sample_text, …}}``; ``POST …/papers:templates/{tid}/trial`` → the same after
   another build of the sample; ``GET …/papers:templates/{tid}/sample`` → its PDF, inline;
   ``DELETE …/papers:templates/{tid}`` → ``{papers: [id]}``, those of this project that used it (one of the user's own
-  templates, else 404 ``papers.template_not_found``);
+  templates, else 404 ``papers.template_not_found``, ``details.layer``: where the one of this id is);
 * ``PATCH …/papers:templates/{tid}`` ``{venues: [id]}`` → the template: whose official template it is (only one
   in the user's own folder, else 404 ``papers.template_not_found``; a venue that is added needs a profile, else
   404 ``venues.not_found``);
@@ -431,7 +432,7 @@ def paper_template_sample(ow: WorkspaceDep, tid: str) -> Response:
     try:
         data = paper_files.read_bytes(template.root, template.root / SAMPLE_PDF)
     except OSError as exc:
-        raise TemplateNotFound(f"template {tid} has no sample PDF", details={"template": tid}) from exc
+        raise TemplateNotFound(f"template {tid} has no sample PDF", details={"template": tid, "layer": "none"}) from exc
     return _inline_pdf(data, tid)
 
 

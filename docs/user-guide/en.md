@@ -2620,26 +2620,28 @@ orange paper mark W1 submittable                # only when every check passes
   orange template add iclr2027.zip --venue venue/iclr       # a folder works too; --name gives it a name of your choice
   orange template list                            # all templates, and whether their sample builds
   orange paper format W1 --template iclr-2027     # use it; new papers for the venue take it by themselves
-  orange template update iclr-2027                # try it again, after a repair or an update of TeX Live
+  orange template update iclr-2027 --try          # try it again, after a repair or an update of TeX Live
   orange template remove iclr-2027
   ```
   In the web UI: **Papers → Paper templates…**, or the button **Add the official template of …** on a paper's page.
   Orange takes the class and style files out of it, turns the publisher's sample paper into a template, and builds a small
   trial paper with it. The report says what the PDF of the trial holds (title, authors, abstract …), what is missing, and what you should look
   at: parts that only the sample mentions (a checklist, a statement), placeholders, where the template switches
-  between the version for the reviewers and the final one. **Open the sample PDF and compare it with the publisher's**: Orange checks that
+  between the version for the reviewers and the final one, and lines of the sample whose text is printed in every paper (a made-up name
+  in the page head, say): change or remove those in the template's `main.tex`, then try again. **Open the sample PDF and compare it with the publisher's**: Orange checks that
   the template works, not that it follows the venue's rules. When there are several sample papers, Orange asks which one fits (`--sample`).
   A template whose trial does not build is kept, but no paper can use it; the report names the error and the file to repair.
   Say of which venue it is (`--venue`, or later `orange template update ID --venue venue/iclr`; `--no-venue` takes that back):
   only then are your pages compared with the venue's limit, and a new paper for this venue takes the template by itself, as does a
   paper whose template you left to Orange (`--template none`). Of two for the same venue, the one whose id comes last in the alphabet
-  counts, so name them with the year.
+  counts, so name them with the year. A template that you replace (`--replace`) stays the official one of the same venues.
 - **Short title.** Some classes print the title in the page head, and "Title Suppressed Due to Excessive Length" when it is too
-  long: Orange points that out. Give the paper a short title, with **Change…** or `orange paper format W1 --short-title "…"`. It is printed only when the
-  publisher's sample shows a place for one. Elsevier's `cas` classes print "Short Title of the Article" until you do.
+  long (ICML: "… Excessive Size"): Orange points that out. Give the paper a short title, with **Change…** or `orange paper format W1 --short-title "…"`. It is printed only when the
+  publisher's sample shows a place for one.
 - **What official templates can and cannot do.** Tried with the classes of TeX Live (IEEEtran, elsarticle and cas, acmart, llncs,
   mnras) and with the style files of ICLR, ICML, ACL, AAAI and CVPR; not with NeurIPS, and not yet with the archives exactly as
-  publishers offer them. Templates that need biblatex or LuaLaTeX, and REVTeX and achemso, do not work. CCS concepts, highlights,
+  publishers offer them. ICML prints an affiliation and the e-mail address of the corresponding author: enter both, else
+  their places stay empty. AAAI's style allows no Chinese characters, also not in a name. Templates that need biblatex or LuaLaTeX, and REVTeX and achemso, do not work. CCS concepts, highlights,
   checklists, biographies and an English title or abstract of a Chinese journal are not filled in; the report names them. Word templates and
   `.rar` or `.caj` files are not LaTeX templates, and Orange says so.
 - **Where the files are.** The files of an official template belong to its publisher. They stay in `~/.orange/templates/` on this computer: Orange

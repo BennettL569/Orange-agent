@@ -238,9 +238,9 @@ def uncounted_sections(toml: PaperToml, names: Iterable[str]) -> tuple[str, ...]
     return tuple(reversed(found))
 
 
-def _authors_tex(authors: Sequence[PaperAuthor], language: str, style: str = "article") -> str:
-    """The author block in the manner of the class (``style``: :class:`~orange_core.papers.templates.Front`): for
-    ``article`` what stands in ``\\author{…}``, else whole commands."""
+def _authors_tex(authors: Sequence[PaperAuthor], language: str, style: str = "article", separator: str = "and") -> str:
+    """The author block in the manner of the class (``style``, ``separator``: :class:`~orange_core.papers.templates.Front`):
+    for ``article`` what stands in ``\\author{…}``, else whole commands."""
     if style == "none":
         return ""
     places = list(dict.fromkeys(a.affiliation for a in authors if a.affiliation))
@@ -265,13 +265,14 @@ def _authors_tex(authors: Sequence[PaperAuthor], language: str, style: str = "ar
             for a in authors
         ]
         return "\\author{" + "\n\\and\n".join(blocks) + "}"
-    if style == "elsarticle":
+    if style in ("elsarticle", "cas"):
+        inside, behind = ("\\corref{cor}", "") if style == "elsarticle" else ("", "\\cormark[1]")
         lines = []
         for a in authors:
-            lines.append("\\author" + mark(a, "[%d]") + "{" + name(a) + ("\\corref{cor}" if a.corresponding else "") + "}")
+            lines.append("\\author" + mark(a, "[%d]") + "{" + name(a) + (inside + "}" + behind if a.corresponding else "}"))
             lines += ["\\ead{" + escape_latex(a.email) + "}"] if a.email else []
         lines += [f"\\affiliation[{n}]{{organization={{{escape_latex(place)}}}}}" for n, place in enumerate(places, 1)]
-        lines += ["\\cortext[cor]{" + corresponding + "}"] if any(a.corresponding for a in authors) else []
+        lines += ["\\cortext[" + ("cor" if style == "elsarticle" else "1") + "]{" + corresponding + "}"] if any(a.corresponding for a in authors) else []
         return "\n".join(lines)
     if style == "acm":
         # the class stops without a country, and paper.toml has none: one that prints nothing
@@ -281,6 +282,16 @@ def _authors_tex(authors: Sequence[PaperAuthor], language: str, style: str = "ar
             + ("\n\\email{" + escape_latex(a.email) + "}" if a.email else "")
             for a in authors
         )  # fmt: skip
+    if style == "icml":
+        # the class prints an error into the paper when there is no affiliation or no corresponding author
+        def label(author: PaperAuthor) -> str:
+            return f"place{places.index(author.affiliation) + 1}" if author.affiliation else "" if places else "place1"
+
+        people = ["\\icmlauthor{" + name(a) + "}{" + label(a) + "}" for a in authors]
+        below = [f"\\icmlaffiliation{{place{n}}}{{{escape_latex(place)}}}" for n, place in enumerate(places or [""], 1)]
+        asked = [a for a in authors if a.corresponding] or [a for a in authors if a.email][:1] or authors[:1]
+        below += ["\\icmlcorrespondingauthor{" + name(a) + "}{" + escape_latex(a.email or "") + "}" for a in asked]
+        return "\n".join(["\\begin{icmlauthorlist}", *people, "\\end{icmlauthorlist}", *below]) if authors else ""
     if style == "llncs":
         blocks = []
         for place in places:
@@ -305,7 +316,7 @@ def _authors_tex(authors: Sequence[PaperAuthor], language: str, style: str = "ar
         if author.email:
             parts.append("{\\small\\texttt{" + escape_latex(author.email) + "}}")
         blocks.append("\\\\ ".join(parts))
-    return " \\and ".join(blocks)
+    return f" \\{separator} ".join(blocks)
 
 
 def _short_authors(authors: Sequence[PaperAuthor], language: str) -> str:
@@ -329,8 +340,9 @@ def _short_authors(authors: Sequence[PaperAuthor], language: str) -> str:
 def _running_tex(toml: PaperToml, front: Front) -> str:
     """Short title (when ``paper.toml`` has one) and short authors, where the class has a command for them."""
     lines = []
-    if front.short_title and toml.format.short_title:
-        lines.append(front.short_title + escape_latex(toml.format.short_title) + "}")
+    if front.short_title and (toml.format.short_title or front.authors == "cas"):
+        # without the command Elsevier's cas classes print “Short Title of the Article”
+        lines.append(front.short_title + escape_latex(toml.format.short_title or "") + "}")
     if front.short_authors and toml.authors:
         lines.append(front.short_authors + _short_authors(toml.authors, toml.paper_language) + "}")
     return "\n".join(lines)
@@ -492,7 +504,7 @@ def render_main(
         "@@ORANGE_HEADER@@": MAIN_HEADER.format(template=template_id, pid=paper_id).rstrip("\n"),
         "@@ORANGE_PREAMBLE@@": preamble.rstrip("\n"),
         "@@ORANGE_TITLE@@": escape_latex(toml.title),
-        "@@ORANGE_AUTHORS@@": _authors_tex(toml.authors, lang, front.authors if front is not None else "article"),
+        "@@ORANGE_AUTHORS@@": _authors_tex(toml.authors, lang, front.authors, front.author_separator) if front else _authors_tex(toml.authors, lang),
         "@@ORANGE_RUNNING@@": _running_tex(toml, front) if front is not None else "",
         "@@ORANGE_TITLE_OPTION@@": "[{" + escape_latex(toml.format.short_title) + "}]" if toml.format.short_title else "",
         "@@ORANGE_ABSTRACT@@": abstract.rstrip("\n"),

@@ -23,12 +23,13 @@ import re
 import secrets
 import shutil
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path, PurePosixPath
 from posixpath import relpath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import filelock
 import tomli_w
@@ -52,29 +53,33 @@ from orange_core.papers.errors import (
     TemplateClassMissing,
     TemplateExists,
     TemplateNoSample,
-    TemplateNotFound,
     TemplateSampleUnusable,
 )
 from orange_core.papers.figures import FigureInputs
 from orange_core.papers.model import PaperAuthor, PaperToml
 from orange_core.papers.review import QuoteIndex
-from orange_core.papers.sanitize import check_relative_path
+from orange_core.papers.sanitize import check_relative_path, sanitize_template_files
 from orange_core.papers.templatefiles import PICTURES, STYLES, Source, mentioned
 from orange_core.papers.templates import (
     INCOMING,
     REPORT_FILE,
     SAMPLE_PDF,
     TEMPLATE_FILE,
+    TEX_EXTENSIONS,
     BibConfig,
     Template,
     TemplateSpec,
     get_template,
     list_templates,
+    not_yours,
 )
 from orange_core.papers.texscan import strip_comments
 from orange_core.papers.values import ValuesResult
 from orange_core.papers.visible import extract_visible_text
 from orange_core.paths import ensure_private_dir, home_paths
+
+if TYPE_CHECKING:
+    from orange_core.workspace import Workspace
 
 __all__ = ["add", "describe", "recover", "remove", "samples", "template_id", "try_again"]
 
@@ -191,16 +196,19 @@ def _place(root: Path, staged: Path, tid: str, *, replace: bool, used_by: Callab
     _tidy(root)
 
 
-def remove(tid: str) -> None:
-    """Delete a template of the user's own folder."""
+def remove(tid: str, ws: Workspace | None = None) -> None:
+    """Delete a template of the user's own folder (``ws``: whose own templates the refusal names as such)."""
     root = templates_folder()
     recover(root)
     folder = root / tid
     if template_id(tid) != tid or not os.path.lexists(folder):
-        raise TemplateNotFound(f"{tid!r} is not one of your own templates", details={"template": tid})
+        raise not_yours(ws, tid)
     with _locked(root):
         gone = ensure_private_dir(root / INCOMING) / f"{tid}.{secrets.token_hex(4)}.gone"
-        os.rename(folder, gone)
+        try:
+            os.rename(folder, gone)
+        except FileNotFoundError as exc:  # deleted by another command meanwhile
+            raise not_yours(ws, tid) from exc
     _delete(gone)
     _tidy(root)
 
@@ -286,6 +294,11 @@ class _Kit:
     def __init__(self, source: Source, sample: str) -> None:
         self.source, self.sample = source, sample
         self.folder = str(PurePosixPath(sample).parent)
+        self.inputs: dict[str, str] = {}
+        """What an ``\\input`` of the sample may name → path in the source."""
+        for path in source.files:
+            if path.lower().endswith((".tex", *STYLES)):
+                self.inputs.setdefault(self.relative(path), path)
         self.files: dict[str, str] = {}
         """Name in the template → path in the source."""
         self.unused = dict(source.unused)
@@ -297,8 +310,9 @@ class _Kit:
         text = self.text(sample)
         named = {
             target.strip().removeprefix("./")
-            for m in re.finditer(r"\\(?:usepackage|RequirePackage|documentclass|bibliographystyle)\s*(?:\[[^\]]*\])?\s*\{([^{}]*/[^{}]*)\}", templatemap.view(text))
+            for m in re.finditer(r"\\(?:usepackage|RequirePackage|documentclass|bibliographystyle)\s*(?:\[[^\[\]]*\]\s*)?\{([^{}]*)\}", templatemap.view(text))
             for target in m[1].split(",")
+            if "/" in target
         }  # fmt: skip
         for path in sorted(styles, key=self._distance):
             rel = self.relative(path)
@@ -340,11 +354,19 @@ class _Kit:
 
     def _input(self, name: str) -> str | None:
         name = name.strip().removeprefix("./")
-        for rel in (name, name + ".tex"):
-            for path in self.source.files:
-                if path.lower().endswith((".tex", *STYLES)) and self.relative(path) == rel:
-                    return path
-        return None
+        return self.inputs.get(name) or self.inputs.get(name + ".tex")
+
+    def leave_out_refused(self, texts: Iterable[str]) -> None:
+        """A style file with a command that no template may have keeps the whole template from being used. It is left
+        out when neither the sample nor the style files it loads (``texts``) name it, nor a part of a paper (a .tex file
+        that is none itself): Elsevier's ``pdfwidgets.sty`` belongs to the manual."""
+        parts = [self.text(path) for path in self.inputs.values() if path.lower().endswith(".tex")]
+        parts = [text for text in parts if "\\documentclass" not in text]
+        named = "\n".join(strip_comments(text) for text in (*texts, *parts))
+        for name, path in list(self.files.items()):
+            if name.lower().endswith(TEX_EXTENSIONS) and not mentioned(name, named) and sanitize_template_files({name: self.text(path).encode("utf-8")}):
+                del self.files[name]
+                self.unused[path] = "refused"
 
     def complete(self, main: str) -> None:
         """Add what the finished ``main.tex`` and the style files still name: TeX files, then pictures."""
@@ -408,7 +430,8 @@ def add(
     replace: bool = False,
     used_by: Callable[[str], list[str]] = lambda tid: [],
 ) -> Template:
-    """Add a template and try it (synchronous; some seconds of TeX). ``used_by``: the papers of a template, for the
+    """Add a template and try it (synchronous; some seconds of TeX). ``venue``: whose official template it is; one that
+    takes the place of another keeps the venues of that one. ``used_by``: the papers of a template, for the
     refusal of a taken id. Nothing is kept of a template that cannot be used at all: no sample, its class missing, a
     command the template check does not allow."""
     chosen = _choose(source, sample)
@@ -419,6 +442,7 @@ def add(
     assert head is not None  # _choose
     styles = kit.stems((".cls", ".sty"))
     used = templatemap.in_use(text, styles)
+    kit.leave_out_refused([text, *used.values()])
     title = " ".join((name or _suggested_name(source, [head.document_class, *used])).split())[:80]
     tid = template_id(title) or "template-" + hashlib.sha256(title.encode("utf-8")).hexdigest()[:8]
     there = next((t for t in list_templates(None) if t.id == tid), None)
@@ -428,7 +452,7 @@ def add(
     from_tex_live = document_class not in styles
     if from_tex_live and not engine.has_tex_file(document_class + ".cls"):
         raise _class_missing(kit, document_class)
-    mapped = templatemap.convert(text, kit.read, styles, sorted(kit.stems((".bst",))), engine.has_tex_file)
+    mapped = templatemap.convert(text, kit.read, styles, sorted(kit.stems((".bst",))), partial(_installed, engine))
     kit.complete(mapped.main)
     notes = mapped.notes
     for code, items in (
@@ -464,7 +488,7 @@ def add(
             languages=mapped.languages,
             files=sorted(kit.files),
             environments=mapped.environments,
-            venues=[venue] if venue else [],
+            venues=list(dict.fromkeys([*(there.spec.venues if there is not None else []), *([venue] if venue else [])])),
             front=mapped.front,
             bibliography=BibConfig(backend="bibtex", package="class", style=mapped.style, cite_command="\\orangecite"),
         )
@@ -474,6 +498,17 @@ def add(
         _try(template, report, folder / "paper", staged)
         _place(root, staged, tid, replace=replace, used_by=used_by)
     return get_template(None, tid)
+
+
+def _installed(engine: TexEngine, name: str) -> str | None:
+    """The text of a file of TeX Live (empty when the build runs elsewhere)."""
+    if not engine.has_tex_file(name):
+        return None
+    path = engine.find_tex_file(name)
+    try:
+        return _decoded(path.read_bytes(), False)[0] if path is not None else ""
+    except OSError:
+        return ""
 
 
 def _class_missing(kit: _Kit, name: str) -> TemplateClassMissing:
@@ -491,15 +526,19 @@ def _grouped(unused: dict[str, str]) -> list[dict[str, Any]]:
 
 
 def try_again(template: Template) -> Template:
-    """Build the sample paper once more: after a repair by hand, or after an update of TeX."""
+    """Build the sample paper once more: after a repair by hand, or after an update of TeX. The result is dropped when
+    the template is no longer the one that was tried: deleted (:class:`TemplateNotFound`), replaced or edited meanwhile."""
     if template.layer != "user" or template.report is None:
-        raise TemplateNotFound(f"{template.id!r} is not a template you added", details={"template": template.id})
+        raise not_yours(None, template.id)
     template.check_files()
     root = templates_folder()
     report = dict(template.report)
     with _staging(root) as folder:
         _try(template, report, folder / "paper", folder)
         with _locked(root):
+            now = get_template(None, template.id)
+            if (now.layer, now.sha256, now.report) != (template.layer, template.sha256, template.report):
+                return now
             paper_files.write_bytes(template.root, template.root / REPORT_FILE, paper_files.read_bytes(folder, folder / REPORT_FILE))
             pdf = folder / SAMPLE_PDF
             if pdf.is_file():
@@ -650,10 +689,13 @@ def _try(template: Template, report: dict[str, Any], paper: Path, into: Path) ->
     built = ready.generated.get(MAIN_FILE, "")
     found: dict[str, bool] = {}
     left: list[str] = []
+    lines: list[str] = []
+    main = template.main_text()
     pages = result.format.pages if result is not None and result.format is not None else None
     pdf = paper / "build" / "main.pdf"
     if result is not None and result.ok:
-        shown = QuoteIndex([_THRICE.sub(r"\1", line) for _, line in extract_visible_text(pdf).lines()])
+        page = [_THRICE.sub(r"\1", line) for _, line in extract_visible_text(pdf).lines()]
+        shown, everywhere = QuoteIndex(page), QuoteIndex([*page, *_properties(pdf)])
         found = {
             "title": shown.find(words["title"][:24]) is not None,
             "authors": all(shown.find(a.name) is not None for a in _TRIAL_AUTHORS),
@@ -668,8 +710,11 @@ def _try(template: Template, report: dict[str, Any], paper: Path, into: Path) ->
             *map(str, words.values()), *(f"{a.name} {a.affiliation} {a.email}" for a in _TRIAL_AUTHORS),
             t("papers.tex.corresponding", toml.paper_language),
         ]).casefold()  # fmt: skip
+
         pieces = report.get("sample_text")
         left = [p for p in pieces if isinstance(p, str) and p.casefold() not in own and shown.find(p) is not None] if isinstance(pieces, list) else []
+        tex = {name: text for name, text in template.tex_files().items() if name.lower().endswith(".tex")}
+        lines = templatemap.sample_lines({"main.tex": main, **tex}, lambda p: p.casefold() not in own and everywhere.find(p) is not None)
     ok = (
         result is not None
         and result.ok
@@ -693,9 +738,25 @@ def _try(template: Template, report: dict[str, Any], paper: Path, into: Path) ->
         "no_end": bool(found) and (pages is None or pages.text_end is None),
         "errors": [_error(issue, built, template) for issue in issues[:5]],
     }
+    # what main.tex says now: the user may have edited it since the import
+    styles = {PurePosixPath(n).stem: text for n, text in template.tex_files().items() if n.lower().endswith((".cls", ".sty"))}
+    fresh = {"sample_lines": lines, "switches": templatemap.switches(main, styles)}
+    notes = [n for n in report.get("notes") or [] if n.get("code") not in fresh]
+    report["notes"] = [{"code": code, "items": items} for code, items in fresh.items() if items] + notes
     paper_files.write_text(into, into / REPORT_FILE, json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     if result is not None and result.ok:
         paper_files.write_bytes(into, into / SAMPLE_PDF, pdf.read_bytes())
+
+
+def _properties(pdf: Path) -> list[str]:
+    """Title, authors and the like in the properties of the PDF, which ``\\hypersetup`` of a sample can set."""
+    import pypdf
+
+    try:
+        return [str(value) for value in (pypdf.PdfReader(pdf).metadata or {}).values()]
+    except Exception as exc:  # pypdf raises many kinds; the text of the pages is what counts
+        log.info("the properties of the sample PDF were not read: %s", type(exc).__name__)
+        return []
 
 
 def _error(issue: BuildIssue, built: str, template: Template) -> dict[str, Any]:

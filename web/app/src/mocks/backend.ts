@@ -2827,7 +2827,11 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     }
     if (sub === '/papers:templates' && method === 'GET') {
       const venue = query.get('venue');
-      const items = state.templates.map((x) => (venue ? { ...x, official: x.venues.includes(venue) && x.languages.includes(query.get('language') ?? 'en') } : x));
+      const items = state.templates.map((x) => ({
+        ...x,
+        papers: state.papers.filter((p) => p.detail.template === x.id).map((p) => p.detail.id),
+        ...(venue ? { official: x.venues.includes(venue) && x.languages.includes(query.get('language') ?? 'en') } : {}),
+      }));
       return json({ items: items.sort((a, b) => Number('official' in b && b.official) - Number('official' in a && a.official)) });
     }
     if (sub === '/papers:templates' && method === 'POST') {
@@ -2840,7 +2844,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       const old = state.templates.find((x) => x.id === id);
       if (old && !b.replace) return error(409, 'papers.template_exists', 'there already', { template: id, layer: old.layer, papers: 'none' });
       const made: PaperTemplate = {
-        id, name, layer: 'user', languages: ['en'], venues: b.venue ? [b.venue] : [], imported: true, state: state.templateReport.trial.ok ? 'ready' : 'failed', short_title: false,
+        id, name, layer: 'user', languages: ['en'], venues: [...new Set([...(old?.venues ?? []), ...(b.venue ? [b.venue] : [])])], imported: true, state: state.templateReport.trial.ok ? 'ready' : 'failed', short_title: false,
       }; // prettier-ignore
       state.templates = [...state.templates.filter((x) => x !== old), made];
       return json({ template: made, report: state.templateReport }, 201);
@@ -2853,7 +2857,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       }
       if (found && method === 'POST') found.state = state.templateReport.trial.ok ? 'ready' : 'failed';
       if (found && method !== 'PATCH') return json({ template: found, report: found.imported ? state.templateReport : null });
-      if (!found) return error(404, 'papers.template_not_found', 'not one of your own templates', { template: sub.split('/')[2] });
+      if (!found) return error(404, 'papers.template_not_found', 'not one of your own templates', { template: sub.split('/')[2], layer: 'none' });
       found.venues = (body as { venues: string[] }).venues;
       return json(found);
     }

@@ -608,11 +608,12 @@ def _pictures(prepared: Prepared, pdf: bytes, aux: str) -> tuple[list[LayoutIssu
 # ---- together
 
 _ORDER = ("title_suppressed", "too_wide", "too_tall", "font_not_embedded", "font_type3", "low_resolution", "small_text")
-_SUPPRESSED_RE = re.compile(r"Title\s+Suppressed\s+Due\s+to\s+Excessive\s+Length")
+_SUPPRESSED_RE = re.compile(r"Title\s+Suppressed\s+Due\s+to\s+Excessive\s+(?:Length|Size)")
 
 
 def _page_head(pdf: bytes) -> list[LayoutIssue]:
-    """Springer's class prints a sentence of its own in place of a title that is too long for the page head."""
+    """Springer's class and ICML's style print a sentence of their own in place of a title that is too long for the
+    page head."""
     import pypdf
 
     try:

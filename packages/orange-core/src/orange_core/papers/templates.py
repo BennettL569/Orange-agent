@@ -17,7 +17,8 @@ A template is a folder with ``template.toml`` and a ``main.tex`` containing Oran
 
     [front]                               # how the class writes the title block; without it as \\author{…},
                                           # the abstract environment and a line of keywords
-    authors = "ieee"                      # article | names | ieee | elsarticle | acm | llncs | aaai | none
+    authors = "ieee"                      # article | names | ieee | elsarticle | cas | acm | llncs | aaai | icml | none
+    author_separator = "and"              # of the style article: \\and, \\And or \\AND between two authors
     abstract = ["\\\\begin{abstract}", "\\\\end{abstract}"]
     keywords = ["\\\\begin{IEEEkeywords}", "comma", "\\\\end{IEEEkeywords}"]   # comma | semicolon | sep | and; without
                                           # the marker @@ORANGE_KEYWORDS@@ they end the abstract
@@ -45,7 +46,7 @@ as the option of ``\\title``). In a template with ``[front]`` ``@@ORANGE_AUTHORS
 the style ``article``, where it stands inside ``\\author{…}``.
 
 An official template that Orange imported (:mod:`~orange_core.papers.templatestore`) also has ``import.json``, the
-report of the import and of the last trial build, and ``sample.pdf``. It can be used once its sample builds
+report of the import and of the last trial build, and ``orange-sample.pdf``. It can be used once its sample builds
 (:attr:`Template.state`); a template without a report was made by hand and counts as ready.
 
 Layers: the project's ``.orange/templates/<id>/`` wins over the user's ``~/.orange/templates/<id>/``,
@@ -102,6 +103,7 @@ __all__ = [
     "default_template_id",
     "get_template",
     "list_templates",
+    "not_yours",
     "set_venues",
     "template_roots",
     "venue_templates",
@@ -110,9 +112,13 @@ __all__ = [
 TEMPLATE_FILE = "template.toml"
 INCOMING = ".incoming"
 REPORT_FILE = "import.json"
-SAMPLE_PDF = "sample.pdf"
-#: Notes of an import that stay true for every paper with the template: places that Orange does not fill.
-OPEN_PLACES = frozenset({"authors_not_mapped", "second_abstract_empty", "english_title_abstract", "after_first_heading", "ccs_concepts"})
+#: Of the trial. A file of the publisher never has this name (``templatestore._RESERVED``).
+SAMPLE_PDF = "orange-sample.pdf"
+#: Notes of an import that stay true for every paper with the template: places that Orange does not fill, and words of
+#: the sample that it prints.
+OPEN_PLACES = frozenset(
+    {"sample_lines", "authors_not_mapped", "second_abstract_empty", "english_title_abstract", "after_first_heading", "ccs_concepts"}
+)
 DEFAULT_TEMPLATES = {"en": "article-en", "zh-CN": "article-zh-cn"}
 MARKERS = (
     "@@ORANGE_HEADER@@",
@@ -183,8 +189,10 @@ class Front(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    authors: Literal["article", "names", "ieee", "elsarticle", "acm", "llncs", "aaai", "none"] = "article"
+    authors: Literal["article", "names", "ieee", "elsarticle", "cas", "acm", "llncs", "aaai", "icml", "none"] = "article"
     """``none``: Orange cannot write the author block of this class."""
+    author_separator: Literal["and", "And", "AND"] = "and"
+    """What the style ``article`` writes between two authors."""
     abstract: list[str] = Field(default=["\\begin{abstract}", "\\end{abstract}"], min_length=2, max_length=2)
     keywords: list[str] | None = Field(default=None, min_length=3, max_length=3)
     """Opening, separator, closing."""
@@ -517,7 +525,7 @@ def list_templates(ws: Workspace | None = None) -> list[Template]:
 def get_template(ws: Workspace | None, template_id: str, *, language: str | None = None) -> Template:
     """The template ``template_id`` (first layer that has it); checks the paper language."""
     if not _ID_RE.match(template_id or ""):
-        raise TemplateNotFound(f"no template {template_id!r}", details={"template": template_id})
+        raise TemplateNotFound(f"no template {template_id!r}", details={"template": template_id, "layer": "none"})
     _recover()
     for layer, root in template_roots(ws):
         folder = root / template_id
@@ -533,7 +541,14 @@ def get_template(ws: Workspace | None, template_id: str, *, language: str | None
                     },
                 )
             return tpl
-    raise TemplateNotFound(f"no template {template_id!r}", details={"template": template_id})
+    raise TemplateNotFound(f"no template {template_id!r}", details={"template": template_id, "layer": "none"})
+
+
+def not_yours(ws: Workspace | None, template_id: str) -> TemplateNotFound:
+    """The refusal to change a template that is not in the user's own folder (``details.layer``: where it is;
+    ``user``: one made by hand, which has no sample to try; ``none``: nowhere)."""
+    layer = next((t.layer for t in list_templates(ws) if t.id == template_id), "none")
+    return TemplateNotFound(f"{template_id!r} is not one of your own templates", details={"template": template_id, "layer": layer})
 
 
 def venue_templates(ws: Workspace | None, venue: str, language: str, named: str | None = None) -> list[Template]:
@@ -562,7 +577,7 @@ def set_venues(ws: Workspace | None, template_id: str, venues: list[str]) -> Tem
     may not say is refused before anything is written."""
     template = get_template(ws, template_id)
     if template.layer != "user":
-        raise TemplateNotFound(f"{template_id!r} is not one of your own templates", details={"template": template_id})
+        raise not_yours(ws, template_id)
     path = template.root / TEMPLATE_FILE
     text = paper_files.read_bytes(template.root, path).decode("utf-8")
     text = set_value(text, None, "venues", list(dict.fromkeys(venues)) or None, file=f"{template_id}/{TEMPLATE_FILE}")

@@ -84,6 +84,7 @@ from orange_core.papers.texscan import (
     LineIndex,
     code_view,
     control_words,
+    group_end,
     read_group,
     skip_space,
     strip_comments,
@@ -675,13 +676,12 @@ def sanitize_template_files(files: Mapping[str, bytes]) -> list[SourceFinding]:
             if name not in _TEMPLATE_PATH_COMMANDS:
                 continue
             i = skip_space(stripped, offset + 1 + len(name))
-            if i < len(stripped) and stripped[i] == "[":
-                opt = read_group(stripped, i, "[")
-                i = skip_space(stripped, opt[1]) if opt else i
-            group = read_group(stripped, i)
-            if group is None:
+            if (end := group_end(stripped, i, "[")) is not None:
+                i = skip_space(stripped, end)
+            if (end := group_end(stripped, i)) is None:
                 continue
-            targets = re.findall(r"\{([^{}]*)\}", group[0]) if name == "graphicspath" else [group[0]]
+            argument = stripped[i + 1 : end - 1]
+            targets = re.findall(r"\{([^{}]*)\}", argument) if name == "graphicspath" else [argument]
             for target in targets:
                 target = target.strip().rstrip("/")
                 if not target or "@@ORANGE" in target or "#" in target or "\\" in target:

@@ -199,7 +199,10 @@ def template_remove(
     yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
 ) -> None:
     state = get_state(ctx)
-    confirm(state, msg("papers.template.confirm_remove", id=template_id), yes=yes)
+    found = next((r for r in state.ws_call(state.client().paper_templates) if r.get("id") == template_id), {"layer": "user"})
+    papers = ", ".join(found.get("papers") or []) if found.get("layer") == "user" else ""
+    if found.get("layer") == "user" or found.get("hides_user_template"):  # any other one the server refuses
+        confirm(state, msg("papers.template.confirm_remove", id=template_id, papers=papers or "none"), yes=yes)
     result = state.ws_call(state.client().remove_paper_template, template_id)
 
     def show() -> None:

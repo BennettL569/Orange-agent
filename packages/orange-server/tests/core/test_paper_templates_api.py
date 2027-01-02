@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 from orange_core.papers import templatestore
+from orange_core.papers.templates import SAMPLE_PDF
 
 CLASS = "\\ProvidesClass{conf}\n\\LoadClass{article}\n"
 SAMPLE = (
@@ -41,7 +42,7 @@ def no_tex(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         report["trial"] = {"ok": fake.ok, "template_sha256": template.sha256, "missing": [], "errors": []}
         (into / "import.json").write_text(json.dumps(report), encoding="utf-8")
         if fake.ok:
-            (into / "sample.pdf").write_bytes(b"%PDF-1.5 sample")
+            (into / SAMPLE_PDF).write_bytes(b"%PDF-1.5 sample")
 
     monkeypatch.setattr(templatestore, "_try", tried)
     monkeypatch.setattr(templatestore, "discover_engine", lambda *_a, **_k: SimpleNamespace(has_tex_file=lambda _n: False))
